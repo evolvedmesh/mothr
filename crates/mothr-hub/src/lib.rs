@@ -1218,6 +1218,12 @@ impl HubApi for Hub {
         self.state.read().session(id).cloned()
     }
 
+    fn session_in_step(&self, id: SessionId, rx: &mut broadcast::Receiver<HubEvent>) -> (Option<Vec<HubEvent>>, Option<SessionState>) {
+        // As in snapshot_and_subscribe: session events need the write lock.
+        let st = self.state.read();
+        (mothr_core::take_queued(rx), st.session(id).cloned())
+    }
+
     fn past_chats(&self, agent: AgentKind) -> anyhow::Result<Vec<PastChat>> {
         let transport = self.transport_for(agent)?;
         let mut chats = mothr_agents::history::past_chats(&transport, agent)?;

@@ -193,6 +193,7 @@ details[open]>summary .chev{transform:rotate(90deg)}
 .notice.warning{color:var(--warn)}.notice.error{color:var(--crit);border-color:color-mix(in srgb,var(--crit) 40%,var(--line))}
 .turn-end{display:flex;justify-content:center;gap:8px;font-size:12px;color:var(--dim);padding:2px 0}
 .turn-end span+span::before{content:"·";margin-right:8px}
+#earlier{padding:14px 0 0;text-align:center;font-size:12px;color:var(--dim)}
 #jump{position:sticky;bottom:12px;margin:0 auto;display:none;align-items:center;gap:6px;padding:7px 14px;border-radius:999px;background:var(--card2);border:1px solid var(--line);box-shadow:var(--shadow);font-size:13px;width:max-content}
 #jump.show{display:flex;animation:fadein .2s}
 #jump.needs{color:var(--warn);border-color:var(--warn)}
@@ -324,7 +325,7 @@ textarea.field{resize:vertical;min-height:84px}
   <main id="session-pane">
     <div id="no-session"><div><p>Select a session, or start a new chat.</p></div></div>
     <header class="shead" id="shead"></header>
-    <div id="scroller"><div id="transcript"></div><button id="jump" data-act="jump"></button></div>
+    <div id="scroller"><div id="earlier" hidden>Loading earlier messages…</div><div id="transcript"></div><button id="jump" data-act="jump"></button></div>
     <footer class="composer" id="composer">
       <div class="qdock" id="qdock"></div>
       <div class="comp-in">
@@ -439,6 +440,11 @@ const S = {
   qs: new Map(),        // question entryId -> { sel: Set[], other: string[], otherOn: bool[] }
   drafts: new Map(), els: new Map(), markRead: null, loaded: false,
   terms: new Map(),     // chat id -> TerminalScreen (kept apart from the session reducer)
+  // Chats arrive as outlines; a transcript is fetched when its chat is opened, a page at a time.
+  onDemand: false, fetchable: false,
+  asked: new Set(),     // chats whose newest page this connection has asked for
+  shown: new Map(),     // chat id -> what's above the entries held (null: nothing)
+  paging: new Set(),    // chats waiting for an older page
 };
 
 /* ===== reducer: JS port of mothr_core::SessionState::apply (keep identical semantics) ===== */
@@ -451,6 +457,37 @@ function deriveTitle(text) {
   let out = chars.slice(0, 60).join('');
   if (chars.length > 60) out += '…';
   return out || 'Untitled';
+}
+/** Later events can change it (mirrors `Entry::may_change`). */
+function mayChange(e) { return isPending(e) || !!e.streaming || (e.type === 'tool' && (e.status === 'pending' || e.status === 'running')); }
+const firstPrompt = (st) => { const e = st.entries.find((x) => x.type === 'user'); return e ? String(e.text) : null; };
+/** `title` only repeats the start of `prompt`'s first line. */
+function echoes(prompt, title) {
+  const t = String(title).trim().replace(/…+$/, '').trim();
+  const line = prompt == null ? '' : (prompt.split('\n').find((l) => l.trim() !== '') || '').trim();
+  return t !== '' && line.startsWith(t);
+}
+/** `applyEvent` for a transcript with `unloaded` entries above it (mirrors `apply_partial`).
+ *  Returns null when history above was rewritten, so the chat has to be fetched again. */
+function applyPartial(st, ev, unloaded) {
+  const changing = unloaded.changing || [];
+  if (ev.event === 'upsert' && changing.includes(ev.entry.id)) return [];
+  if (ev.event === 'append_text' && changing.includes(ev.entry_id)) return [];
+  if (ev.event === 'title' && unloaded.first_prompt != null) {
+    st.meta.updated_at = new Date().toISOString();
+    if (!st.meta.titled && !echoes(unloaded.first_prompt, ev.title)) st.meta.title = ev.title;
+    return [];
+  }
+  if (ev.event === 'truncate' && findPos(st, ev.from_entry_id) <= 0) { st.entries = []; return null; }
+  return applyEvent(st, ev);
+}
+/** Keeps the older entries of `before` over the newer page in `next`, when the two overlap and
+ *  none of those could have changed since (mirrors `keep_earlier`). */
+function keepEarlier(next, before) {
+  const at = next.entries.length ? findPos(before, next.entries[0].id) : -1;
+  if (at < 0 || before.entries.slice(0, at).some(mayChange)) return false;
+  next.entries = before.entries.slice(0, at).concat(next.entries);
+  return true;
 }
 /** Applies `ev` to `st` in place; returns the ids of entries whose rendering changed. */
 function applyEvent(st, ev) {
@@ -499,14 +536,14 @@ function applyEvent(st, ev) {
     case 'options': m.effort = ev.effort != null ? ev.effort : null; m.context_limit = ev.context != null ? ev.context : null; return [];
     case 'title': {
       // Mothr's own title wins, and so does anything better than echoing the prompt.
-      const first = st.entries.find((e) => e.type === 'user');
-      const t = String(ev.title).trim().replace(/…+$/, '').trim();
-      const firstLine = first ? (String(first.text).split('\n').find((l) => l.trim() !== '') || '').trim() : '';
-      const echoes = t !== '' && firstLine.startsWith(t);
-      if (!m.titled && !echoes) m.title = ev.title;
+      if (!m.titled && !echoes(firstPrompt(st), ev.title)) m.title = ev.title;
       return [];
     }
     case 'remote_control': m.remote_control = ev.state; return [];
+    case 'truncate': {
+      const i = findPos(st, ev.from_entry_id);
+      return i >= 0 ? st.entries.splice(i).map((e) => e.id) : [];
+    }
     case 'resolved': {
       const i = findPos(st, ev.entry_id), e = i >= 0 ? st.entries[i] : null;
       if (e && e.type === 'permission') e.resolved = ev.choice != null ? ev.choice : 'dismissed';
@@ -529,7 +566,7 @@ function connect() {
   clearTimeout(C.timer);
   if (C.ws) return;
   setConn('connecting');
-  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/ws`);
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/ws?transcripts=on_demand`);
   let opened = false;
   C.ws = ws;
   ws.onopen = () => { opened = true; C.retry = 0; setConn('online'); };
@@ -537,6 +574,7 @@ function connect() {
   ws.onclose = () => {
     if (C.ws !== ws) return;
     C.ws = null;
+    S.fetchable = false;
     clearTimeout(C.probe);
     setConn('offline');
     for (const [, p] of C.pending) { clearTimeout(p.t); p.resolve({ ok: false, error: 'Connection lost' }); }
@@ -577,15 +615,71 @@ function send(command, quiet = false) {
 const sessionCmd = (id, command) => send({ type: 'session', id, command });
 
 function onServer(msg) {
-  if (msg.type === 'snapshot') loadSnapshot(msg.data);
+  if (msg.type === 'snapshot') loadSnapshot(msg.data, !!msg.on_demand);
   else if (msg.type === 'event') onHubEvent(msg.data);
+  else if (msg.type === 'transcript') loadTranscript(msg);
   else if (msg.type === 'ack') {
     const p = C.pending.get(msg.id);
     if (p) { C.pending.delete(msg.id); clearTimeout(p.t); p.resolve(msg); }
   }
+  fetchOpen();
 }
-function loadSnapshot(snap) {
+/* Transcripts on demand (mirrors `Store` in crates/mothr-client/src/model.rs). */
+const isLoading = (id) => S.onDemand && !S.shown.has(id);
+function forgetTranscript(id) { S.asked.delete(id); S.shown.delete(id); S.paging.delete(id); }
+function askPage(id, before) { C.ws.send(JSON.stringify({ id: ++C.seq, op: 'transcript', session_id: id, before })); }
+/** Asks for the open chat's newest page, once a connection. */
+function fetchOpen() {
+  const id = S.current;
+  if (!S.fetchable || !id || !S.sessions.has(id) || S.asked.has(id)) return;
+  S.asked.add(id);
+  askPage(id);
+}
+/** Asks for the page above the ones held when the reader is near the top of them. */
+function maybeLoadEarlier() {
+  const id = S.current, s = cur();
+  // Not before what has arrived is on screen: until then the scroll position means nothing.
+  if (!S.fetchable || D.all || !s || !S.shown.get(id) || !S.asked.has(id) || S.paging.has(id) || !s.entries.length) return;
+  if ($('#scroller').scrollTop > 800) return;
+  S.paging.add(id);
+  askPage(id, s.entries[0].id);
+}
+/** A page of a transcript. The newest carries the chat itself; others go above what's held. */
+function loadTranscript(msg) {
+  const id = msg.session_id, st = S.sessions.get(id);
+  if (!st) return;
+  // Only an older page that was waited for continues what's held.
+  const waited = S.paging.delete(id);
+  let unloaded = msg.unloaded || null;
+  if (msg.state) {
+    const next = { ...msg.state, entries: msg.entries };
+    // After a reconnect, the older pages already read stay.
+    if (S.shown.has(id) && keepEarlier(next, st) && !S.shown.get(id)) unloaded = null;
+    S.sessions.set(id, next);
+    S.shown.set(id, unloaded);
+    mark({ list: true, chrome: S.current === id, all: S.current === id });
+  } else if (waited) {
+    // An entry that changed while it was up there may have been added at the end; the page
+    // has it where it belongs.
+    const ids = new Set(msg.entries.map((e) => e.id));
+    const rest = st.entries.filter((e) => !ids.has(e.id));
+    if (S.current === id) for (const e of st.entries) if (ids.has(e.id) && S.els.has(e.id)) S.els.get(e.id).remove();
+    st.entries = msg.entries.concat(rest);
+    S.shown.set(id, unloaded);
+    if (S.current === id) { prependEntries(msg.entries); maybeLoadEarlier(); }
+  }
+}
+function loadSnapshot(snap, onDemand) {
+  // The open chat stays readable while its transcript is fetched again.
+  const kept = S.current && !isLoading(S.current) ? S.sessions.get(S.current) : null;
+  const above = S.shown.get(S.current) || null;
   S.sessions = new Map(snap.sessions.map((s) => [s.meta.id, s]));
+  S.onDemand = S.fetchable = onDemand;
+  S.asked.clear();
+  S.shown.clear();
+  S.paging.clear();
+  const now = kept && S.sessions.get(S.current);
+  if (onDemand && now) { S.sessions.set(S.current, { ...kept, meta: now.meta }); S.shown.set(S.current, above); }
   S.agents = snap.agents || []; S.usage = snap.usage || [];
   S.pinned = snap.pinned_projects || []; S.recent = snap.recent_projects || [];
   S.terms = new Map((snap.terminals || []).map((t) => [t.id, t]));
@@ -598,14 +692,21 @@ function onHubEvent(ev) {
     case 'session_created': {
       const st = ev.state;
       S.sessions.set(st.meta.id, st);
-      mark({ list: true });
+      forgetTranscript(st.meta.id);
+      mark({ list: true, all: S.current === st.meta.id });
       if (S.pendingOpen === st.meta.id) { S.pendingOpen = null; openSession(st.meta.id); }
       break;
     }
     case 'session': {
       const st = S.sessions.get(ev.id);
       if (!st) return;
-      const touched = applyEvent(st, ev.event);
+      const unloaded = S.shown.get(ev.id);
+      let touched = unloaded ? applyPartial(st, ev.event, unloaded) : applyEvent(st, ev.event);
+      if (!touched) {
+        forgetTranscript(ev.id);
+        mark({ all: S.current === ev.id });
+        touched = [];
+      }
       mark({ list: true });
       if (S.current === ev.id) { mark({ chrome: true }); for (const id of touched) D.entries.add(id); }
       break;
@@ -618,6 +719,7 @@ function onHubEvent(ev) {
     }
     case 'session_removed':
       S.sessions.delete(ev.id);
+      forgetTranscript(ev.id);
       if (S.current === ev.id) goList();
       mark({ list: true });
       break;
@@ -658,6 +760,7 @@ function flush() {
     const sc = $('#scroller');
     const stick = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 90;
     if (D.chrome || D.all) renderChrome();
+    showEarlierNote();
     if (D.all) renderTranscript();
     else for (const id of D.entries) renderEntry(id);
     if ((D.all || D.entries.size) && stick) sc.scrollTop = sc.scrollHeight;
@@ -668,6 +771,7 @@ function flush() {
   if (D.term) renderTerm();
   D.list = D.usage = D.chrome = D.all = D.term = false;
   D.entries.clear();
+  maybeLoadEarlier();
 }
 setInterval(() => mark({ list: true }), 30000);
 
@@ -804,6 +908,7 @@ function route() {
     autosize(ta);
     mark({ chrome: true, all: true, list: true });
     requestAnimationFrame(() => { const sc = $('#scroller'); sc.scrollTop = sc.scrollHeight; });
+    fetchOpen();
   } else mark({ list: true });
 }
 window.addEventListener('hashchange', route);
@@ -841,15 +946,26 @@ function renderTranscript() {
   const s = cur(), box = $('#transcript');
   S.els.clear();
   if (!s) { box.innerHTML = ''; return; }
+  if (isLoading(s.meta.id)) { box.innerHTML = `<div class="empty">Loading chat…</div>`; return; }
   box.innerHTML = s.entries.map((e) => entryHTML(e, s)).join('') || `<div class="empty">No messages yet.</div>`;
   for (const el of box.children) if (el.dataset.eid != null) S.els.set(el.dataset.eid, el);
 }
+function showEarlierNote() { $('#earlier').hidden = !S.shown.get(S.current); }
+/** Puts older entries above the ones shown, leaving the reader where they are. */
+function prependEntries(entries) {
+  const s = cur(), sc = $('#scroller'), fromEnd = sc.scrollHeight - sc.scrollTop;
+  const nodes = entries.map((e) => frag(entryHTML(e, s)));
+  $('#transcript').prepend(...nodes);
+  entries.forEach((e, i) => S.els.set(e.id, nodes[i]));
+  showEarlierNote();
+  sc.scrollTop = sc.scrollHeight - fromEnd;
+}
 function renderEntry(id) {
   const s = cur();
-  if (!s) return;
-  const i = findPos(s, id);
-  if (i < 0) return;
-  const node = frag(entryHTML(s.entries[i], s)), old = S.els.get(id), box = $('#transcript');
+  if (!s || isLoading(s.meta.id)) return;
+  const i = findPos(s, id), old = S.els.get(id), box = $('#transcript');
+  if (i < 0) { if (old) { old.remove(); S.els.delete(id); } return; }
+  const node = frag(entryHTML(s.entries[i], s));
   if (old && old.isConnected) old.replaceWith(node);
   else { const empty = box.querySelector(':scope > .empty'); if (empty) empty.remove(); box.appendChild(node); }
   S.els.set(id, node);
@@ -1202,7 +1318,7 @@ $('#prompt').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !isTouch) { e.preventDefault(); sendPrompt(); }
 });
 $('#mode').addEventListener('change', (e) => { if (S.current) sessionCmd(S.current, { command: 'set_mode', mode: e.target.value }); });
-$('#scroller').addEventListener('scroll', () => { if (!rafId) updateJump(); }, { passive: true });
+$('#scroller').addEventListener('scroll', () => { if (!rafId) updateJump(); maybeLoadEarlier(); }, { passive: true });
 // <details> "toggle" doesn't bubble; capture it to remember expanded state across re-renders.
 $('#transcript').addEventListener('toggle', (e) => { const k = e.target.dataset && e.target.dataset.k; if (k) S.open.set(k, e.target.open); }, true);
 

@@ -48,7 +48,8 @@ impl Pairing {
         } else {
             format!("ws://{}", self.base.trim_start_matches("http://"))
         };
-        format!("{ws}/api/ws?token={}", self.token)
+        // Transcripts come as chats are opened (older desktops ignore this and send them all).
+        format!("{ws}/api/ws?token={}&transcripts=on_demand", self.token)
     }
 
     /// What to tell the user when this address can't be reached, based on what kind it is.
@@ -100,10 +101,10 @@ mod tests {
         let p = Pairing::parse(" https://box.tail1234.ts.net/?token=abc-DEF_123#x ").unwrap();
         assert_eq!(p.base, "https://box.tail1234.ts.net");
         assert_eq!(p.token, "abc-DEF_123");
-        assert_eq!(p.ws_url(), "wss://box.tail1234.ts.net/api/ws?token=abc-DEF_123");
+        assert_eq!(p.ws_url(), "wss://box.tail1234.ts.net/api/ws?token=abc-DEF_123&transcripts=on_demand");
         let p = Pairing::parse("192.168.1.4:7878?token=t1").unwrap();
         assert_eq!(p.base, "http://192.168.1.4:7878");
-        assert_eq!(p.ws_url(), "ws://192.168.1.4:7878/api/ws?token=t1");
+        assert_eq!(p.ws_url(), "ws://192.168.1.4:7878/api/ws?token=t1&transcripts=on_demand");
         assert_eq!(p.link(), "http://192.168.1.4:7878/?token=t1");
     }
 

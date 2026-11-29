@@ -88,6 +88,13 @@ scripts/            set-version.sh (used by semantic-release)
   same `SessionEvent`s through `SessionState::apply` (`crates/mothr-core/src/session.rs`).
   The web client has a hand-written JS port, `applyEvent` in `crates/mothr-remote/assets/index.html`.
   Change both together. No test compares them, so check the web client by hand.
+- **Remote transcripts are fetched per chat.** The web client and phone connect with
+  `?transcripts=on_demand`: the snapshot holds `SessionState::outline`s, opening a chat fetches
+  the newest page of its transcript, and scrolling up fetches the pages before it (`server.rs`;
+  `Store` in `mothr-client/src/model.rs` and `loadTranscript` in `index.html`). Never put whole
+  transcripts in one message again. Events reach a partly loaded chat through
+  `SessionState::apply_partial` (`applyPartial` in JS). If `apply`, a chat list or notifications
+  start to depend on more entries, `outline`, `Unloaded` and `apply_partial` must cover them.
 - **Drivers only translate.** Agent-protocol specifics stay in `mothr-agents`; the hub and UI
   speak only `SessionCommand` / `SessionEvent` / `AppCommand` / `HubEvent`.
 - **The hub is reached only through `HubApi`.** The desktop `Store` and the remote server both

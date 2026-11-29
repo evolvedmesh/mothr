@@ -200,6 +200,10 @@ pub struct ChatDetail {
     pub commands: Vec<CommandView>,
     pub queue: Vec<QueuedView>,
     pub entries: Vec<EntryView>,
+    /// The transcript is still on its way from the desktop; `entries` is empty until then.
+    pub loading: bool,
+    /// There are messages before `entries`: fetch them with `MothrClient::load_earlier`.
+    pub has_earlier: bool,
     pub context_fraction: f32,
     /// "61.0k / 200.0k", empty when unknown.
     pub context_label: String,

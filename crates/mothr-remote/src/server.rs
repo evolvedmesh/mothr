@@ -13,7 +13,8 @@ use axum::routing::{get, post};
 use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use mothr_core::{AppCommand, HubApi, HubEvent, HubSnapshot, SessionId};
+use serde_json::value::RawValue;
+use mothr_core::{AppCommand, Entry, HubApi, HubEvent, HubSnapshot, SessionId, SessionState, Unloaded};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -366,20 +367,94 @@ enum ServerMsg<'a> {
         data: &'a HubSnapshot,
         #[serde(skip_serializing_if = "Option::is_none")]
         computer: Option<&'a str>,
+        /// The chats are outlines; the client asks for the transcripts it shows.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        on_demand: bool,
     },
     Event { data: &'a HubEvent },
+    /// A page of a chat's transcript. The newest one carries `state` (the chat, its entries
+    /// left out); one without it goes before the entries the client already has.
+    Transcript {
+        session_id: SessionId,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        state: Option<&'a SessionState>,
+        entries: &'a [Box<RawValue>],
+        /// What's above this page; absent when it reaches the top.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        unloaded: Option<&'a Unloaded>,
+    },
 }
 
-fn snapshot_msg(st: &AppState, data: &HubSnapshot) -> Message {
+/// A page of transcript holds at most this much and this many entries, unless one entry alone
+/// is larger.
+const PAGE_BYTES: usize = 256 << 10;
+const PAGE_ENTRIES: usize = 80;
+
+/// `on_demand`: send chats as [`SessionState::outline`]s.
+fn snapshot_msg(st: &AppState, mut data: HubSnapshot, on_demand: bool) -> Message {
+    if on_demand {
+        for s in &mut data.sessions {
+            *s = s.outline();
+        }
+    }
     encode(&ServerMsg::Snapshot {
-        data,
+        data: &data,
         computer: st.computer.as_deref(),
+        on_demand,
     })
 }
 
-async fn ws_upgrade(State(st): State<AppState>, ws: WebSocketUpgrade) -> Response {
+fn event_msg(mut event: HubEvent, on_demand: bool) -> Message {
+    // A chat can arrive with a long history (a past chat picked up again).
+    if on_demand && let HubEvent::SessionCreated { state } = &mut event {
+        **state = state.outline();
+    }
+    encode(&ServerMsg::Event { data: &event })
+}
+
+/// The page of a chat's transcript that ends before the entry `before`. Without it (or when
+/// history has changed and it is gone), the newest page, with the chat itself.
+fn transcript_msg(mut state: SessionState, before: Option<&str>) -> Message {
+    let older = before.and_then(|id| state.entries.iter().position(|e| e.id() == id));
+    let end = older.unwrap_or(state.entries.len());
+    // The newest page reaches back to every unanswered request: the status depends on them.
+    let reach = match older {
+        Some(_) => end,
+        None => state.entries.iter().position(Entry::is_pending_input).unwrap_or(end),
+    };
+    let (mut start, mut size, mut page) = (end, 0, vec![]);
+    for entry in state.entries[..end].iter().rev() {
+        let Ok(json) = serde_json::value::to_raw_value(entry) else { break };
+        let full = page.len() >= PAGE_ENTRIES || size + json.get().len() > PAGE_BYTES;
+        if full && !page.is_empty() && start <= reach {
+            break;
+        }
+        size += json.get().len();
+        page.push(json);
+        start -= 1;
+    }
+    page.reverse();
+    let unloaded = state.unloaded_before(start);
+    state.entries.clear();
+    encode(&ServerMsg::Transcript {
+        session_id: state.meta.id,
+        state: older.is_none().then_some(&state),
+        entries: &page,
+        unloaded: unloaded.as_ref(),
+    })
+}
+
+#[derive(Deserialize)]
+struct WsQuery {
+    /// `on_demand`: outlines first, transcripts when asked for. Absent (older apps): every
+    /// transcript in the snapshot.
+    transcripts: Option<String>,
+}
+
+async fn ws_upgrade(State(st): State<AppState>, Query(q): Query<WsQuery>, ws: WebSocketUpgrade) -> Response {
+    let on_demand = q.transcripts.as_deref() == Some("on_demand");
     ws.max_message_size(4 << 20)
-        .on_upgrade(move |socket| client_loop(st, socket))
+        .on_upgrade(move |socket| client_loop(st, socket, on_demand))
 }
 
 /// Keeps `connected_clients` in the status accurate for the lifetime of a socket.
@@ -403,13 +478,13 @@ fn encode(msg: &ServerMsg<'_>) -> Message {
     Message::Text(serde_json::to_string(msg).unwrap_or_default().into())
 }
 
-async fn client_loop(st: AppState, socket: WebSocket) {
+async fn client_loop(st: AppState, socket: WebSocket, on_demand: bool) {
     let _guard = ClientGuard::new(&st.status);
     let (mut sink, mut stream) = socket.split();
     // Snapshot and subscribe atomically so no event is lost or applied twice.
     let (initial, mut events) = st.hub.snapshot_and_subscribe();
     if sink
-        .send(snapshot_msg(&st, &initial))
+        .send(snapshot_msg(&st, initial, on_demand))
         .await
         .is_err()
     {
@@ -419,30 +494,28 @@ async fn client_loop(st: AppState, socket: WebSocket) {
     let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
     let mut shutdown = st.shutdown.clone();
 
-    loop {
+    'connected: loop {
         let outgoing = tokio::select! {
             ev = events.recv() => match ev {
-                Ok(ev) => encode(&ServerMsg::Event { data: &ev }),
+                Ok(ev) => vec![event_msg(ev, on_demand)],
                 Err(broadcast::error::RecvError::Lagged(n)) => {
                     tracing::debug!("remote client lagged by {n} events; resending snapshot");
-                    snapshot_msg(&st, &st.hub.snapshot())
+                    vec![resync(&st, &mut events, on_demand)]
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             },
-            Some(reply) = reply_rx.recv() => reply,
-            msg = stream.next() => match msg {
-                Some(Ok(Message::Text(text))) => {
-                    handle_client_message(&st, text.as_str(), &reply_tx);
-                    continue;
-                }
-                Some(Ok(Message::Binary(bytes))) => {
-                    handle_client_message(&st, &String::from_utf8_lossy(&bytes), &reply_tx);
-                    continue;
-                }
-                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
-                Some(Ok(_)) => continue, // ping/pong are handled by the library
+            Some(reply) = reply_rx.recv() => vec![reply],
+            msg = stream.next() => {
+                let ask = match msg {
+                    Some(Ok(Message::Text(text))) => handle_client_message(&st, text.as_str(), &reply_tx),
+                    Some(Ok(Message::Binary(bytes))) => handle_client_message(&st, &String::from_utf8_lossy(&bytes), &reply_tx),
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                    Some(Ok(_)) => continue, // ping/pong are handled by the library
+                };
+                let Some(ask) = ask else { continue };
+                answer(&st, ask, &mut events, on_demand)
             },
-            _ = ping.tick() => Message::Ping(Bytes::new()),
+            _ = ping.tick() => vec![Message::Ping(Bytes::new())],
             _ = crate::stopped(&mut shutdown) => {
                 let _ = sink
                     .send(Message::Close(Some(CloseFrame { code: 1001, reason: "server stopping".into() })))
@@ -450,63 +523,108 @@ async fn client_loop(st: AppState, socket: WebSocket) {
                 break;
             }
         };
-        if sink.send(outgoing).await.is_err() {
-            break;
+        for message in outgoing {
+            if sink.send(message).await.is_err() {
+                break 'connected;
+            }
         }
     }
 }
 
-/// Client messages: `{"id": n, "command": AppCommand}`, `{"id": n, "op": "snapshot"}` or a bare
-/// AppCommand. Every message gets an `ack` (snapshot requests get a snapshot as well).
-fn handle_client_message(st: &AppState, text: &str, reply: &mpsc::UnboundedSender<Message>) {
-    let ack = |id: serde_json::Value, r: CommandReply| {
-        let mut v = json!({ "type": "ack", "id": id, "ok": r.ok });
-        if let Some(sid) = r.session_id {
-            v["session_id"] = json!(sid);
-        }
-        if let Some(e) = r.error {
-            v["error"] = json!(e);
-        }
-        Message::Text(v.to_string().into())
-    };
-    let fail = |id: serde_json::Value, e: String| {
-        ack(
-            id,
-            CommandReply {
-                ok: false,
-                session_id: None,
-                error: Some(e),
-            },
-        )
-    };
+/// A fresh snapshot, with `events` moved to the point it was taken.
+fn resync(st: &AppState, events: &mut broadcast::Receiver<HubEvent>, on_demand: bool) -> Message {
+    let (snapshot, rx) = st.hub.snapshot_and_subscribe();
+    *events = rx;
+    snapshot_msg(st, snapshot, on_demand)
+}
 
+/// A request answered in step with the event stream, so it can't be handled off to the side.
+enum Ask {
+    Snapshot { id: serde_json::Value },
+    Transcript { id: serde_json::Value, session: SessionId, before: Option<String> },
+}
+
+fn answer(st: &AppState, ask: Ask, events: &mut broadcast::Receiver<HubEvent>, on_demand: bool) -> Vec<Message> {
+    match ask {
+        Ask::Snapshot { id } => vec![resync(st, events, on_demand), ack(id, CommandReply { ok: true, ..Default::default() })],
+        Ask::Transcript { id, session, before } => {
+            let (queued, state) = st.hub.session_in_step(session, events);
+            // Fallen behind: start over, and the client asks again.
+            let Some(queued) = queued else {
+                return vec![resync(st, events, on_demand), ack(id, CommandReply { ok: true, ..Default::default() })];
+            };
+            let mut out: Vec<Message> = queued.into_iter().map(|e| event_msg(e, on_demand)).collect();
+            match state {
+                Some(state) => {
+                    out.push(transcript_msg(state, before.as_deref()));
+                    out.push(ack(id, CommandReply { ok: true, ..Default::default() }));
+                }
+                None => out.push(fail(id, "no such session".into())),
+            }
+            out
+        }
+    }
+}
+
+fn ack(id: serde_json::Value, r: CommandReply) -> Message {
+    let mut v = json!({ "type": "ack", "id": id, "ok": r.ok });
+    if let Some(sid) = r.session_id {
+        v["session_id"] = json!(sid);
+    }
+    if let Some(e) = r.error {
+        v["error"] = json!(e);
+    }
+    Message::Text(v.to_string().into())
+}
+
+fn fail(id: serde_json::Value, e: String) -> Message {
+    ack(
+        id,
+        CommandReply {
+            ok: false,
+            session_id: None,
+            error: Some(e),
+        },
+    )
+}
+
+/// Client messages: `{"id": n, "command": AppCommand}`, `{"id": n, "op": "snapshot"}`,
+/// `{"id": n, "op": "transcript", "session_id": id, "before": entry id (optional)}` or a bare
+/// AppCommand. Every message gets an `ack` (snapshot and transcript requests get what they asked
+/// for first).
+fn handle_client_message(st: &AppState, text: &str, reply: &mpsc::UnboundedSender<Message>) -> Option<Ask> {
     let value: serde_json::Value = match serde_json::from_str(text) {
         Ok(v) => v,
         Err(e) => {
             let _ = reply.send(fail(serde_json::Value::Null, format!("invalid JSON: {e}")));
-            return;
+            return None;
         }
     };
     let (id, command) = if value.get("type").is_some() {
         (serde_json::Value::Null, value)
     } else {
         let id = value.get("id").cloned().unwrap_or(serde_json::Value::Null);
-        if value.get("op").and_then(|o| o.as_str()) == Some("snapshot") {
-            let _ = reply.send(snapshot_msg(st, &st.hub.snapshot()));
-            let _ = reply.send(ack(
-                id,
-                CommandReply {
-                    ok: true,
-                    ..Default::default()
-                },
-            ));
-            return;
+        match value.get("op").and_then(|o| o.as_str()) {
+            Some("snapshot") => return Some(Ask::Snapshot { id }),
+            Some("transcript") => {
+                return match value.get("session_id").and_then(|s| SessionId::deserialize(s).ok()) {
+                    Some(session) => {
+                        let before = value.get("before").and_then(|b| b.as_str()).map(str::to_string);
+                        Some(Ask::Transcript { id, session, before })
+                    }
+                    None => {
+                        let _ = reply.send(fail(id, "expected a \"session_id\"".into()));
+                        None
+                    }
+                };
+            }
+            _ => {}
         }
         match value.get("command") {
             Some(c) => (id, c.clone()),
             None => {
                 let _ = reply.send(fail(id, "expected {\"id\", \"command\"}".into()));
-                return;
+                return None;
             }
         }
     };
@@ -514,7 +632,7 @@ fn handle_client_message(st: &AppState, text: &str, reply: &mpsc::UnboundedSende
         Ok(c) => c,
         Err(e) => {
             let _ = reply.send(fail(id, format!("invalid command: {e}")));
-            return;
+            return None;
         }
     };
     // Keystrokes must reach the shell in the order they were typed, so terminal input and
@@ -525,7 +643,7 @@ fn handle_client_message(st: &AppState, text: &str, reply: &mpsc::UnboundedSende
             Err(e) => CommandReply { ok: false, session_id: None, error: Some(format!("{e:#}")) },
         };
         let _ = reply.send(ack(id, r));
-        return;
+        return None;
     }
     let hub = st.hub.clone();
     let reply = reply.clone();
@@ -533,4 +651,5 @@ fn handle_client_message(st: &AppState, text: &str, reply: &mpsc::UnboundedSende
         let r = dispatch(&hub, cmd).await;
         let _ = reply.send(ack(id, r));
     });
+    None
 }
