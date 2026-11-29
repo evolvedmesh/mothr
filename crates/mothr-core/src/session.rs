@@ -579,7 +579,87 @@ pub enum Entry {
     },
 }
 
+/// `title` only repeats the start of `prompt`'s first line.
+fn echoes(prompt: &str, title: &str) -> bool {
+    let t = title.trim().trim_end_matches('…').trim();
+    let first = prompt.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    !t.is_empty() && first.starts_with(t)
+}
+
+/// What a remote client knows of the part of a transcript above what it has loaded (see
+/// [`SessionState::apply_partial`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unloaded {
+    /// The chat's first message, if it is up there: titles are checked against it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_prompt: Option<String>,
+    /// Entries up there that events can still change.
+    #[serde(default)]
+    pub changing: Vec<EntryId>,
+}
+
+/// Longest line of text an [`SessionState::outline`] keeps, in characters.
+const OUTLINE_CHARS: usize = 500;
+
+/// The first line with something on it, newline included, so streamed text added later starts
+/// on a line of its own.
+fn first_line(text: &str) -> String {
+    clip_chars(text.trim_start().split_inclusive('\n').next().unwrap_or(""), OUTLINE_CHARS)
+}
+
+fn clip_chars(text: &str, max: usize) -> String {
+    text.char_indices().nth(max).map_or(text, |(end, _)| &text[..end]).to_string()
+}
+
 impl Entry {
+    /// Later events can change it: unanswered, still running or still streaming.
+    fn may_change(&self) -> bool {
+        match self {
+            Entry::Assistant { streaming, .. } | Entry::Thinking { streaming, .. } => *streaming,
+            Entry::Tool(t) => matches!(t.status, ToolStatus::Pending | ToolStatus::Running),
+            _ => self.is_pending_input(),
+        }
+    }
+
+    /// Something a chat list can show under the chat's title.
+    fn has_headline(&self) -> bool {
+        match self {
+            Entry::User { text, .. } | Entry::Assistant { text, .. } => !text.trim().is_empty(),
+            Entry::Tool(_) => true,
+            _ => self.is_pending_input(),
+        }
+    }
+
+    /// This entry cut down to what [`SessionState::outline`] needs of it.
+    fn outline(&self) -> Entry {
+        match self {
+            Entry::User { id, text, at, .. } => Entry::User { id: id.clone(), text: first_line(text), attachments: vec![], at: *at, agent_ref: None, prev_ref: None },
+            Entry::Assistant { id, text, streaming } => Entry::Assistant { id: id.clone(), text: first_line(text), streaming: *streaming },
+            Entry::Tool(t) => Entry::Tool(ToolCall {
+                id: t.id.clone(),
+                name: t.name.clone(),
+                title: t.title.clone(),
+                kind: t.kind,
+                status: t.status,
+                input: None,
+                output: None,
+                diffs: vec![],
+                locations: vec![],
+            }),
+            Entry::Permission(p) => Entry::Permission(PermissionRequest {
+                id: p.id.clone(),
+                tool_call_id: p.tool_call_id.clone(),
+                title: p.title.clone(),
+                detail: p.detail.as_deref().map(|d| clip_chars(d, OUTLINE_CHARS)),
+                kind: p.kind,
+                options: p.options.clone(),
+                resolved: p.resolved.clone(),
+                diffs: vec![],
+            }),
+            other => other.clone(),
+        }
+    }
+
     pub fn id(&self) -> &str {
         match self {
             Entry::User { id, .. }
@@ -694,12 +774,16 @@ impl SessionState {
         }
     }
 
+    fn first_prompt(&self) -> Option<&str> {
+        self.entries.iter().find_map(|e| match e {
+            Entry::User { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+    }
+
     /// An agent "title" that is just the first message again.
     fn echoes_first_prompt(&self, title: &str) -> bool {
-        let t = title.trim().trim_end_matches('…').trim();
-        let Some(Entry::User { text, .. }) = self.entries.iter().find(|e| matches!(e, Entry::User { .. })) else { return false };
-        let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
-        !t.is_empty() && first.starts_with(t)
+        self.first_prompt().is_some_and(|prompt| echoes(prompt, title))
     }
 
     fn position(&self, id: &str) -> Option<usize> {
@@ -714,6 +798,77 @@ impl SessionState {
 
     pub fn pending_inputs(&self) -> impl Iterator<Item = &Entry> {
         self.entries.iter().filter(|e| e.is_pending_input())
+    }
+
+    /// The chat without its transcript, for a remote client that fetches transcripts as chats
+    /// are opened. It stays small however long the chat is, and keeps only what a chat list
+    /// shows and what later events depend on: the first message (see [`Self::apply`]'s titles),
+    /// unanswered requests (the status) and the latest line.
+    pub fn outline(&self) -> SessionState {
+        let first = self.entries.iter().position(|e| matches!(e, Entry::User { .. }));
+        let latest = self.entries.iter().rposition(Entry::has_headline);
+        let entries = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(i, e)| e.is_pending_input() || Some(*i) == first || Some(*i) == latest)
+            .map(|(_, e)| e.outline())
+            .collect();
+        SessionState { meta: self.meta.clone(), entries, models: vec![], modes: vec![], commands: vec![] }
+    }
+
+    /// What a copy holding only the entries from `start` on has to know about those before
+    /// them. `None`: there are none, it has the whole transcript.
+    pub fn unloaded_before(&self, start: usize) -> Option<Unloaded> {
+        let above = &self.entries[..start.min(self.entries.len())];
+        (!above.is_empty()).then(|| Unloaded {
+            first_prompt: above.iter().find_map(|e| match e {
+                Entry::User { text, .. } => Some(first_line(text)),
+                _ => None,
+            }),
+            changing: above.iter().filter(|e| e.may_change()).map(|e| e.id().to_string()).collect(),
+        })
+    }
+
+    /// [`Self::apply`] for a remote client's copy that holds only the newer part of the
+    /// transcript, with every unanswered request in it. Returns `false` when the event rewrote
+    /// history above that part: the entries are dropped, to be fetched again.
+    pub fn apply_partial(&mut self, event: &SessionEvent, unloaded: &Unloaded) -> bool {
+        match event {
+            // News of an entry up there, not a new one.
+            SessionEvent::Upsert { entry } if unloaded.changing.iter().any(|id| id == entry.id()) => {}
+            SessionEvent::AppendText { entry_id, .. } if unloaded.changing.contains(entry_id) => {}
+            // The first message is up there too.
+            SessionEvent::Title { title } if unloaded.first_prompt.is_some() => {
+                self.meta.updated_at = Utc::now();
+                if !self.meta.titled && !unloaded.first_prompt.as_deref().is_some_and(|p| echoes(p, title)) {
+                    self.meta.title = title.clone();
+                }
+            }
+            // Cut at or above the oldest entry held: nothing to continue from is left.
+            SessionEvent::Truncate { from_entry_id } if self.position(from_entry_id).is_none_or(|i| i == 0) => {
+                self.entries.clear();
+                return false;
+            }
+            event => {
+                self.apply(event);
+            }
+        }
+        true
+    }
+
+    /// `self` holds the newest page of a transcript; `before` is an older copy of the same
+    /// chat. Puts the entries `before` had above that page back in front of it, if the two
+    /// overlap and none of those entries could have changed since. Returns whether it did.
+    pub fn keep_earlier(&mut self, mut before: SessionState) -> bool {
+        let Some(at) = self.entries.first().and_then(|first| before.position(first.id())) else { return false };
+        if before.entries[..at].iter().any(Entry::may_change) {
+            return false;
+        }
+        before.entries.truncate(at);
+        before.entries.append(&mut self.entries);
+        self.entries = before.entries;
+        true
     }
 
     /// Apply an event. Returns `true` when the transcript (not just metadata) changed.
@@ -1096,6 +1251,128 @@ mod tests {
 
     fn user(id: &str, text: &str) -> Entry {
         Entry::User { id: id.into(), text: text.into(), attachments: vec![], at: chrono::Utc::now(), agent_ref: None, prev_ref: None }
+    }
+
+    #[test]
+    fn an_outline_is_small_and_follows_events_like_the_chat() {
+        let mut full = state();
+        full.apply(&SessionEvent::Upsert { entry: user("u1", "Fix the build\nand the tests") });
+        for i in 0..50 {
+            full.apply(&SessionEvent::Upsert { entry: Entry::Assistant { id: format!("old{i}"), text: "x".repeat(10_000), streaming: false } });
+        }
+        full.apply(&SessionEvent::Upsert {
+            entry: Entry::Permission(PermissionRequest {
+                id: "p".into(),
+                tool_call_id: None,
+                title: "Run tests".into(),
+                detail: Some("y".repeat(10_000)),
+                kind: ToolKind::Execute,
+                options: vec![],
+                resolved: None,
+                diffs: vec![],
+            }),
+        });
+        full.apply(&SessionEvent::AppendText { entry_id: "a".into(), thinking: false, delta: "\n\nRunning them\n".into() });
+
+        let mut outline = full.outline();
+        assert_eq!(outline.entries.iter().map(Entry::id).collect::<Vec<_>>(), ["u1", "p", "a"]);
+        assert!(serde_json::to_string(&outline).unwrap().len() < 4_000);
+
+        for event in [
+            SessionEvent::AppendText { entry_id: "a".into(), thinking: false, delta: "now".into() },
+            SessionEvent::Status { status: SessionStatus::Working },
+            SessionEvent::Title { title: "Fix the build".into() },
+        ] {
+            full.apply(&event);
+            outline.apply(&event);
+        }
+        // Still waiting on the request, and the echoed title was ignored.
+        assert_eq!((&outline.meta.status, &outline.meta.title), (&full.meta.status, &full.meta.title));
+        assert_eq!(outline.meta.status, SessionStatus::NeedsInput);
+        assert!(matches!(&outline.entries[2], Entry::Assistant { text, .. } if text == "Running them\nnow"));
+        let resolved = SessionEvent::Resolved { entry_id: "p".into(), choice: Some("ok".into()), answers: None };
+        full.apply(&resolved);
+        outline.apply(&resolved);
+        assert_eq!(outline.meta.status, full.meta.status);
+    }
+
+    fn say(id: &str) -> SessionEvent {
+        SessionEvent::Upsert { entry: Entry::Assistant { id: id.into(), text: id.into(), streaming: false } }
+    }
+
+    fn tool(id: &str, status: ToolStatus) -> SessionEvent {
+        SessionEvent::Upsert {
+            entry: Entry::Tool(ToolCall { id: id.into(), name: "Bash".into(), title: "Run".into(), kind: ToolKind::Execute, status, input: None, output: None, diffs: vec![], locations: vec![] }),
+        }
+    }
+
+    fn ids(s: &SessionState) -> Vec<&str> {
+        s.entries.iter().map(Entry::id).collect()
+    }
+
+    #[test]
+    fn a_partial_transcript_takes_events_like_the_whole_one() {
+        let mut full = state();
+        full.apply(&SessionEvent::Upsert { entry: user("u1", "Fix the build") });
+        full.apply(&tool("slow", ToolStatus::Running));
+        for id in ["a1", "u2", "a2"] {
+            if id == "u2" {
+                full.apply(&SessionEvent::Upsert { entry: user(id, "And the tests") });
+            } else {
+                full.apply(&say(id));
+            }
+        }
+        let unloaded = full.unloaded_before(3).unwrap();
+        assert_eq!(unloaded, Unloaded { first_prompt: Some("Fix the build".into()), changing: vec!["slow".into()] });
+        assert_eq!(full.unloaded_before(0), None);
+        let mut part = SessionState { entries: full.entries[3..].to_vec(), ..full.clone() };
+
+        for event in [
+            tool("slow", ToolStatus::Completed),
+            // Echoes the real first message, so it is no title; the next one echoes nothing real.
+            SessionEvent::Title { title: "Fix the build".into() },
+            say("a3"),
+        ] {
+            full.apply(&event);
+            assert!(part.apply_partial(&event, &unloaded));
+        }
+        assert_eq!(ids(&part), ["u2", "a2", "a3"]);
+        assert_eq!(part.meta.title, full.meta.title);
+        let title = SessionEvent::Title { title: "And the tests".into() };
+        full.apply(&title);
+        assert!(part.apply_partial(&title, &unloaded));
+        assert_eq!((part.meta.title.as_str(), full.meta.title.as_str()), ("And the tests", "And the tests"));
+
+        // Cutting inside what's loaded is an ordinary event; cutting above it isn't.
+        assert!(part.apply_partial(&SessionEvent::Truncate { from_entry_id: "a3".into() }, &unloaded));
+        assert_eq!(ids(&part), ["u2", "a2"]);
+        for from in ["u2", "a1"] {
+            let mut part = part.clone();
+            assert!(!part.apply_partial(&SessionEvent::Truncate { from_entry_id: from.into() }, &unloaded));
+            assert!(part.entries.is_empty());
+        }
+    }
+
+    #[test]
+    fn older_entries_are_kept_over_a_new_page_only_when_still_true() {
+        let mut full = state();
+        for event in [say("a1"), say("a2"), say("a3")] {
+            full.apply(&event);
+        }
+        let had = full.clone();
+        full.apply(&say("a4"));
+        let page = |from: usize| SessionState { entries: full.entries[from..].to_vec(), ..full.clone() };
+        let mut next = page(2);
+        assert!(next.keep_earlier(had.clone()));
+        assert_eq!(ids(&next), ["a1", "a2", "a3", "a4"]);
+        // No overlap: something between the two copies is missing.
+        let mut next = page(3);
+        assert!(!next.keep_earlier(had.clone()));
+        assert_eq!(ids(&next), ["a4"]);
+        // An older entry was still running, so it may be out of date.
+        let mut running = had.clone();
+        running.apply(&tool("a1", ToolStatus::Running));
+        assert!(!page(2).keep_earlier(running));
     }
 
     #[test]

@@ -675,6 +675,11 @@ class AppModel(private val scope: CoroutineScope) {
         }
     }
 
+    /** Fetch the messages above those a chat shows; they arrive as a change to it. */
+    fun loadEarlier(chatId: String) {
+        client?.loadEarlier(chatId)
+    }
+
     fun open(id: String) {
         val computer = current ?: return
         stack = stack + id
