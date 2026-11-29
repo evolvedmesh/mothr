@@ -122,7 +122,8 @@ window's rem size, so text, buttons, menus and spacing grow together.
 | --- | --- |
 | Button / Primary | Violet with a glow. Use one per view; it's the next step. |
 | Button / Quiet | Outline or ghost, for secondary actions. Never filled. |
-| Pill / Status | A dot plus a label. The dot pulses while live. The orchestrator variant shows running/total subagents. |
+| Pill / Status | A rounded pill. Live and attention states are tinted: Working and Starting show three violet dots lighting in turn, Needs you a pulsing amber dot (click it to jump to the request), Error red; Working and Needs you carry the turn's running time. Ready and Ended stay quiet: a dot and a label. The orchestrator variant shows running/total subagents. |
+| Chat header | Agent tile; title over the agent, folder and extra repos; the status pill; then one hairline island of equal quiet buttons: file changes (+/- lines), terminal, Remote Control where the agent has it, and the chat menu. Model and usage controls are not here: they belong to the composer. |
 | Session row | Agent tile with a status badge, title, and one line of context. The active row has a 2.5 px violet edge. Subagents nest beneath their orchestrator with tree guides. |
 | Tool card | Collapsed: icon, action, target, outcome, and the +/- line count. Expanded: output or a highlighted diff. Subagent cards link to the subagent's chat. |
 | Permission card | Amber frame, the exact command or path, and the Allow / Always allow / Deny choices. When resolved it shrinks to a single line. |
@@ -131,7 +132,7 @@ window's rem size, so text, buttons, menus and spacing grow together.
 | Design card | A design introduced by its own tokens: its surface, type, a real component, palette and first screen. |
 | Design viewer | Storybook layout: page list, a page per foundation, component and screen, Export at the top right, chat on demand. |
 | Question card | Violet frame, option chips (single or multi select), plus a free-text "Other" field. |
-| Composer | Raised surface. On focus its border turns violet and it glows. Shows agent, model, repo and mode pickers; Enter sends. |
+| Composer | Raised surface. On focus its border turns violet and it glows. Left: attach and the permission mode (a new chat's repo picker sits under the box). Right: in a chat the context ring (with Copilot's credits), then the model with its reasoning level (a new chat picks the agent here too), opening upwards. Enter sends. While a turn runs and nothing is typed, the send button stops it. |
 | Subagent strip | Below an orchestrator's header: one chip per subagent with live status and tool and token counts. |
 | Usage meter | 5 px track, colored by usage level, with a reset countdown. |
 | Sidebar frame | There is no separate title bar; the sidebar is the window's frame. Header (drag to move, double-click to maximize, window buttons when Mothr draws them): the Mothr mark, then find a repo, back/forward and collapse. Above the footer, while any chat works or waits on you, a live activity row (pulsing; violet working, amber needs you) that opens the first. Footer: the limits rings, Mothr Remote while it's on, and light/dark and Settings in one hairline island. Collapsed, it becomes a 52 px rail of the same controls. |
