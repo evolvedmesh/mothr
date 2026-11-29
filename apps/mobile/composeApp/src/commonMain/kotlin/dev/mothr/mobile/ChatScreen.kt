@@ -58,6 +58,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -249,7 +250,12 @@ private fun Transcript(model: AppModel, chat: ChatDetail) {
     val entries = chat.entries
     if (entries.isEmpty()) {
         Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(if (chat.summary.status == ChatStatus.STARTING) "Starting ${chat.summary.agent.name}…" else "Send a message to start", style = type.body.copy(color = pal.textMuted))
+            val hint = when {
+                chat.loading -> "Loading chat…"
+                chat.summary.status == ChatStatus.STARTING -> "Starting ${chat.summary.agent.name}…"
+                else -> "Send a message to start"
+            }
+            Text(hint, style = type.body.copy(color = pal.textMuted))
         }
         return
     }
@@ -260,9 +266,28 @@ private fun Transcript(model: AppModel, chat: ChatDetail) {
     LaunchedEffect(entries.size, tail) { if (following) list.scrollToItem(0) }
     // Sending a message always takes you to it.
     val lastUser = entries.lastOrNull { it is EntryView.User }?.let { entryId(it) }
+    var knownUser by remember(chat.summary.id) { mutableStateOf<String?>(null) }
     LaunchedEffect(lastUser) {
-        following = true
-        if (list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 0) list.animateScrollToItem(0)
+        // Not for the first one seen: an older part of the transcript may be what brought it.
+        if (knownUser != null) {
+            following = true
+            if (list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 0) list.animateScrollToItem(0)
+        }
+        knownUser = lastUser
+    }
+    // Older messages arrive a page at a time, as the top of what's here comes into view.
+    val nearTop by remember(list) {
+        derivedStateOf {
+            val shown = list.layoutInfo.visibleItemsInfo.lastOrNull()
+            shown != null && shown.index >= list.layoutInfo.totalItemsCount - 4
+        }
+    }
+    LaunchedEffect(nearTop, chat.hasEarlier, entryId(entries.first())) {
+        // Asking again is harmless while a page is on its way, and covers one lost to a reconnect.
+        while (nearTop && chat.hasEarlier) {
+            model.loadEarlier(chat.summary.id)
+            delay(1500)
+        }
     }
     Box(Modifier.fillMaxSize()) {
         SelectionContainer {
@@ -277,6 +302,10 @@ private fun Transcript(model: AppModel, chat: ChatDetail) {
                     // What arrives while the chat is open fades in; nothing slides, since the newest
                     // entry grows as it streams and the ones above would trail it.
                     Box(Modifier.animateItem(fadeInSpec = tween(260), placementSpec = null, fadeOutSpec = null)) { EntryItem(model, chat, e) }
+                }
+                // Last in a reversed list: above the oldest message here.
+                if (chat.hasEarlier) item(key = "earlier") {
+                    Text("Loading earlier messages…", style = type.caption.copy(color = pal.textFaint), modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
                 }
             }
         }

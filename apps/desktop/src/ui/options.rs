@@ -1,5 +1,5 @@
 //! The run-settings chip: agent, model, reasoning effort and context window behind one button,
-//! shared by the new-chat box and the chat header.
+//! shared by the new-chat box and a chat's composer.
 
 use super::kit::*;
 use super::tokens::{self, sz};
@@ -35,7 +35,7 @@ pub struct RunSettings {
     pub context: Option<String>,
     /// New chats can go back to the agent's default; a running chat can't unset a value.
     pub allow_default: bool,
-    /// Short on room: show only the icon and put the summary in the tooltip.
+    /// Short on room: a running chat names just the model; the tooltip has the rest.
     pub compact: bool,
 }
 
@@ -59,6 +59,12 @@ impl RunSettings {
         Some(self.contexts.iter().find(|x| &x.id == c).map(|x| x.label.clone()).unwrap_or_else(|| c.clone()))
     }
 
+    /// "High", plus the context window when one is picked.
+    fn detail(&self) -> String {
+        let parts: Vec<String> = self.effort.iter().map(|e| effort_label(e)).chain(self.context_label()).collect();
+        parts.join(" · ")
+    }
+
     /// "Claude Code · Opus 5.5 · High", plus the context window when one is picked.
     pub fn summary(&self) -> String {
         let mut parts: Vec<String> = vec![];
@@ -70,34 +76,38 @@ impl RunSettings {
             None if self.agents.is_empty() => parts.push("Default model".into()),
             None => {}
         }
-        if let Some(e) = &self.effort {
-            parts.push(effort_label(e));
-        }
-        if let Some(c) = self.context_label() {
-            parts.push(c);
-        }
+        parts.extend(Some(self.detail()).filter(|d| !d.is_empty()));
         parts.join(" · ")
     }
 }
 
-/// The chip and its popover. `set` gets each change; the popover stays open so several
-/// settings can be changed in one go.
+/// The chip and its popover, which opens above it (it sits in a composer). `set` gets each
+/// change; the popover stays open so several settings can be changed in one go.
 pub fn run_settings<T: 'static>(
     id: &'static str,
     s: RunSettings,
     weak: WeakEntity<T>,
     set: impl Fn(&mut T, Pick, &mut Window, &mut Context<T>) + Clone + 'static,
-) -> impl IntoElement {
-    let summary = s.summary();
-    let compact = s.compact;
-    let trigger = Button::new(id)
-        .ghost()
-        .map(|b| match (s.agents.is_empty(), s.agent) {
-            (false, Some(k)) => b.icon(agent_logo(k)),
-            _ => b.icon(icon("brain")),
-        })
-        .when(compact, |b| b.tooltip(summary.clone()))
-        .when(!compact, |b| b.label(summary.clone()).dropdown_caret(true).tooltip("Agent, model and reasoning"));
+    cx: &App,
+) -> AnyElement {
+    let pal = tokens::p(cx);
+    let trigger = Button::new(id).ghost().dropdown_caret(true).map(|b| match (s.agents.is_empty(), s.agent) {
+        // A new chat also picks the agent, so its logo leads.
+        (false, Some(k)) => b.icon(agent_logo(k)).label(s.summary()).tooltip("Agent, model and reasoning"),
+        (false, None) => b.icon(icon("brain")).label(s.summary()).tooltip("Agent, model and reasoning"),
+        // A running chat names its model, with the settings it runs with set back.
+        (true, _) => {
+            let detail = Some(s.detail()).filter(|d| !d.is_empty() && !s.compact);
+            b.child(
+                h_flex()
+                    .gap(sz(6.))
+                    .items_center()
+                    .child(s.model_name().unwrap_or_else(|| "Default model".into()))
+                    .when_some(detail, |d, detail| d.child(div().text_color(pal.text_faint).child(detail))),
+            )
+            .tooltip(if s.compact { s.summary() } else { "Model and reasoning".to_string() })
+        }
+    });
     let s = Rc::new(s);
     let pick: OnPick = Rc::new(move |p, window, cx| {
         if let Some(e) = weak.upgrade() {
@@ -105,9 +115,10 @@ pub fn run_settings<T: 'static>(
         }
     });
     Popover::new(SharedString::from(format!("{id}-popover")))
-        .anchor(Anchor::TopRight)
+        .anchor(Anchor::BottomRight)
         .trigger(trigger)
         .content(move |_, _, cx| panel(&s, &pick, cx))
+        .into_any_element()
 }
 
 fn panel(s: &RunSettings, pick: &OnPick, cx: &App) -> AnyElement {

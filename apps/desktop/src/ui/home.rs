@@ -428,7 +428,7 @@ impl Home {
             Pick::Model(m) => h.select_model(m, cx),
             Pick::Effort(e) => h.select_effort(e, cx),
             Pick::Context(c) => h.select_context(c, cx),
-        })
+        }, cx)
     }
 
     fn slash_matches(&self, cx: &App) -> Vec<CommandInfo> {

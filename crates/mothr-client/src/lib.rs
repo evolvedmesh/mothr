@@ -15,18 +15,19 @@ pub use update::{AppUpdate, check_app_update, download_app_update};
 
 pub mod model;
 mod pairing;
+mod socket;
 mod views;
 
 pub use pairing::Pairing;
 pub use views::*;
 
-use futures::StreamExt;
-use model::{ServerMsg, Store};
+use futures::{SinkExt, StreamExt};
+use model::{PageRequest, ServerMsg, Store};
 use mothr_core::{AgentKind, AppCommand, PermissionMode, SessionCommand, SessionId, SessionKind};
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::{self, Message};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error, uniffi::Error)]
@@ -72,6 +73,8 @@ struct Shared {
     conn: Mutex<Conn>,
     /// Bumped on every change; the UI waits on it.
     rev: watch::Sender<u64>,
+    /// Requests to send on the live connection, while there is one.
+    outbox: Mutex<Option<mpsc::UnboundedSender<String>>>,
 }
 
 impl Shared {
@@ -85,6 +88,19 @@ impl Shared {
             c.message = message;
         }
         self.bump();
+    }
+    /// Ask the desktop for the transcript page `next` wants, if any and while connected.
+    fn request_page(&self, next: impl FnOnce(&mut Store) -> Option<PageRequest>) {
+        let outbox = self.outbox.lock();
+        let Some(outbox) = outbox.as_ref() else { return };
+        if let Some(page) = next(&mut self.store.lock()) {
+            // Its ack carries nothing the page itself doesn't.
+            let _ = outbox.send(serde_json::json!({ "id": 0, "op": "transcript", "session_id": page.session_id, "before": page.before }).to_string());
+        }
+    }
+    fn offline(&self) {
+        *self.outbox.lock() = None;
+        self.store.lock().disconnected();
     }
 }
 
@@ -134,6 +150,7 @@ impl MothrClient {
                 store: Mutex::new(Store::default()),
                 conn: Mutex::new(Conn { state: ConnectionState::Idle, message: None }),
                 rev,
+                outbox: Mutex::new(None),
             }),
             task: Mutex::new(None),
         }))
@@ -165,6 +182,7 @@ impl MothrClient {
         if let Some(t) = self.task.lock().take() {
             t.abort();
         }
+        self.shared.offline();
         self.shared.set_conn(ConnectionState::Idle, None);
     }
 
@@ -204,9 +222,22 @@ impl MothrClient {
         self.shared.store.lock().groups(&query)
     }
 
+    /// A chat as its screen shows it. Looking at a chat is also what fetches its transcript:
+    /// until that arrives the detail is [`ChatDetail::loading`]. Call it again on each change
+    /// while the chat is on screen, so a reconnect fetches it afresh.
     pub fn chat(&self, id: String) -> Option<ChatDetail> {
         let id = SessionId::parse_str(&id).ok()?;
+        self.shared.store.lock().open(id);
+        self.shared.request_page(Store::next_request);
         self.shared.store.lock().detail(id)
+    }
+
+    /// Fetch the messages before those [`MothrClient::chat`] gives, a page at a time, while
+    /// [`ChatDetail::has_earlier`]. Harmless to call again while one is on its way.
+    pub fn load_earlier(&self, id: String) {
+        if let Ok(id) = SessionId::parse_str(&id) {
+            self.shared.request_page(|store| store.earlier_request(id));
+        }
     }
 
     /// Every agent Mothr knows, installed ones first.
@@ -510,7 +541,7 @@ fn net(e: reqwest::Error) -> ClientError {
     ClientError::Network { reason: message }
 }
 
-/// The server pings every 20 s; silence for longer than this means the link is dead
+/// The server pings every 20 s; hearing nothing for longer than this means the link is dead
 /// (common when a phone switches networks).
 const SILENCE_LIMIT: Duration = Duration::from_secs(50);
 /// An address with no route (Tailscale off on the phone) can otherwise hang for minutes.
@@ -521,24 +552,34 @@ async fn run_socket(url: String, unreachable: &'static str, shared: Arc<Shared>)
     // Retries keep the last message up, so the reason stays readable between attempts.
     shared.set_conn(ConnectionState::Connecting, None);
     loop {
-        match tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(&url)).await {
-            Ok(Ok((ws, _))) => {
+        match tokio::time::timeout(CONNECT_TIMEOUT, socket::open(&url)).await {
+            Ok(Ok((ws, heard))) => {
                 shared.set_conn(ConnectionState::Connected, None);
                 backoff = Duration::from_millis(500);
-                let (_sink, mut stream) = ws.split();
+                let (mut sink, mut stream) = ws.split();
+                let (outbox, mut requests) = mpsc::unbounded_channel::<String>();
+                *shared.outbox.lock() = Some(outbox);
                 let reason = loop {
-                    match tokio::time::timeout(SILENCE_LIMIT, stream.next()).await {
-                        Err(_) => break "No response from Mothr".to_string(),
-                        Ok(None) => break "Connection closed".to_string(),
-                        Ok(Some(Err(e))) => break e.to_string(),
-                        Ok(Some(Ok(Message::Close(frame)))) => {
+                    let incoming = tokio::select! {
+                        incoming = socket::next_unless_silent(&mut stream, &heard, SILENCE_LIMIT) => incoming,
+                        Some(request) = requests.recv() => match sink.send(Message::text(request)).await {
+                            Ok(()) => continue,
+                            Err(e) => break e.to_string(),
+                        },
+                    };
+                    match incoming {
+                        None => break "No response from Mothr".to_string(),
+                        Some(None) => break "Connection closed".to_string(),
+                        Some(Some(Err(e))) => break e.to_string(),
+                        Some(Some(Ok(Message::Close(frame)))) => {
                             break frame.map(|f| f.reason.to_string()).filter(|r| !r.is_empty()).unwrap_or_else(|| "Mothr closed the connection".into());
                         }
-                        Ok(Some(Ok(Message::Text(text)))) => handle_text(&shared, text.as_str()),
-                        Ok(Some(Ok(Message::Binary(b)))) => handle_text(&shared, &String::from_utf8_lossy(&b)),
-                        Ok(Some(Ok(_))) => {}
+                        Some(Some(Ok(Message::Text(text)))) => handle_text(&shared, text.as_str()),
+                        Some(Some(Ok(Message::Binary(b)))) => handle_text(&shared, &String::from_utf8_lossy(&b)),
+                        Some(Some(Ok(_))) => {}
                     }
                 };
+                shared.offline();
                 shared.set_conn(ConnectionState::Reconnecting, Some(reason));
             }
             Ok(Err(tungstenite::Error::Http(res))) if res.status().as_u16() == 401 => {

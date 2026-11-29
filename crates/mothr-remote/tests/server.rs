@@ -521,6 +521,88 @@ async fn websocket_snapshot_events_and_commands() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn transcripts_come_on_demand_a_page_at_a_time() {
+    let hub = FakeHub::new();
+    let id = hub.first_id();
+    let entries: Vec<Entry> = (0..100)
+        .map(|i| Entry::Assistant { id: format!("a{i}"), text: format!("{i} {}", "x".repeat(20_000)), streaming: false })
+        .collect();
+    hub.sessions.lock().unwrap()[0].entries.extend(entries);
+    let all = hub.sessions.lock().unwrap()[0].entries.clone();
+    let (server, base, token) = start(hub.clone(), 0).await;
+    let url = format!("{}api/ws?token={token}", base.replacen("http://", "ws://", 1));
+
+    // A client that doesn't opt in (an older app) still gets everything at once.
+    let (mut old, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    let snapshot = next_json(&mut old).await;
+    assert_eq!(snapshot["data"]["sessions"][0]["entries"].as_array().unwrap().len(), all.len());
+    assert!(snapshot.get("on_demand").is_none());
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("{url}&transcripts=on_demand")).await.unwrap();
+    let snapshot = next_json(&mut ws).await;
+    assert_eq!(snapshot["on_demand"], true);
+    // The first message and the latest line, cut short.
+    assert_eq!(snapshot["data"]["sessions"][0]["entries"].as_array().unwrap().len(), 2);
+    assert!(snapshot.to_string().len() < 5_000);
+
+    // What happened before the request is delivered before the page.
+    hub.tx.send(HubEvent::ProjectsIndexed { count: 1 }).unwrap();
+    let ask = |id_: u32, before: Option<&str>| {
+        Message::Text(json!({ "id": id_, "op": "transcript", "session_id": id, "before": before }).to_string().into())
+    };
+    ws.send(ask(1, None)).await.unwrap();
+    assert_eq!(next_json(&mut ws).await["type"], "event");
+
+    // Page by page from the newest to the top.
+    let mut got: Vec<Entry> = vec![];
+    let mut pages = 0;
+    loop {
+        let msg = next_json(&mut ws).await;
+        assert_eq!(msg["type"], "transcript");
+        assert!(msg.to_string().len() < 300 << 10, "a page is too large");
+        assert_eq!(msg.get("state").is_some(), pages == 0);
+        let earlier: Vec<Entry> = serde_json::from_value(msg["entries"].clone()).unwrap();
+        got.splice(0..0, earlier);
+        pages += 1;
+        assert_eq!(next_json(&mut ws).await["ok"], true);
+        let Some(unloaded) = msg.get("unloaded") else { break };
+        assert_eq!(unloaded["first_prompt"], "hello");
+        ws.send(ask(1 + pages, Some(got[0].id()))).await.unwrap();
+    }
+    assert!(pages > 5);
+    assert_eq!(got, all);
+
+    // History changed under the client: it starts again from the newest page.
+    ws.send(ask(90, Some("gone"))).await.unwrap();
+    let msg = next_json(&mut ws).await;
+    assert!(msg.get("state").is_some());
+    assert_eq!(msg["entries"].as_array().unwrap().last().unwrap()["id"], "a99");
+    next_json(&mut ws).await;
+
+    // An unanswered request is on the newest page however far up it is.
+    let waiting = Entry::Question(QuestionRequest { id: "q".into(), questions: vec![], answers: None });
+    hub.sessions.lock().unwrap()[0].entries.insert(5, waiting);
+    ws.send(ask(91, None)).await.unwrap();
+    let msg = next_json(&mut ws).await;
+    assert_eq!(msg["entries"][0]["id"], "q");
+    next_json(&mut ws).await;
+
+    ws.send(Message::Text(json!({ "id": 92, "op": "transcript", "session_id": uuid::Uuid::new_v4() }).to_string().into()))
+        .await
+        .unwrap();
+    assert_eq!(next_json(&mut ws).await["ok"], false);
+
+    // A chat created with a history (a past chat picked up) is outlined too.
+    let state = hub.session(id).unwrap();
+    hub.tx.send(HubEvent::SessionCreated { state: Box::new(state) }).unwrap();
+    let created = next_json(&mut ws).await;
+    // (the first message, the question and the latest line).
+    assert_eq!(created["data"]["state"]["entries"].as_array().unwrap().len(), 3);
+
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn falls_back_to_next_port() {
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = taken.local_addr().unwrap().port();

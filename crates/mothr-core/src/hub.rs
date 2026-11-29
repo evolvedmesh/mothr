@@ -218,6 +218,11 @@ pub struct HubSnapshot {
     pub terminals: Vec<crate::TerminalScreen>,
 }
 
+/// Everything queued on `rx` now, or `None` if it fell behind and lost events.
+pub fn take_queued(rx: &mut broadcast::Receiver<HubEvent>) -> Option<Vec<HubEvent>> {
+    (0..rx.len()).map(|_| rx.try_recv().ok()).collect()
+}
+
 /// Implemented by the hub; consumed by the GPUI app and the remote server.
 pub trait HubApi: Send + Sync + 'static {
     fn snapshot(&self) -> HubSnapshot;
@@ -227,6 +232,12 @@ pub trait HubApi: Send + Sync + 'static {
     fn snapshot_and_subscribe(&self) -> (HubSnapshot, broadcast::Receiver<HubEvent>) {
         let rx = self.subscribe();
         (self.snapshot(), rx)
+    }
+    /// A chat as it is now, with the events still queued on `rx` that led up to it (`None`:
+    /// `rx` fell behind and lost some). A remote client that is sent those events and then the
+    /// chat has an exact copy; implementors must not let a session event slip in between.
+    fn session_in_step(&self, id: SessionId, rx: &mut broadcast::Receiver<HubEvent>) -> (Option<Vec<HubEvent>>, Option<SessionState>) {
+        (take_queued(rx), self.session(id))
     }
     /// Execute a command. `NewSession` returns the new id.
     fn dispatch(&self, command: AppCommand) -> anyhow::Result<Option<SessionId>>;

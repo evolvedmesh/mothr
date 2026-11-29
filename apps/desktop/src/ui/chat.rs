@@ -10,14 +10,16 @@ use super::tokens;
 use super::{clip, theme::card};
 use crate::store::{Store, StoreEvent};
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
     menu::{DropdownMenu as _, PopupMenuItem},
     notification::Notification,
+    progress::ProgressCircle,
     spinner::Spinner,
     text::{TextView, TextViewState},
+    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::*;
@@ -76,6 +78,7 @@ pub struct ChatView {
     follow: bool,
     /// How many of the newest entries are built; "Show earlier" raises it.
     shown: usize,
+    /// When the running turn began; it keeps counting while the agent waits on the user.
     working_since: Option<Instant>,
     /// The user message being edited (edit & resend).
     editing: Option<EntryId>,
@@ -89,8 +92,9 @@ pub struct ChatView {
     /// A terminal in the chat's primary repo, created the first time it opens.
     terminal: Option<Entity<TerminalView>>,
     terminal_open: bool,
-    /// The composer placeholder currently set (it explains Enter, which depends on the state).
-    placeholder_busy: Option<bool>,
+    /// The composer placeholder currently set (it explains Enter, which depends on the state),
+    /// as (a turn is running, the chat has ended).
+    placeholder_state: Option<(bool, bool)>,
     /// Totals for the header button, recomputed when the session's edits change.
     change_summary: (u64, ChangeSummary),
     _subs: Vec<Subscription>,
@@ -142,6 +146,7 @@ impl ChatView {
                             SessionStatus::Working => {
                                 this.working_since.get_or_insert_with(Instant::now);
                             }
+                            SessionStatus::NeedsInput => {}
                             _ => this.working_since = None,
                         }
                     }
@@ -175,10 +180,12 @@ impl ChatView {
             changes_open: false,
             terminal: None,
             terminal_open: false,
-            placeholder_busy: None,
+            placeholder_state: None,
             change_summary: (0, ChangeSummary::default()),
             _subs: subs,
         };
+        // A chat opened mid-turn counts from the message that started it.
+        this.working_since = this.store.read(cx).session(id).and_then(turn_started);
         // What is already in the transcript shows as it is; only what arrives later eases in.
         if let Some(s) = this.store.read(cx).session(id) {
             this.known = s.entries.iter().map(|e| e.id().to_string()).collect();
@@ -273,7 +280,7 @@ impl ChatView {
         self.change_summary.1
     }
 
-    /// A change from the header's run-settings chip; it is also remembered for new chats.
+    /// A change from the composer's run-settings chip; it is also remembered for new chats.
     fn apply_pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
         let Some(meta) = self.store.read(cx).session(self.id).map(|s| s.meta.clone()) else { return };
         match pick {
@@ -545,197 +552,127 @@ impl ChatView {
             })
     }
 
+    /// The chat's title bar: what it is and where it runs, its state, then its tools.
     fn render_header(&mut self, s: &SessionState, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
+        let pal = tokens::p(cx);
         let m = &s.meta;
-        let weak = cx.entity().downgrade();
         let id = self.id;
-        let models = s.models.clone();
-        let current_model = m.model.clone();
-        let (efforts, contexts) = settings_for(&models, current_model.as_deref());
-        let (effort, context_limit) = (m.effort.clone(), m.context_limit.clone());
-        let rc = m.remote_control.clone();
-        let agent = m.agent;
-        let ctx = m.context;
-        let store = self.store.clone();
         let project = m.project.clone();
         let extra = m.extra_projects.clone();
         // Chats in a project can take more projects; subagents follow their orchestrator.
         let multi = m.kind == SessionKind::Chat && !m.general && m.parent.is_none();
+        let elapsed = self
+            .working_since
+            .filter(|_| matches!(m.status, SessionStatus::Working | SessionStatus::NeedsInput) && !self.compact(m.kind))
+            .map(|since| since.elapsed());
+        let error = match &m.status {
+            SessionStatus::Error(e) => Some(e.clone()),
+            _ => None,
+        };
+        let needs = m.status == SessionStatus::NeedsInput;
+        let status = status_pill(&format!("hdr-{id}"), &m.status, elapsed, cx)
+            .when_some(error, |d, e| d.tooltip(move |window, cx| Tooltip::new(e.clone()).build(window, cx)))
+            // The request waits at the end of the transcript.
+            .when(needs, |d| {
+                d.cursor_pointer()
+                    .hover(|d| d.bg(pal.warning.opacity(0.18)))
+                    .tooltip(|window, cx| Tooltip::new("Show what it's waiting for").build(window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.follow = true;
+                        this.scroll.scroll_to_bottom();
+                        cx.notify();
+                    }))
+            });
+
+        h_flex()
+            .flex_none()
+            .px(sz(16.))
+            .py(sz(10.))
+            .gap(sz(12.))
+            .items_center()
+            .border_b_1()
+            .border_color(pal.border)
+            .child(agent_avatar(m.agent, 34.))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .gap(sz(1.))
+                    .child(div().min_w_0().font_weight(FontWeight::SEMIBOLD).truncate().child(m.title.clone()))
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .h(sz(20.))
+                            .gap(sz(6.))
+                            .items_center()
+                            .text_size(sz(tokens::text::XS))
+                            // Short on room, the avatar alone names the agent.
+                            .when(!self.compact(m.kind), |d| {
+                                d.child(div().flex_none().text_color(pal.text_muted).child(m.agent.display_name()))
+                                    .child(div().flex_none().text_color(pal.text_faint).child("·"))
+                            })
+                            .child(div().min_w_0().truncate().text_color(pal.text_faint).child(tildify(&m.project)))
+                            .when(multi, |d| d.child(self.render_projects_chip(&project, &extra, cx))),
+                    ),
+            )
+            .child(status)
+            .child(self.render_tools(m, cx))
+    }
+
+    /// Changes, terminal, Remote Control and the chat's menu: one hairline island of equal
+    /// quiet buttons.
+    fn render_tools(&mut self, m: &SessionMeta, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let pal = tokens::p(cx);
+        let id = self.id;
+        let store = self.store.clone();
+        let project = m.project.clone();
+        let rc = m.remote_control.clone();
         let pinned = m.pinned;
         let changes = Some(self.refresh_change_summary(cx)).filter(|c| c.total > 0 && m.kind == SessionKind::Chat);
         let changes_open = self.changes_open;
         let terminal_open = self.terminal_open;
-        // Next to a side panel or a design the header is narrow: keep it to one line.
-        let compact = changes_open || terminal_open || m.kind == SessionKind::Design;
+        let tool = |id: &'static str| Button::new(id).ghost().small().h(sz(26.)).min_w(sz(28.));
 
         h_flex()
-            .px_4()
-            .py_2()
-            .gap_x_3()
-            .gap_y_2()
-            .flex_wrap()
+            .flex_none()
+            .p(sz(2.))
+            .gap(sz(2.))
             .items_center()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(agent_avatar(m.agent, 30.))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(sz(if compact { 120. } else { 220. }))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(div().min_w_0().font_weight(FontWeight::SEMIBOLD).truncate().child(m.title.clone()))
-                            .child(
-                                h_flex()
-                                    .gap_1()
-                                    .px(sz(6.))
-                                    .py(sz(1.))
-                                    .rounded(sz(5.))
-                                    .bg(status_color(&m.status, cx).opacity(0.12))
-                                    .items_center()
-                                    .child(status_dot(ElementId::Name(format!("hdr-{id}").into()), &m.status, cx))
-                                    .child(div().text_xs().text_color(status_color(&m.status, cx)).child(m.status.label().to_string())),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .gap(sz(4.))
-                            .items_center()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .truncate()
-                                    .child(format!("{} · {}", m.agent.display_name(), tildify(&m.project))),
-                            )
-                            .when(multi, |d| d.child(self.render_projects_chip(&project, &extra, cx))),
-                    ),
-            )
+            .rounded(sz(tokens::radius::MD + 2.))
+            .border_1()
+            .border_color(pal.border)
+            .bg(pal.surface_hover.opacity(0.35))
             .when_some(changes, |el, c| {
-                let pal = tokens::p(cx);
                 let waiting = c.pending > 0;
                 el.child(
-                    h_flex()
-                        .id("changes-toggle")
-                        .gap(sz(8.))
-                        .px(sz(10.))
-                        .h(sz(30.))
-                        .items_center()
-                        .rounded(sz(tokens::radius::MD))
-                        .border_1()
-                        .border_color(if waiting { pal.warning.opacity(0.5) } else { pal.border })
-                        .when(changes_open, |d| d.bg(pal.surface_hover))
-                        .when(waiting, |d| d.bg(pal.warning.opacity(0.08)))
-                        .text_size(sz(tokens::text::SM))
-                        .text_color(pal.text_muted)
-                        .cursor_pointer()
-                        .hover(|d| d.bg(pal.surface_hover).text_color(pal.text))
-                        .tooltip(move |window, cx| {
-                            let tip = if waiting { format!("{} waiting for review", c.pending) } else { "File changes".to_string() };
-                            gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_changes_open(!changes_open, cx)))
-                        .child(icon("file-diff").size(sz(14.)).text_color(if waiting { pal.warning } else { pal.text_muted }))
-                        .child(stat_label(c.stats, &pal)),
+                    tool("changes-toggle")
+                        .selected(changes_open)
+                        .when(waiting, |b| b.bg(pal.warning.opacity(0.12)))
+                        .child(
+                            h_flex()
+                                .gap(sz(7.))
+                                .px(sz(2.))
+                                .items_center()
+                                .text_size(sz(tokens::text::SM))
+                                .child(icon("file-diff").size(sz(14.)).text_color(if waiting { pal.warning } else { pal.text_muted }))
+                                .child(stat_label(c.stats, &pal)),
+                        )
+                        .tooltip(if waiting { format!("{} waiting for review", c.pending) } else { "File changes".to_string() })
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_changes_open(!changes_open, cx))),
                 )
             })
-            .child({
-                let pal = tokens::p(cx);
-                let tip = format!("Terminal in {}  (Ctrl+`)", tildify(&project));
-                h_flex()
-                    .id("terminal-toggle")
-                    .size(sz(30.))
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .rounded(sz(tokens::radius::MD))
-                    .border_1()
-                    .border_color(pal.border)
-                    .when(terminal_open, |d| d.bg(pal.surface_hover))
-                    .text_color(if terminal_open { pal.text } else { pal.text_muted })
-                    .cursor_pointer()
-                    .hover(|d| d.bg(pal.surface_hover).text_color(pal.text))
-                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)))
-                    .child(icon("square-terminal").size(sz(14.)))
-            })
-            .when(!compact, |el| el.child({
-                let pal = tokens::p(cx);
-                let f = ctx.fraction();
-                let color = level_color(UsageLevel::from_fraction(f), cx);
-                h_flex()
-                    .id("ctx-gauge")
-                    .gap(sz(8.))
-                    .px(sz(10.))
-                    .h(sz(30.))
-                    .items_center()
-                    .rounded(sz(tokens::radius::MD))
-                    .border_1()
-                    .border_color(pal.border)
-                    .text_size(sz(tokens::text::SM))
-                    .text_color(pal.text_muted)
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(format!(
-                            "Context window: {} of {} tokens{}{}",
-                            format_tokens(if ctx.window_tokens > 0 { ctx.used_tokens.min(ctx.window_tokens) } else { ctx.used_tokens }),
-                            if ctx.window_tokens > 0 { format_tokens(ctx.window_tokens) } else { "?".into() },
-                            ctx.cost_usd.map(|c| format!(" · session cost ${c:.2}")).unwrap_or_default(),
-                            ctx.credits.map(|c| format!(" · {} used", format_credits(c))).unwrap_or_default()
-                        ))
-                        .build(window, cx)
-                    })
-                    .child(div().w(sz(36.)).child(meter(f, color, cx)))
-                    .child(if ctx.window_tokens > 0 {
-                        format!("{:.0}%", f * 100.0)
-                    } else if ctx.used_tokens > 0 {
-                        format_tokens(ctx.used_tokens)
-                    } else {
-                        "—".into()
-                    })
-            }))
-            .when_some(ctx.credits.filter(|_| !compact), |el, credits| {
-                let pal = tokens::p(cx);
-                el.child(
-                    h_flex()
-                        .id("aic")
-                        .gap(sz(6.))
-                        .px(sz(10.))
-                        .h(sz(30.))
-                        .items_center()
-                        .rounded(sz(tokens::radius::MD))
-                        .border_1()
-                        .border_color(pal.border)
-                        .text_size(sz(tokens::text::SM))
-                        .text_color(pal.text_muted)
-                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("GitHub Copilot AI credits (AIC) this chat has used").build(window, cx))
-                        .child(icon("coins").size(sz(14.)).text_color(pal.text_faint))
-                        .child(format_credits(credits)),
-                )
-            })
-            .when(!models.is_empty(), |el| {
-                let settings = RunSettings {
-                    agents: vec![],
-                    agent: Some(agent),
-                    models: models.clone(),
-                    model: current_model.clone(),
-                    efforts: efforts.clone(),
-                    effort: effort.clone(),
-                    contexts: contexts.clone(),
-                    context: context_limit.clone(),
-                    allow_default: false,
-                    compact,
-                };
-                el.child(run_settings("chat-run", settings, weak.clone(), |v: &mut ChatView, pick, window, cx| v.apply_pick(pick, window, cx)))
-            })
+            .child(
+                tool("terminal-toggle")
+                    .selected(terminal_open)
+                    .icon(icon("square-terminal"))
+                    .tooltip(format!("Terminal in {}  (Ctrl+`)", tildify(&project)))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))),
+            )
             .when(m.agent.supports_remote_control(), |el| {
                 el.child(
-                    Button::new("remote-control")
-                        .map(|b| if rc.enabled { b.primary() } else { b.ghost() })
+                    tool("remote-control")
+                        .when(rc.enabled, |b| b.bg(pal.brand_soft).text_color(pal.brand))
                         .loading(rc.pending)
                         .icon(icon("smartphone"))
                         .tooltip(rc.error.clone().unwrap_or_else(|| {
@@ -751,34 +688,110 @@ impl ChatView {
                         })),
                 )
             })
-            .child(
-                Button::new("more")
-                    .ghost()
-                    .icon(icon("ellipsis"))
-                    .dropdown_menu(move |menu, _, _| {
-                        let (s1, s2, s3) = (store.clone(), store.clone(), store.clone());
-                        let project = project.clone();
-                        menu.item(PopupMenuItem::new(if pinned { "Unpin chat" } else { "Pin chat" }).icon(icon("pin")).on_click(move |_, w, cx| {
-                            s1.update(cx, |s, cx| {
-                                s.dispatch(AppCommand::PinSession { id, pinned: !pinned }, w, cx);
-                            });
-                        }))
-                        .item(PopupMenuItem::new("Open repo folder").icon(icon("folder-open")).on_click(move |_, _, cx| {
-                            cx.open_url(&format!("file://{}", project.display()));
-                        }))
-                        .separator()
-                        .item(PopupMenuItem::new("Archive").icon(icon("archive")).on_click(move |_, w, cx| {
-                            s2.update(cx, |s, cx| {
-                                s.dispatch(AppCommand::Archive { id, archived: true }, w, cx);
-                            });
-                        }))
-                        .item(PopupMenuItem::new("Delete").icon(icon("delete")).on_click(move |_, w, cx| {
-                            s3.update(cx, |s, cx| {
-                                s.dispatch(AppCommand::Delete { id }, w, cx);
-                            });
-                        }))
-                    }),
-            )
+            .child(tool("more").icon(icon("ellipsis")).tooltip("Chat options").dropdown_menu(move |menu, _, _| {
+                let (s1, s2, s3) = (store.clone(), store.clone(), store.clone());
+                let project = project.clone();
+                menu.item(PopupMenuItem::new(if pinned { "Unpin chat" } else { "Pin chat" }).icon(icon("pin")).on_click(move |_, w, cx| {
+                    s1.update(cx, |s, cx| {
+                        s.dispatch(AppCommand::PinSession { id, pinned: !pinned }, w, cx);
+                    });
+                }))
+                .item(PopupMenuItem::new("Open repo folder").icon(icon("folder-open")).on_click(move |_, _, cx| {
+                    cx.open_url(&format!("file://{}", project.display()));
+                }))
+                .separator()
+                .item(PopupMenuItem::new("Archive").icon(icon("archive")).on_click(move |_, w, cx| {
+                    s2.update(cx, |s, cx| {
+                        s.dispatch(AppCommand::Archive { id, archived: true }, w, cx);
+                    });
+                }))
+                .item(PopupMenuItem::new("Delete").icon(icon("delete")).on_click(move |_, w, cx| {
+                    s3.update(cx, |s, cx| {
+                        s.dispatch(AppCommand::Delete { id }, w, cx);
+                    });
+                }))
+            }))
+    }
+
+    /// Next to a side panel or a design the chat is narrow: its header and composer say less.
+    fn compact(&self, kind: SessionKind) -> bool {
+        let terminal_beside = self.terminal_open && tokens::appearance().terminal_dock.is_side();
+        self.changes_open || terminal_beside || kind == SessionKind::Design
+    }
+
+    // ------------------------------------------------------------------ run controls
+
+    /// How full the context window is, as a small ring, with Copilot's credits beside it.
+    fn render_context(&self, s: &SessionState, cx: &App) -> Option<AnyElement> {
+        let pal = tokens::p(cx);
+        let ctx = s.meta.context;
+        if ctx.used_tokens == 0 && ctx.credits.is_none() {
+            return None;
+        }
+        let f = ctx.fraction();
+        let level = UsageLevel::from_fraction(f);
+        let compact = self.compact(s.meta.kind);
+        let credits = ctx.credits.filter(|_| !compact);
+        let share = if ctx.window_tokens > 0 {
+            format!("{:.0}%", f * 100.0)
+        } else {
+            format_tokens(ctx.used_tokens)
+        };
+        let mut tip = format!(
+            "Context window: {} of {} tokens",
+            format_tokens(if ctx.window_tokens > 0 { ctx.used_tokens.min(ctx.window_tokens) } else { ctx.used_tokens }),
+            if ctx.window_tokens > 0 { format_tokens(ctx.window_tokens) } else { "?".into() },
+        );
+        if let Some(c) = ctx.cost_usd {
+            tip.push_str(&format!(" · session cost ${c:.2}"));
+        }
+        if let Some(c) = ctx.credits {
+            tip.push_str(&format!(" · {} used", format_credits(c)));
+        }
+        Some(
+            h_flex()
+                .id("ctx-gauge")
+                .flex_none()
+                .h(sz(30.))
+                .px(sz(8.))
+                .gap(sz(6.))
+                .items_center()
+                .rounded(sz(tokens::radius::MD))
+                .text_size(sz(tokens::text::SM))
+                .text_color(pal.text_muted)
+                .hover(|d| d.bg(pal.surface_hover))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                // Short on room, the ring says it and the tooltip has the numbers.
+                .when(ctx.used_tokens > 0 || compact, |d| {
+                    d.child(ProgressCircle::new("ctx-ring").value(f * 100.0).color(level_color(level, cx)).size(sz(14.)))
+                })
+                .when(ctx.used_tokens > 0 && !compact, |d| d.child(share))
+                .when_some(credits, |d, c| d.child(div().text_color(pal.text_faint).child(format_credits(c))))
+                .into_any_element(),
+        )
+    }
+
+    /// The model, reasoning and context-window picker, once the agent has listed its models.
+    fn render_model_picker(&self, s: &SessionState, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if s.models.is_empty() {
+            return None;
+        }
+        let m = &s.meta;
+        let (efforts, contexts) = settings_for(&s.models, m.model.as_deref());
+        let settings = RunSettings {
+            agents: vec![],
+            agent: Some(m.agent),
+            models: s.models.clone(),
+            model: m.model.clone(),
+            efforts,
+            effort: m.effort.clone(),
+            contexts,
+            context: m.context_limit.clone(),
+            allow_default: false,
+            compact: self.compact(m.kind),
+        };
+        let weak = cx.entity().downgrade();
+        Some(run_settings("chat-run", settings, weak, |v: &mut ChatView, pick, window, cx| v.apply_pick(pick, window, cx), cx))
     }
 
     // ------------------------------------------------------------------ entries
@@ -1120,6 +1133,8 @@ impl ChatView {
                         "Finished. Its result went back to the orchestrator."
                     }),
             )
+            .children(self.render_context(s, cx))
+            .children(self.render_model_picker(s, cx))
             .when(live, |d| {
                 d.child(
                     Button::new("stop-sub")
@@ -1610,6 +1625,9 @@ impl ChatView {
         let pal = tokens::p(cx);
         let working = matches!(s.meta.status, SessionStatus::Working | SessionStatus::NeedsInput | SessionStatus::Starting);
         let ended = matches!(s.meta.status, SessionStatus::Ended | SessionStatus::Error(_));
+        let compact = self.compact(s.meta.kind);
+        let context = self.render_context(s, cx);
+        let model_picker = self.render_model_picker(s, cx);
         let weak = cx.entity().downgrade();
         let agent = s.meta.agent;
         let mode = s.meta.permission_mode;
@@ -1621,17 +1639,18 @@ impl ChatView {
         };
         let attachments = self.attachments.clone();
         let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
-        let has_text = !self.input.read(cx).value().trim().is_empty();
+        let has_draft = !self.input.read(cx).value().trim().is_empty() || !attachments.is_empty();
         let matches = self.slash_matches(cx);
         let sel = self.slash_sel.min(matches.len().saturating_sub(1));
         let queue = s.meta.queue.clone();
         let editing = self.editing.is_some();
         let steer = agent.supports_steering();
-        if self.placeholder_busy != Some(working) {
-            self.placeholder_busy = Some(working);
+        if self.placeholder_state != Some((working, ended)) {
+            self.placeholder_state = Some((working, ended));
             let text = match (working, steer) {
                 (true, true) => "Steer… (↵ steer · Alt↵ send now · Ctrl⇧↵ queue · ⇧↵ newline)",
                 (true, false) => "Queue… (↵ queue · Alt↵ send now · ⇧↵ newline)",
+                _ if ended => "Reply to resume this chat… (↵ to send, ⇧↵ for a newline)",
                 _ => "Reply… (↵ to send, ⇧↵ for a newline)",
             };
             self.input.update(cx, |i, cx| i.set_placeholder(text, window, cx));
@@ -1802,79 +1821,93 @@ impl ChatView {
                     .px(sz(8.))
                     .pb(sz(8.))
                     .gap_1()
-                    .items_center()
+                    .items_end()
                     .child(
-                        Button::new("attach")
-                            .ghost()
-                            .icon(icon("paperclip"))
-                            .tooltip("Attach files or images (drop or paste them too)")
-                            .on_click(cx.listener(|this, _, window, cx| this.attach(window, cx))),
-                    )
-                    .child(mode_menu("chat-mode", modes, mode, Some(format!("{} — {}", mode.label(), mode.description())), weak, |this: &mut ChatView, m, window, cx| {
-                        this.dispatch(SessionCommand::SetMode { mode: m }, window, cx);
-                    }))
-                    .child(div().flex_1())
-                    .when(ended && !editing, |d| d.child(div().text_size(sz(tokens::text::XS)).text_color(pal.text_faint).mr_2().child("Sending resumes this chat")))
-                    .when_some(self.working_since.filter(|_| working), |d, since| {
-                        let secs = since.elapsed().as_secs();
-                        d.child(div().text_size(sz(tokens::text::XS)).text_color(pal.text_faint).mr_1().child(format!("{}:{:02}", secs / 60, secs % 60)))
-                    })
-                    .when(working && has_text && !editing, |d| {
-                        d.when(steer, |d| {
-                            d.child(
-                                Button::new("queue")
-                                    .ghost()
-                                    .icon(icon("list-plus"))
-                                    .label("Queue")
-                                    .tooltip("Send when the agent finishes this turn  (Ctrl+Shift+Enter)")
-                                    .on_click(cx.listener(|this, _, window, cx| this.send(Delivery::Normal, window, cx))),
-                            )
-                        })
-                        .child(
-                            Button::new("send-now")
-                                .ghost()
-                                .icon(icon("zap"))
-                                .label("Send now")
-                                .tooltip("Stop the current turn and send this immediately  (Alt+Enter)")
-                                .on_click(cx.listener(|this, _, window, cx| this.send(Delivery::Interrupt, window, cx))),
-                        )
-                    })
-                    .when(working, |d| {
-                        d.child(
-                            Button::new("stop")
-                                .ghost()
-                                .icon(icon("square"))
-                                .tooltip("Stop the agent")
-                                .on_click(cx.listener(|this, _, window, cx| this.dispatch(SessionCommand::Cancel, window, cx))),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id("send")
-                            .flex_none()
-                            .size(sz(34.))
-                            .flex()
+                        // Controls wrap when the composer is narrow; the primary button stays put.
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h(sz(34.))
+                            .flex_wrap()
+                            .gap_1()
                             .items_center()
-                            .justify_center()
-                            .rounded(sz(tokens::radius::LG))
-                            .bg(if has_text { pal.text } else { pal.surface_hover })
-                            .text_color(if has_text { pal.bg } else { pal.text_faint })
-                            .cursor_pointer()
-                            .when(has_text, |d| d.hover(|d| d.opacity(0.85)))
+                            .child(
+                                Button::new("attach")
+                                    .ghost()
+                                    .icon(icon("paperclip"))
+                                    .tooltip("Attach files or images (drop or paste them too)")
+                                    .on_click(cx.listener(|this, _, window, cx| this.attach(window, cx))),
+                            )
+                            .child(mode_menu("chat-mode", modes, mode, Some(format!("{} — {}", mode.label(), mode.description())), weak, |this: &mut ChatView, m, window, cx| {
+                                this.dispatch(SessionCommand::SetMode { mode: m }, window, cx);
+                            }))
+                            .child(
+                                // One group, so a narrow composer wraps it whole and keeps it right.
+                                h_flex()
+                                    .ml_auto()
+                                    .gap_1()
+                                    .items_center()
+                                    .children(context)
+                                    .children(model_picker)
+                                    .when(working && has_draft && !editing, |d| {
+                                        d.when(steer, |d| {
+                                            d.child(
+                                                Button::new("queue")
+                                                    .ghost()
+                                                    .icon(icon("list-plus"))
+                                                    .when(!compact, |b| b.label("Queue"))
+                                                    .tooltip("Send when the agent finishes this turn  (Ctrl+Shift+Enter)")
+                                                    .on_click(cx.listener(|this, _, window, cx| this.send(Delivery::Normal, window, cx))),
+                                            )
+                                        })
+                                        .child(
+                                            Button::new("send-now")
+                                                .ghost()
+                                                .icon(icon("zap"))
+                                                .when(!compact, |b| b.label("Send now"))
+                                                .tooltip("Stop the current turn and send this immediately  (Alt+Enter)")
+                                                .on_click(cx.listener(|this, _, window, cx| this.send(Delivery::Interrupt, window, cx))),
+                                        )
+                                    })
+                                    // With something typed, the primary button sends it, so Stop steps aside.
+                                    .when(working && (has_draft || editing), |d| {
+                                        d.child(
+                                            Button::new("stop")
+                                                .ghost()
+                                                .icon(icon("square"))
+                                                .tooltip("Stop the agent")
+                                                .on_click(cx.listener(|this, _, window, cx| this.dispatch(SessionCommand::Cancel, window, cx))),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(if working && !has_draft && !editing {
+                        primary_button("stop-turn", true, &pal)
+                            .tooltip(|window, cx| Tooltip::new("Stop the agent").build(window, cx))
+                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                // The second click of a double-click on Send must not stop the turn
+                                // the first one started.
+                                if ev.click_count() < 2 {
+                                    this.dispatch(SessionCommand::Cancel, window, cx);
+                                }
+                            }))
+                            .child(div().size(sz(11.)).rounded(sz(2.5)).bg(pal.bg))
+                    } else {
+                        primary_button("send", has_draft, &pal)
                             .tooltip(move |window, cx| {
                                 let tip = match (working && !editing, steer) {
                                     (true, true) => "Steer — the agent reads it at its next step  (Enter)",
                                     (true, false) => "Queue — sends when the agent finishes  (Enter)",
                                     _ => "Send  (Enter)",
                                 };
-                                gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+                                Tooltip::new(tip).build(window, cx)
                             })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let delivery = this.enter_delivery(cx);
                                 this.send(delivery, window, cx)
                             }))
-                            .child(icon(if working && !editing { if steer { "corner-down-right" } else { "list-plus" } } else { "arrow-up" }).size(sz(17.))),
-                    ),
+                            .child(icon(if working && !editing { if steer { "corner-down-right" } else { "list-plus" } } else { "arrow-up" }).size(sz(17.)))
+                    }),
             );
 
         v_flex().w_full().when_some(queue_view, |d, q| d.child(q)).child(card)
@@ -2005,7 +2038,7 @@ impl Render for ChatView {
                     h_flex()
                         .gap_2()
                         .items_center()
-                        .child(Spinner::new().small().color(agent_color(s.meta.agent)))
+                        .child(working_dots("working", tokens::p(cx).brand))
                         .child(shimmer_text("Working…", "working-shimmer", cx)),
                 );
             }
@@ -2106,6 +2139,35 @@ impl Render for ChatView {
             None => content,
         }
     }
+}
+
+/// The composer's square button: send, or stop the running turn.
+fn primary_button(id: &'static str, enabled: bool, pal: &tokens::Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .size(sz(34.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(sz(tokens::radius::LG))
+        .bg(if enabled { pal.text } else { pal.surface_hover })
+        .text_color(if enabled { pal.bg } else { pal.text_faint })
+        .cursor_pointer()
+        .when(enabled, |d| d.hover(|d| d.opacity(0.85)))
+}
+
+/// When a running turn began, going by the last message sent into it.
+fn turn_started(s: &SessionState) -> Option<Instant> {
+    if !matches!(s.meta.status, SessionStatus::Working | SessionStatus::NeedsInput) {
+        return None;
+    }
+    let sent = s.entries.iter().rev().find_map(|e| match e {
+        Entry::User { at, .. } => Some(*at),
+        _ => None,
+    });
+    let ago = sent.and_then(|at| (chrono::Utc::now() - at).to_std().ok()).unwrap_or_default();
+    Some(Instant::now().checked_sub(ago).unwrap_or_else(Instant::now))
 }
 
 fn shimmer_text(text: &'static str, id: impl Into<ElementId>, cx: &App) -> impl IntoElement {
@@ -2231,6 +2293,6 @@ fn msg_action(id: ElementId, icon_name: &'static str, tip: &'static str, pal: &t
         .text_color(pal.text_faint)
         .cursor_pointer()
         .hover(move |d| d.bg(pal.surface_hover).text_color(pal.text))
-        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
+        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
         .child(icon(icon_name).size(sz(15.)))
 }

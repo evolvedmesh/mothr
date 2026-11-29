@@ -109,8 +109,11 @@ fn pairs_streams_and_sends_commands() {
     assert_eq!(groups[0].chats[0].title, "Demo session");
     assert_eq!(groups[0].chats[0].status, ChatStatus::Ready);
 
-    // Live events flow through the shared reducer.
+    // Opening a chat fetches its transcript.
     let id = hub.id();
+    wait_until(&client, "transcript", |c| c.chat(id.to_string()).is_some_and(|d| !d.loading));
+
+    // Live events flow through the shared reducer.
     for d in ["Hi ", "there"] {
         let _ = hub.tx.send(HubEvent::Session { id, event: SessionEvent::AppendText { entry_id: "a".into(), thinking: false, delta: d.into() } });
     }
@@ -169,6 +172,44 @@ fn pairs_streams_and_sends_commands() {
     bad.connect();
     wait_until(&bad, "unauthorized", |c| c.connection().state == ConnectionState::Unauthorized);
     assert_eq!(bad.refresh_usage(), Err(ClientError::Unauthorized));
+
+    // A long chat arrives a page at a time, newest first, only once it's opened. One entry past
+    // WebSocket libraries' usual 16 MiB frame limit still gets through.
+    {
+        let mut sessions = hub.sessions.lock().unwrap();
+        let entry = |i: usize, len: usize| Entry::Assistant { id: format!("e{i}"), text: "x".repeat(len), streaming: false };
+        sessions[0].entries = (0..200).map(|i| entry(i, 10_000)).collect();
+        sessions[0].entries.push(entry(200, 26 << 20));
+        sessions[0].entries.push(entry(201, 3));
+    }
+    let long = MothrClient::new(link.clone()).unwrap();
+    long.connect();
+    wait_until(&long, "outlines", |c| c.connection().loaded);
+    let ids = |c: &MothrClient| -> Vec<String> {
+        c.chat(id.to_string()).map_or(vec![], |d| d.entries.iter().filter_map(|e| match e { EntryView::Assistant { id, .. } => Some(id.clone()), _ => None }).collect())
+    };
+    let range = |from: usize, to: usize| (from..to).map(|i| format!("e{i}")).collect::<Vec<_>>();
+    // The huge entry doesn't share its page.
+    wait_until(&long, "newest page", |c| ids(c) == range(201, 202));
+    let mut pages = 1;
+    while long.chat(id.to_string()).unwrap().has_earlier {
+        let held = ids(&long).len();
+        long.load_earlier(id.to_string());
+        wait_until(&long, "earlier page", |c| ids(c).len() > held);
+        assert_eq!(ids(&long), range(202 - ids(&long).len(), 202));
+        pages += 1;
+    }
+    assert_eq!(ids(&long), range(0, 202));
+    assert!(pages > 5, "{pages} pages");
+    assert_eq!(long.connection().state, ConnectionState::Connected);
+
+    // After a reconnect the pages already read stay, and the chat catches up.
+    long.disconnect();
+    hub.sessions.lock().unwrap()[0].entries.push(Entry::Assistant { id: "e202".into(), text: "later".into(), streaming: false });
+    assert_eq!(ids(&long).len(), 202);
+    long.connect();
+    wait_until(&long, "caught up", |c| ids(c) == range(0, 203));
+    drop(long);
 
     drop(client);
     rt.block_on(server.stop());
