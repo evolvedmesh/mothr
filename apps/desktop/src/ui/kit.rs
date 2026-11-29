@@ -95,6 +95,65 @@ pub fn status_dot(id: impl Into<ElementId>, status: &SessionStatus, cx: &App) ->
     }
 }
 
+/// Three dots that light up one after another: an agent is at work.
+pub fn working_dots(id: &str, color: Hsla) -> Div {
+    h_flex().flex_none().gap(sz(3.)).items_center().children((0..3).map(|i| {
+        div().size(sz(5.)).rounded_full().bg(color).with_animation(
+            ElementId::Name(format!("{id}-dot-{i}").into()),
+            Animation::new(Duration::from_millis(1200)).repeat(),
+            move |d, t| {
+                let phase = (t - i as f32 * 0.16).rem_euclid(1.0);
+                d.opacity(0.28 + 0.72 * (0.5 - 0.5 * (phase * std::f32::consts::TAU).cos()))
+            },
+        )
+    }))
+}
+
+/// "0:42", "12:05", "1:02:09".
+pub fn clock(elapsed: Duration) -> String {
+    let secs = elapsed.as_secs();
+    match secs / 3600 {
+        0 => format!("{}:{:02}", secs / 60, secs % 60),
+        h => format!("{h}:{:02}:{:02}", secs / 60 % 60, secs % 60),
+    }
+}
+
+/// A chat's state as a pill. Live and attention states are tinted (with `elapsed` as the
+/// turn's running time); Ready and Ended stay quiet.
+pub fn status_pill(id: &str, status: &SessionStatus, elapsed: Option<Duration>, cx: &App) -> Stateful<Div> {
+    let pal = super::tokens::p(cx);
+    let tint = match status {
+        SessionStatus::Working | SessionStatus::Starting => Some(pal.brand),
+        SessionStatus::NeedsInput => Some(pal.warning),
+        SessionStatus::Error(_) => Some(pal.danger),
+        SessionStatus::Idle | SessionStatus::Ended => None,
+    };
+    let mark = match status {
+        SessionStatus::Working | SessionStatus::Starting => working_dots(id, pal.brand).into_any_element(),
+        _ => status_dot(ElementId::Name(format!("{id}-mark").into()), status, cx),
+    };
+    h_flex()
+        .id(ElementId::Name(format!("{id}-pill").into()))
+        .flex_none()
+        .h(sz(32.))
+        .px(sz(12.))
+        .gap(sz(7.))
+        .items_center()
+        .rounded_full()
+        .border_1()
+        .border_color(tint.map_or(pal.border, |c| c.opacity(0.32)))
+        .when_some(tint, |d, c| d.bg(c.opacity(0.11)))
+        .text_size(sz(super::tokens::text::SM))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(tint.unwrap_or(pal.text_muted))
+        .child(mark)
+        .child(status.label().to_string())
+        .when_some(elapsed, |d, e| {
+            d.child(div().w(px(1.)).h(sz(12.)).bg(tint.unwrap_or(pal.border_strong).opacity(0.35)))
+                .child(div().font_family(super::tokens::FONT_MONO).font_weight(FontWeight::NORMAL).text_color(pal.text_muted).child(clock(e)))
+        })
+}
+
 pub fn level_color(level: UsageLevel, cx: &App) -> Hsla {
     match level {
         UsageLevel::Ok => cx.theme().success,
@@ -284,4 +343,18 @@ pub fn rank_commands(commands: &[CommandInfo], query: &str) -> Vec<CommandInfo> 
     prefix.extend(contains);
     prefix.truncate(8);
     prefix
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: GPUI's `test` attribute would shadow the standard one.
+    use super::clock;
+    use std::time::Duration;
+
+    #[test]
+    fn clock_shows_hours_only_when_there_are_some() {
+        assert_eq!(clock(Duration::from_secs(4)), "0:04");
+        assert_eq!(clock(Duration::from_secs(725)), "12:05");
+        assert_eq!(clock(Duration::from_secs(3729)), "1:02:09");
+    }
 }
