@@ -16,13 +16,8 @@ use std::sync::Arc;
 
 actions!(
     mothr,
-    [NewChat, NewDesign, NewGeneralChat, ResumeChat, ToggleTerminal, OpenProjectPalette, OpenProjects, OpenWorkspaces, NextWorkspace, PrevWorkspace, ToggleSidebar, OpenSettings, FocusComposer, GoBack, GoForward, SplitChat, ClosePane, DetachChat, Quit]
+    [NewChat, NewDesign, NewGeneralChat, ResumeChat, ToggleTerminal, OpenProjectPalette, OpenProjects, OpenWorkspaces, NextWorkspace, PrevWorkspace, ToggleSidebar, OpenSettings, FocusComposer, GoBack, GoForward, SplitChat, ClosePane, DetachChat, NextPane, PrevPane, Quit]
 );
-
-/// Focus the chat in this pane (0 is the main one, then the side panes in order).
-#[derive(Clone, PartialEq, Action)]
-#[action(namespace = mothr, no_json)]
-pub struct FocusPane(pub usize);
 
 /// Switch to the workspace at this position (0-based), like a browser's tab shortcuts.
 #[derive(Clone, PartialEq, Action)]
@@ -118,26 +113,19 @@ fn main() {
                 KeyBinding::new(k!("9"), SwitchWorkspace(8), None),
                 KeyBinding::new(k!("0"), SwitchWorkspace(9), None),
                 // Chats side by side: open one beside, close a pane, move a chat to its own
-                // window, and jump between panes with Alt+1…4 (⌘⌥ on macOS).
+                // window, and step through the panes with Ctrl+] / Ctrl+[ (⌘⌥] / ⌘⌥[ on macOS,
+                // where ⌘] / ⌘[ are forward and back).
                 KeyBinding::new(k!("\\"), SplitChat, None),
                 KeyBinding::new(k!("alt-w"), ClosePane, None),
                 KeyBinding::new(k!("alt-o"), DetachChat, None),
                 #[cfg(target_os = "macos")]
-                KeyBinding::new("cmd-alt-1", FocusPane(0), None),
+                KeyBinding::new("cmd-alt-]", NextPane, None),
                 #[cfg(target_os = "macos")]
-                KeyBinding::new("cmd-alt-2", FocusPane(1), None),
-                #[cfg(target_os = "macos")]
-                KeyBinding::new("cmd-alt-3", FocusPane(2), None),
-                #[cfg(target_os = "macos")]
-                KeyBinding::new("cmd-alt-4", FocusPane(3), None),
+                KeyBinding::new("cmd-alt-[", PrevPane, None),
                 #[cfg(not(target_os = "macos"))]
-                KeyBinding::new("alt-1", FocusPane(0), None),
+                KeyBinding::new("ctrl-]", NextPane, None),
                 #[cfg(not(target_os = "macos"))]
-                KeyBinding::new("alt-2", FocusPane(1), None),
-                #[cfg(not(target_os = "macos"))]
-                KeyBinding::new("alt-3", FocusPane(2), None),
-                #[cfg(not(target_os = "macos"))]
-                KeyBinding::new("alt-4", FocusPane(3), None),
+                KeyBinding::new("ctrl-[", PrevPane, None),
                 // Back/forward through the places visited (the mouse's side buttons do the same).
                 #[cfg(target_os = "macos")]
                 KeyBinding::new("cmd-[", GoBack, None),

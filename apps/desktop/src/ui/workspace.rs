@@ -21,7 +21,7 @@ use crate::remote::RemoteController;
 use crate::update::{UpdateEvent, UpdateState, Updater};
 use crate::store::{Store, StoreEvent};
 use crate::{
-    ClosePane, DetachChat, FocusComposer, FocusPane, GoBack, GoForward, NewChat, NewDesign, NextWorkspace, OpenProjectPalette, OpenProjects, OpenSettings, OpenWorkspaces, PrevWorkspace, SplitChat, SwitchWorkspace,
+    ClosePane, DetachChat, FocusComposer, GoBack, GoForward, NewChat, NewDesign, NextPane, NextWorkspace, OpenProjectPalette, OpenProjects, OpenSettings, OpenWorkspaces, PrevPane, PrevWorkspace, SplitChat, SwitchWorkspace,
     ToggleSidebar,
 };
 use gpui_kit::component::{
@@ -704,8 +704,15 @@ impl Workspace {
         visible.iter().copied().find(|id| self.chats.get(id).is_some_and(|c| c.read(cx).has_focus(window, cx))).or_else(|| visible.first().copied())
     }
 
-    fn focus_pane(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(c) = self.visible_chats().get(n).and_then(|id| self.chats.get(id)).cloned() {
+    /// Move the keyboard to the next (`step` 1) or previous (-1) pane, wrapping around.
+    fn step_pane(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let visible = self.visible_chats();
+        if visible.len() < 2 {
+            return;
+        }
+        let at = self.focused_chat(window, cx).and_then(|id| visible.iter().position(|v| *v == id)).unwrap_or(0);
+        let next = (at as isize + step).rem_euclid(visible.len() as isize) as usize;
+        if let Some(c) = self.chats.get(&visible[next]).cloned() {
             c.update(cx, |c, cx| c.focus(window, cx));
         }
     }
@@ -1155,7 +1162,8 @@ impl Render for Workspace {
                     this.detach(id, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, a: &FocusPane, window, cx| this.focus_pane(a.0, window, cx)))
+            .on_action(cx.listener(|this, _: &NextPane, window, cx| this.step_pane(1, window, cx)))
+            .on_action(cx.listener(|this, _: &PrevPane, window, cx| this.step_pane(-1, window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.navigate(Route::Settings, window, cx)))
             .on_action(cx.listener(|this, _: &OpenProjects, window, cx| this.open_projects(window, cx)))
             .on_action(cx.listener(|this, _: &OpenWorkspaces, window, cx| this.open_workspaces(window, cx)))

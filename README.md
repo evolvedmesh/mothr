@@ -332,7 +332,7 @@ background so they're ready to install.
 | `Ctrl+L`                | Focus composer          |
 | `Ctrl+,`                | Settings                |
 | `Ctrl+\`                | Open a chat beside this one (chat switcher) |
-| `Alt+1` … `Alt+4`       | Focus the main chat / a side pane (`⌘⌥` on macOS) |
+| `Ctrl+]` / `Ctrl+[`     | Next / previous pane (`⌘⌥]` / `⌘⌥[` on macOS) |
 | `Ctrl+Alt+W`            | Close the focused pane  |
 | `Ctrl+Alt+O`            | Move the focused chat to its own window |
 | `Enter` / `Shift+Enter` | Send / newline          |
