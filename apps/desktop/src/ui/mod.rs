@@ -16,6 +16,7 @@ pub mod lightbox;
 pub mod options;
 pub mod picker;
 pub mod projects;
+pub mod prompt_editor;
 pub mod resume;
 pub mod settings;
 pub mod sidebar;

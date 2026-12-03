@@ -176,6 +176,11 @@ pub enum AppCommand {
     GithubGrantAccess,
     /// Stop waiting for a sign-in.
     GithubCancelAuth,
+    /// Keep an unsent new chat (create it, or replace the one with this id). An empty draft is
+    /// deleted instead. Comes back to every view as [`HubEvent::Draft`].
+    SaveDraft { draft: crate::Draft },
+    /// Delete a draft. Comes back as [`HubEvent::DraftRemoved`]; saving it again undoes it.
+    DeleteDraft { id: crate::DraftId },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -211,6 +216,10 @@ pub enum HubEvent {
     Github { repo: crate::RepoRuns },
     /// A sign-in is waiting for the user in the browser, or finished (`None`).
     GithubAuth { flow: Option<crate::GithubAuthFlow> },
+    /// A draft was created or changed (by any view).
+    Draft { draft: crate::Draft },
+    /// A draft was sent or deleted.
+    DraftRemoved { id: crate::DraftId },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -244,6 +253,9 @@ pub struct HubSnapshot {
     /// `gh` state and the workflow runs of the repos Mothr watches.
     #[serde(default)]
     pub github: crate::GithubSnapshot,
+    /// Unsent new chats, most recently edited first.
+    #[serde(default)]
+    pub drafts: Vec<crate::Draft>,
 }
 
 /// Everything queued on `rx` now, or `None` if it fell behind and lost events.

@@ -179,7 +179,13 @@ background so they're ready to install.
   - **Keys:** Enter steers a running turn, Alt+Enter stops the
     turn and sends now, Ctrl+Shift+Enter queues, Shift+Enter inserts a newline.
   - **Drafts:** text typed in a new-chat box shows up under *Drafts* in the sidebar, so you can
-    start another chat without losing it.
+    start another chat without losing it. Drafts are saved as you type (in `drafts/` in the
+    data folder) and survive quitting and restarts until you send or delete them; a deleted
+    draft can be brought back from its toast for five seconds. The phone app lists and edits
+    the same drafts.
+  - **Prompt editor:** once you start typing a new chat, *Editor* (Ctrl+Shift+E) opens the
+    prompt full screen as Markdown, with a live preview beside it (Split) or instead of it.
+    Ctrl+Enter sends, Esc goes back to the box.
   - **Steer:** Claude Code takes the message into the running turn and reads it at its next
     step. ACP agents (Copilot, Codex, OpenCode, Hermes) have no mid-turn input, so Mothr waits
     until no tool call is running, pauses the turn and sends the message in the same breath: the
@@ -510,6 +516,8 @@ The workflows' headers list the secrets they need; the `release` skill has the d
   `MOTHR_DIFF_MODE=split` starts the panel in split view.
 - `MOTHR_TRACE=<file>`: append every agent's raw protocol lines (Claude Code and ACP) to a file.
 - `MOTHR_PREFILL=<text>`: type text into the open chat's composer at startup.
+  `MOTHR_OPEN=editor` then opens it in the prompt editor (`MOTHR_EDITOR_LAYOUT=split|preview`),
+  and `MOTHR_OPEN=discard` deletes it, to show the undo toast.
 - `MOTHR_DEV_PROMPT="<agent_id>|<mode>|<model>|<chat|design>|<prompt>"`: start a real chat in
   the current directory.
 - `MOTHR_EXPORT_DIR=<dir>`: Design exports skip the save dialogs and write into this folder.

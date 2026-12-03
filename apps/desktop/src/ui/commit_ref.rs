@@ -33,6 +33,18 @@ impl CommitRef {
     }
 }
 
+impl From<CommitRef> for mothr_core::DraftCommit {
+    fn from(r: CommitRef) -> Self {
+        Self { repo: r.repo, hash: r.hash, subject: r.subject, author: r.author, date: r.date }
+    }
+}
+
+impl From<mothr_core::DraftCommit> for CommitRef {
+    fn from(r: mothr_core::DraftCommit) -> Self {
+        Self { repo: r.repo, hash: r.hash, subject: r.subject, author: r.author, date: r.date }
+    }
+}
+
 /// While dragged: the same card, lifted.
 impl Render for CommitRef {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

@@ -75,6 +75,8 @@ struct Shared {
     rev: watch::Sender<u64>,
     /// Requests to send on the live connection, while there is one.
     outbox: Mutex<Option<mpsc::UnboundedSender<String>>>,
+    /// Drafts deleted from here, for undo.
+    deleted_drafts: Mutex<Vec<mothr_core::Draft>>,
 }
 
 impl Shared {
@@ -151,6 +153,7 @@ impl MothrClient {
                 conn: Mutex::new(Conn { state: ConnectionState::Idle, message: None }),
                 rev,
                 outbox: Mutex::new(None),
+                deleted_drafts: Mutex::new(vec![]),
             }),
             task: Mutex::new(None),
         }))
@@ -339,8 +342,96 @@ impl MothrClient {
         Ok(hits.into_iter().map(model::file_hit_view).collect())
     }
 
+    /// Unsent new chats, shared with the desktop, most recently edited first.
+    pub fn drafts(&self) -> Vec<DraftView> {
+        self.shared.store.lock().drafts()
+    }
+
+    pub fn draft(&self, id: String) -> Option<DraftView> {
+        let id = mothr_core::DraftId::parse_str(&id).ok()?;
+        self.shared.store.lock().draft(id)
+    }
+
     #[allow(clippy::too_many_arguments)]
-    /// Start a chat. An empty `project_path` starts a general chat. Returns the new chat id.
+    /// Save a draft as it is now: `id` None starts a new one. `project_path` None means no repo
+    /// chosen yet, "" a general chat. What the phone doesn't show (attachments made on the
+    /// desktop, extra repos) is kept. Saving an empty draft deletes it. Returns the draft's id.
+    pub fn save_draft(
+        &self,
+        id: Option<String>,
+        text: String,
+        agent_id: Option<String>,
+        project_path: Option<String>,
+        model: Option<String>,
+        effort: Option<String>,
+        context: Option<String>,
+    ) -> Result<String, ClientError> {
+        let id = match id {
+            Some(id) => mothr_core::DraftId::parse_str(&id).map_err(|_| invalid(format!("Unknown draft “{id}”")))?,
+            None => mothr_core::DraftId::new_v4(),
+        };
+        let mut draft = {
+            let store = self.shared.store.lock();
+            let mut d = store.drafts.iter().find(|d| d.id == id).cloned().unwrap_or_else(|| mothr_core::Draft::new(id));
+            d.text = text;
+            d.agent = agent_id.as_deref().and_then(AgentKind::from_id).or(d.agent);
+            d.model = model.filter(|m| !m.is_empty());
+            d.effort = effort.filter(|e| !e.is_empty());
+            d.context = context.filter(|c| !c.is_empty());
+            match project_path.as_deref() {
+                Some("") => d.general = true,
+                Some(path) => {
+                    if d.project.as_ref().is_none_or(|p| p.path != std::path::Path::new(path)) {
+                        d.project = Some(store.project_ref(path));
+                        d.extra_projects.retain(|p| p.path != std::path::Path::new(path));
+                    }
+                    d.general = false;
+                }
+                None => {}
+            }
+            d
+        };
+        draft.updated_at = chrono::Utc::now();
+        let cmd = if draft.is_empty() { AppCommand::DeleteDraft { id } } else { AppCommand::SaveDraft { draft: draft.clone() } };
+        self.shared.store.lock().put_draft(draft);
+        self.shared.bump();
+        self.command(&cmd)?;
+        Ok(id.to_string())
+    }
+
+    /// Delete a draft; [`MothrClient::undo_delete_draft`] brings it back.
+    pub fn delete_draft(&self, id: String) -> Result<(), ClientError> {
+        let id = mothr_core::DraftId::parse_str(&id).map_err(|_| invalid(format!("Unknown draft “{id}”")))?;
+        let draft = self.shared.store.lock().drafts.iter().find(|d| d.id == id).cloned();
+        if let Some(d) = draft {
+            let mut deleted = self.shared.deleted_drafts.lock();
+            deleted.retain(|x| x.id != id);
+            deleted.push(d);
+            // Undo is for the last few, not forever.
+            let len = deleted.len();
+            deleted.drain(..len.saturating_sub(8));
+        }
+        self.shared.store.lock().drafts.retain(|d| d.id != id);
+        self.shared.bump();
+        self.command(&AppCommand::DeleteDraft { id }).map(|_| ())
+    }
+
+    /// Bring back a draft deleted from here.
+    pub fn undo_delete_draft(&self, id: String) -> Result<(), ClientError> {
+        let id = mothr_core::DraftId::parse_str(&id).map_err(|_| invalid(format!("Unknown draft “{id}”")))?;
+        let draft = {
+            let mut deleted = self.shared.deleted_drafts.lock();
+            let i = deleted.iter().position(|d| d.id == id).ok_or_else(|| invalid("That draft can't be brought back any more"))?;
+            deleted.remove(i)
+        };
+        self.shared.store.lock().put_draft(draft.clone());
+        self.shared.bump();
+        self.command(&AppCommand::SaveDraft { draft }).map(|_| ())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    /// Start a chat. An empty `project_path` starts a general chat. With `draft_id`, that draft
+    /// is done once the chat starts and goes away. Returns the new chat id.
     pub fn new_chat(
         &self,
         agent_id: String,
@@ -351,6 +442,7 @@ impl MothrClient {
         context: Option<String>,
         prompt: Option<String>,
         design: bool,
+        draft_id: Option<String>,
     ) -> Result<String, ClientError> {
         let agent = AgentKind::from_id(&agent_id).ok_or_else(|| invalid(format!("Unknown agent “{agent_id}”")))?;
         let mode = PermissionMode::from_id(&mode_id).ok_or_else(|| invalid(format!("Unknown mode “{mode_id}”")))?;
@@ -366,7 +458,14 @@ impl MothrClient {
             workspace: None,
             extra_projects: vec![],
         })?;
-        reply.map(|id| id.to_string()).ok_or_else(|| ClientError::Rejected { reason: "Mothr didn't return the new chat".into() })
+        let chat = reply.map(|id| id.to_string()).ok_or_else(|| ClientError::Rejected { reason: "Mothr didn't return the new chat".into() })?;
+        if let Some(id) = draft_id.and_then(|d| mothr_core::DraftId::parse_str(&d).ok()) {
+            self.shared.store.lock().drafts.retain(|d| d.id != id);
+            self.shared.bump();
+            // The chat has started; a draft left behind is only clutter.
+            let _ = self.command(&AppCommand::DeleteDraft { id });
+        }
+        Ok(chat)
     }
 
     /// Send a message. `Normal` queues it if the agent is busy.
