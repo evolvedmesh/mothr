@@ -256,3 +256,22 @@ fn merges_cherry_picks_and_archives() {
     perform(d, &Action::Archive { what: "main".into(), path: zip.clone() }).unwrap();
     assert!(std::fs::metadata(&zip).unwrap().len() > 0);
 }
+
+#[test]
+fn tracking_says_how_far_behind_a_branch_is() {
+    let origin = repo();
+    let t = tempfile::tempdir().unwrap();
+    let clone = t.path().join("clone");
+    git_in(t.path(), &["clone", origin.path().to_str().unwrap(), clone.to_str().unwrap()]);
+    let c = clone.as_path();
+    assert_eq!(tracking(c, "main").map(|t| (t.behind, t.ahead)), Some((0, 0)));
+    commit(origin.path(), "n.txt", "n\n", "new on origin");
+    commit(origin.path(), "m.txt", "m\n", "newer on origin");
+    perform(c, &Action::Fetch).unwrap();
+    let tr = tracking(c, "main").unwrap();
+    assert_eq!((tr.upstream.as_str(), tr.behind, tr.ahead), ("origin/main", 2, 0));
+    perform(c, &Action::Pull).unwrap();
+    assert_eq!(tracking(c, "main").unwrap().behind, 0);
+    git_in(c, &["checkout", "-b", "local"]);
+    assert_eq!(tracking(c, "local"), None);
+}

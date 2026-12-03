@@ -215,6 +215,13 @@ impl GitGraph {
                 if this.selected.is_none() && std::env::var("MOTHR_DEV_GRAPH").is_ok_and(|v| v == "select") && let Some(c) = this.snap.commits.get(3) {
                     this.select(Selected::Commit(c.hash.clone()), false, cx);
                 }
+                // MOTHR_DEV_GRAPH=switch:<branch>: switch to it as a double-click does, for screenshots.
+                if let Some(b) = std::env::var("MOTHR_DEV_GRAPH").ok().and_then(|v| v.strip_prefix("switch:").map(str::to_string))
+                    && !this.dev_done
+                {
+                    this.dev_done = true;
+                    this.switch_to(b, cx);
+                }
                 // MOTHR_DEV_GRAPH=cleanup: what the clean-up would offer, for screenshots.
                 if std::env::var("MOTHR_DEV_GRAPH").is_ok_and(|v| v == "cleanup") && this.prompt.is_none() && this.busy.is_none() && !this.dev_done {
                     this.dev_done = true;
@@ -445,11 +452,6 @@ impl GitGraph {
 
     // ------------------------------------------------------------------ actions
 
-    /// Run an action now (the menus ask first where it matters).
-    fn act(&mut self, action: Action, cx: &mut Context<Self>) {
-        self.perform(action, cx);
-    }
-
     /// Ask before doing one of `choices`.
     fn ask(&mut self, text: String, choices: Vec<Choice>, cx: &mut Context<Self>) {
         self.prompt = Some(Prompt::Choose { text, choices });
@@ -615,14 +617,56 @@ impl GitGraph {
     /// Double-click on a branch label: switch to it.
     fn checkout_label(&mut self, r: &mothr_git::RefLabel, cx: &mut Context<Self>) {
         match r.kind {
-            RefKind::Branch => self.perform(Action::Checkout(r.name.clone()), cx),
+            RefKind::Branch => self.switch_to(r.name.clone(), cx),
             // A local branch that tracks it.
             RefKind::Remote => {
                 let local = r.name.split_once('/').map(|(_, b)| b.to_string()).unwrap_or_else(|| r.name.clone());
-                self.perform(Action::Checkout(local), cx)
+                self.switch_to(local, cx)
             }
             RefKind::Head | RefKind::Tag => {}
         }
+    }
+
+    /// Check out a branch; if its remote branch has commits it doesn't (as of the last fetch),
+    /// ask whether to pull them.
+    fn switch_to(&mut self, branch: String, cx: &mut Context<Self>) {
+        self.prompt = None;
+        self.busy = Some(format!("Checking out {branch}…"));
+        let repo = self.repo.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let b = branch.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let out = mothr_git::perform(&repo, &Action::Checkout(b.clone()))?;
+                    anyhow::Ok((out, mothr_git::tracking(&repo, &b)))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = None;
+                match result {
+                    Err(e) => this.toast(NoticeLevel::Error, e.to_string(), cx),
+                    Ok((_, Some(t))) if t.behind > 0 => {
+                        let commits = |n: usize| format!("{n} commit{}", if n == 1 { "" } else { "s" });
+                        let (remote, rbranch) = t.upstream.split_once('/').map(|(r, b)| (r.to_string(), b.to_string())).unwrap_or_else(|| (t.upstream.clone(), branch.clone()));
+                        let (text, choice) = if t.ahead == 0 {
+                            (format!("On {branch}. {} is {} ahead. Pull them?", t.upstream, commits(t.behind)), Choice { label: "Pull".into(), action: Action::Pull })
+                        } else {
+                            (
+                                format!("On {branch}. It and {} have gone apart: {} there, {} here. Pull and merge them?", t.upstream, commits(t.behind), commits(t.ahead)),
+                                Choice { label: "Pull and merge".into(), action: Action::PullInto { remote, branch: rbranch } },
+                            )
+                        };
+                        this.ask(text, vec![choice], cx);
+                    }
+                    Ok(_) => this.toast(NoticeLevel::Info, format!("Switched to {branch}"), cx),
+                }
+                this.reload(cx);
+                cx.notify();
+            });
+        });
+        self._tasks.push(task);
+        cx.notify();
     }
 }
 
@@ -1221,7 +1265,7 @@ fn ref_menu(mut menu: Menu, r: &mothr_git::RefLabel, m: &RefMenu, me: WeakEntity
             let current = r.kind == RefKind::Head || m.current.as_deref() == Some(name.as_str());
             if !current {
                 let n = name.clone();
-                menu = entry(menu, "Checkout Branch", &me, move |t, _, cx| t.act(Action::Checkout(n.clone()), cx));
+                menu = entry(menu, "Checkout Branch", &me, move |t, _, cx| t.switch_to(n.clone(), cx));
             }
             let n = name.clone();
             menu = entry(menu, "Rename Branch…", &me, move |t, window, cx| t.ask_name(NameKind::Rename { from: n.clone() }, &n, window, cx));
@@ -1259,11 +1303,10 @@ fn ref_menu(mut menu: Menu, r: &mothr_git::RefLabel, m: &RefMenu, me: WeakEntity
             copy_entry(menu, "Copy Branch Name to Clipboard", name)
         }
         RefKind::Remote => {
-            let (remote, branch) = name.split_once('/').map(|(r, b)| (r.to_string(), b.to_string())).unwrap_or_else(|| ("origin".into(), name.clone()));
+            let branch = name.split_once('/').map(|(_, b)| b.to_string()).unwrap_or_else(|| name.clone());
             let b = branch.clone();
-            menu = entry(menu, "Checkout Branch…", &me, move |t, _, cx| {
-                t.ask(format!("Check out {b} as a local branch tracking {}?", format_args!("{remote}/{b}")), vec![Choice { label: "Check out".into(), action: Action::Checkout(b.clone()) }], cx)
-            });
+            // A local branch that tracks it (asking to pull if the local one is behind).
+            menu = entry(menu, "Checkout Branch…", &me, move |t, _, cx| t.switch_to(b.clone(), cx));
             let (r2, b2, full) = (name.split_once('/').map(|(r, _)| r.to_string()).unwrap_or_default(), branch.clone(), name.clone());
             menu = entry(menu, "Delete Remote Branch…", &me, move |t, _, cx| {
                 t.ask(format!("Delete {full} on the remote? Anyone using it loses it."), vec![Choice { label: "Delete on the remote".into(), action: Action::DeleteRemoteBranch { remote: r2.clone(), name: b2.clone() } }], cx)

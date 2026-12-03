@@ -244,7 +244,8 @@ background so they're ready to install.
   commit has a ring, with the uncommitted changes on top. Click a commit for its message, people
   and changed files, and a file for its diff; Shift-click a second commit to compare the two.
   **Double-click a branch label to switch to it** (a remote branch checks out a local branch
-  tracking it). Right-click a commit or a label for Git Graph's menus: on a commit Add Tag,
+  tracking it); if the branch is behind its remote branch (as of the last fetch), it asks
+  whether to pull, or to pull and merge when both sides have new commits. Right-click a commit or a label for Git Graph's menus: on a commit Add Tag,
   Create Branch, Checkout, Cherry Pick, Revert, Merge into current branch, Rebase current branch
   on this Commit, Reset current branch to this Commit (soft, mixed, hard) and copying its hash or
   subject; on a branch Checkout, Rename, Delete (warns when it has unmerged commits, and can
@@ -485,8 +486,8 @@ The workflows' headers list the secrets they need; the `release` skill has the d
 
 - `MOTHR_HOME=<dir>`: isolated config and data.
 - `MOTHR_DEV_ACTIONS=open`: start the GitHub Actions popovers open (for screenshots).
-- `MOTHR_DEV_GRAPH=select|cleanup`: the git graph selects a commit and its first file, or shows
-  what Clean up would offer, when it opens (`MOTHR_OPEN=graph`, or `project:<path>:@graph`).
+- `MOTHR_DEV_GRAPH=select|cleanup|switch:<branch>`: the git graph selects a commit and its first
+  file, shows what Clean up would offer, or switches branch as a double-click does, when it opens (`MOTHR_OPEN=graph`, or `project:<path>:@graph`).
 - `MOTHR_OPEN=settings|remote|picker|resume|terminal|usage|latest|changes|designs|design|subagent|projects|workspaces|skills|agents|split|switcher|detach|graph`:
   open a view at startup (`MOTHR_OPEN_DELAY_MS` delays it). `resume:<agent id>:<session id>`
   resumes that past chat. `changes` opens the newest chat's Changes

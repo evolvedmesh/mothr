@@ -591,6 +591,28 @@ pub fn cleanup_candidates(repo: &Path) -> Result<Vec<Stale>> {
     Ok(out)
 }
 
+/// How `branch` stands against its upstream, as of the last fetch: the upstream's name, the
+/// commits it has that `branch` doesn't (behind) and the other way round (ahead). None without
+/// an upstream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tracking {
+    pub upstream: String,
+    pub behind: usize,
+    pub ahead: usize,
+}
+
+pub fn tracking(repo: &Path, branch: &str) -> Option<Tracking> {
+    check_ref(branch).ok()?;
+    let upstream = git(repo, &["rev-parse", "--abbrev-ref", &format!("{branch}@{{upstream}}")]).ok()?.trim().to_string();
+    if upstream.is_empty() {
+        return None;
+    }
+    let counts = git(repo, &["rev-list", "--left-right", "--count", &format!("{branch}...{branch}@{{upstream}}")]).ok()?;
+    let mut n = counts.split_whitespace().map(|x| x.parse::<usize>().unwrap_or(0));
+    let (ahead, behind) = (n.next().unwrap_or(0), n.next().unwrap_or(0));
+    Some(Tracking { upstream, behind, ahead })
+}
+
 /// Commits on `branch` that the checked-out branch doesn't have.
 pub fn unmerged_count(repo: &Path, branch: &str) -> Result<usize> {
     check_ref(branch)?;
