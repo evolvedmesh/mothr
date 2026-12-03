@@ -42,6 +42,8 @@ pub struct Home {
     store: Entity<Store>,
     input: Entity<TextareaState>,
     attachments: Vec<PathBuf>,
+    /// Commits dragged in from a git graph, sent with the first message.
+    commit_refs: Vec<super::commit_ref::CommitRef>,
     agent: Option<AgentKind>,
     project: Option<ProjectRef>,
     /// More projects the chat will work across; `project` stays the primary one (where the
@@ -178,6 +180,7 @@ impl Home {
             store,
             input,
             attachments: vec![],
+            commit_refs: vec![],
             agent: None,
             project: None,
             extra: vec![],
@@ -216,7 +219,7 @@ impl Home {
 
     /// There is something written (or attached) here.
     pub fn has_draft(&self, cx: &App) -> bool {
-        !self.input.read(cx).value().trim().is_empty() || !self.attachments.is_empty()
+        !self.input.read(cx).value().trim().is_empty() || !self.attachments.is_empty() || !self.commit_refs.is_empty()
     }
 
     /// First line of the draft, for the sidebar.
@@ -515,7 +518,7 @@ impl Home {
     }
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.input.read(cx).value().trim().to_string();
+        let text = super::commit_ref::with_refs(self.input.read(cx).value().trim(), &self.commit_refs);
         let Some(agent) = self.agent else {
             window.push_notification(Notification::warning("No agent is installed. Install Claude Code, Codex, Copilot, OpenCode or Hermes."), cx);
             return;
@@ -557,6 +560,7 @@ impl Home {
                 });
             }
             self.attachments.clear();
+            self.commit_refs.clear();
             self.input.update(cx, |i, cx| i.set_value("", window, cx));
             cx.emit(HomeEvent::Started(id));
         }
@@ -734,6 +738,48 @@ impl Render for Home {
             .bg(pal.surface)
             .shadow(tokens::shadow_md(&pal))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.add_attachments(paths.paths().to_vec(), cx)))
+            // A commit dragged from a git graph becomes a reference.
+            .drag_over::<super::commit_ref::CommitRef>({
+                let brand = pal.brand;
+                move |s, _, _, _| s.border_color(brand).bg(brand.opacity(0.05))
+            })
+            .on_drop(cx.listener(|this, r: &super::commit_ref::CommitRef, _, cx| {
+                if !super::commit_ref::contains(&this.commit_refs, r) {
+                    this.commit_refs.push(r.clone());
+                }
+                cx.emit(HomeEvent::Changed);
+                cx.notify();
+            }))
+            .when(!self.commit_refs.is_empty(), |d| {
+                let mut row = super::commit_ref::row().px_3().pt(sz(10.));
+                for (i, r) in self.commit_refs.iter().enumerate() {
+                    row = row.child(
+                        super::commit_ref::card(r, ElementId::Name(format!("home-commit-{i}").into()), &pal).child(
+                            div()
+                                .id(ElementId::Name(format!("home-rm-commit-{i}").into()))
+                                .flex_none()
+                                .ml(sz(2.))
+                                .size(sz(18.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(sz(tokens::radius::SM))
+                                .cursor_pointer()
+                                .text_color(pal.text_faint)
+                                .hover(move |d| d.bg(pal.surface).text_color(pal.text))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if i < this.commit_refs.len() {
+                                        this.commit_refs.remove(i);
+                                    }
+                                    cx.emit(HomeEvent::Changed);
+                                    cx.notify();
+                                }))
+                                .child(icon("x").size(sz(12.))),
+                        ),
+                    );
+                }
+                d.child(row)
+            })
             .when_some(slash_menu, |d, m| d.child(m))
             .when(!attachments.is_empty(), |d| {
                 d.child(h_flex().px_3().pt_3().gap_1().flex_wrap().children(attachments.iter().enumerate().map(|(i, p)| {

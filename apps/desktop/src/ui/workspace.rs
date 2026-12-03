@@ -884,6 +884,45 @@ impl Workspace {
                     this.open_session(id, window, cx);
                 }
             }
+            Some("graph") => {
+                // A made-up chat in the current folder, with its git graph open beside it.
+                let mut m = SessionMeta::new(AgentKind::ClaudeCode, SessionKind::Chat, std::env::current_dir().unwrap_or_default(), PermissionMode::Ask);
+                m.title = "Tidy up the release workflow".into();
+                m.status = SessionStatus::Idle;
+                let repo = m.project.clone();
+                let mut s = SessionState::new(m);
+                // Two of the repo's commits: referenced in a sent message, and waiting in the composer.
+                let refs: Vec<super::commit_ref::CommitRef> = mothr_git::snapshot(&repo, &mothr_git::Filter { limit: 4, ..Default::default() })
+                    .map(|snap| {
+                        snap.commits
+                            .iter()
+                            .map(|c| super::commit_ref::CommitRef {
+                                repo: repo.clone(),
+                                hash: c.hash.clone(),
+                                subject: c.subject.clone(),
+                                author: c.author.clone(),
+                                date: chrono::DateTime::from_timestamp(c.time, 0).map(|d| d.format("%b %d, %Y").to_string()).unwrap_or_default(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let text = super::commit_ref::with_refs("Which of these broke the release workflow?", &refs[..refs.len().min(2)]);
+                s.entries.push(Entry::User { id: "u".into(), text, attachments: vec![], at: chrono::Utc::now(), agent_ref: None, prev_ref: None });
+                s.entries.push(Entry::Assistant { id: "a".into(), text: "Looking at the history first.".into(), streaming: false });
+                let id = s.meta.id;
+                this.store.update(cx, |st, cx| {
+                    st.sessions.push(s);
+                    cx.notify();
+                });
+                this.open_session(id, window, cx);
+                if let Some(chat) = this.chats.get(&id) {
+                    let waiting = refs.into_iter().skip(2).collect();
+                    chat.update(cx, |c, cx| {
+                        c.set_graph_open(true, window, cx);
+                        c.dev_commit_refs(waiting, cx);
+                    });
+                }
+            }
             Some("split") | Some("switcher") | Some("detach") => {
                 // Three made-up chats, side by side (the switcher: two, and the switcher open).
                 let sessions: Vec<SessionState> = [("Fix the flaky upload test", AgentKind::ClaudeCode), ("Add dark mode to the settings page", AgentKind::Copilot), ("Review the release notes", AgentKind::Codex)]

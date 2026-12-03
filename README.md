@@ -237,6 +237,32 @@ background so they're ready to install.
   anywhere on the system, such as editing a config file. They run from your home directory.
   Start one with the globe button, the "General" chip, the first row of the repo finder, or
   `Ctrl+Shift+G`.
+- **Git graph.** A repo's history as lanes and commits, like VS Code's Git Graph. A chat's
+  header has a git graph button (repos only) that opens it beside the chat, with a button to
+  take the whole area; the Repos page has one too. Each row shows the branch, tag and remote
+  labels, the message, date, author and hash; a merge is a hollow node and the checked-out
+  commit has a ring, with the uncommitted changes on top. Click a commit for its message, people
+  and changed files, and a file for its diff; Shift-click a second commit to compare the two.
+  **Drag a commit into a chat's message box** (or the new-chat box) to reference it: it shows as
+  a commit card (hash, subject, repo, date) you can remove, and is sent as a short "Commits
+  referenced" list with full hashes the agent can `git show`; the sent message shows the cards
+  again. **Double-click a branch label to switch to it** (a remote branch checks out a local branch
+  tracking it); if the branch is behind its remote branch (as of the last fetch), it asks
+  whether to pull, or to pull and merge when both sides have new commits. Right-click a commit or a label for Git Graph's menus: on a commit Add Tag,
+  Create Branch, Checkout, Cherry Pick, Revert, Merge into current branch, Rebase current branch
+  on this Commit, Reset current branch to this Commit (soft, mixed, hard) and copying its hash or
+  subject; on a branch Checkout, Rename, Delete (warns when it has unmerged commits, and can
+  delete it on the remote too), Merge into current branch, Rebase current branch on it, Push
+  (or force-push with lease), Create Archive, Select/Unselect in the branches dropdown and Copy
+  Branch Name; remote branches add Delete Remote Branch and Pull into current branch, tags Delete
+  and Push. The "…" items ask first, under the toolbar. **Fetch** runs `git fetch --all --prune`;
+  **Clean up** offers to delete merged branches that never had an upstream and branches whose
+  remote branch is gone, and lists the ones with unmerged commits separately, deleting them only
+  with a second, explicit choice. Branches that still track a live remote branch, the checked-out
+  one and the remote's default are never offered. Filter by branch, hide remote branches and
+  tags, and search by message, author, hash or label (Enter steps through the matches). It
+  fetches when it opens, and fetches are held to one per 30 s per repo; it reloads by itself when
+  the repo changes (commits, checkouts, fetches, edits). Desktop only.
 - **Chats side by side.** Drag a chat from the sidebar onto the main area (or right-click →
   Open beside, or `Ctrl+\` and pick one) to open it in a pane next to the one you're in, as
   many as you like (the area scrolls sideways when they get narrow). Each pane is a full chat
@@ -369,6 +395,7 @@ crates/
   mothr-hub        orchestrator: sessions, persistence, usage polling, discovery; implements HubApi
   mothr-projects   project discovery, fuzzy search, pins/recents
   mothr-usage      account limits for Claude / Codex / Copilot / Hermes
+  mothr-git        the git graph: history and its lanes, commit details, git actions, a repo watcher
   mothr-github     GitHub through the gh CLI: sign-in state, auth helpers, workflow runs
   mothr-design     Design-mode document model, loader, file watcher, exporters, agent instructions
   mothr-skills     skill library: installs from GitHub, git, links and folders; skills.sh search
@@ -462,7 +489,9 @@ The workflows' headers list the secrets they need; the `release` skill has the d
 
 - `MOTHR_HOME=<dir>`: isolated config and data.
 - `MOTHR_DEV_ACTIONS=open`: start the GitHub Actions popovers open (for screenshots).
-- `MOTHR_OPEN=settings|remote|picker|resume|terminal|usage|latest|changes|designs|design|subagent|projects|workspaces|skills|agents|split|switcher|detach`:
+- `MOTHR_DEV_GRAPH=select|cleanup|switch:<branch>`: the git graph selects a commit and its first
+  file, shows what Clean up would offer, or switches branch as a double-click does, when it opens (`MOTHR_OPEN=graph`, or `project:<path>:@graph`).
+- `MOTHR_OPEN=settings|remote|picker|resume|terminal|usage|latest|changes|designs|design|subagent|projects|workspaces|skills|agents|split|switcher|detach|graph`:
   open a view at startup (`MOTHR_OPEN_DELAY_MS` delays it). `resume:<agent id>:<session id>`
   resumes that past chat. `changes` opens the newest chat's Changes
   panel; `design` opens the newest design. `project:<path>[:<file>[:full]]` opens a repo, a
