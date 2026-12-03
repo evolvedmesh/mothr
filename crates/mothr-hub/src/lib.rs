@@ -1473,6 +1473,14 @@ fn clean_title(raw: &str) -> Option<String> {
     (!line.is_empty() && words <= 12 && line.chars().count() <= 80).then(|| line.to_string())
 }
 
+fn models_path() -> PathBuf {
+    data_dir().join("models.json")
+}
+
+fn workspaces_path() -> PathBuf {
+    data_dir().join("workspaces.json")
+}
+
 fn titles_path() -> PathBuf {
     data_dir().join("titles.json")
 }
@@ -1508,14 +1516,6 @@ fn save_titles(titles: &BTreeMap<String, String>) {
         }
         Err(e) => tracing::warn!("encoding titles: {e}"),
     }
-}
-
-fn models_path() -> PathBuf {
-    data_dir().join("models.json")
-}
-
-fn workspaces_path() -> PathBuf {
-    data_dir().join("workspaces.json")
 }
 
 /// `workspaces.json`.
