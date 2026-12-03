@@ -228,6 +228,13 @@ background so they're ready to install.
   anywhere on the system, such as editing a config file. They run from your home directory.
   Start one with the globe button, the "General" chip, the first row of the repo finder, or
   `Ctrl+Shift+G`.
+- **GitHub Actions.** Through the `gh` CLI (nothing else to install or configure), a repo's
+  header (in a chat and on the Repos page) gets a workflow button: the newest runs, which
+  are running, and a link to each. When a run passes or fails, the chats running in that
+  repo get a note and a toast says so. If `gh` isn't installed, signed in or allowed to
+  read runs, the button walks you through it: Mothr shows the one-time code of
+  `gh auth login --web` / `gh auth refresh` and opens GitHub. Settings → GitHub Actions
+  turns it off.
 - **Make it yours.** Pick an accent (eight presets or any hex color) and a surface tone
   (Graphite, Slate, Warm, or pure Black), and put the sidebar on either side. The phone app has
   its own theme, accent and tone.
@@ -343,6 +350,7 @@ crates/
   mothr-hub        orchestrator: sessions, persistence, usage polling, discovery; implements HubApi
   mothr-projects   project discovery, fuzzy search, pins/recents
   mothr-usage      account limits for Claude / Codex / Copilot / Hermes
+  mothr-github     GitHub through the gh CLI: sign-in state, auth helpers, workflow runs
   mothr-design     Design-mode document model, loader, file watcher, exporters, agent instructions
   mothr-skills     skill library: installs from GitHub, git, links and folders; skills.sh search
   mothr-terminal   terminals beside chats: the user's shell on a pty (alacritty_terminal), shared
@@ -434,6 +442,7 @@ The workflows' headers list the secrets they need; the `release` skill has the d
 ### Developer hooks
 
 - `MOTHR_HOME=<dir>`: isolated config and data.
+- `MOTHR_DEV_ACTIONS=open`: start the GitHub Actions popovers open (for screenshots).
 - `MOTHR_OPEN=settings|remote|picker|resume|terminal|usage|latest|changes|designs|design|subagent|projects|workspaces|skills`:
   open a view at startup (`MOTHR_OPEN_DELAY_MS` delays it). `resume:<agent id>:<session id>`
   resumes that past chat. `changes` opens the newest chat's Changes

@@ -26,6 +26,8 @@ pub struct Store {
     pub skills: Vec<Skill>,
     /// Skill installs running now.
     pub skills_installing: Vec<SkillSource>,
+    /// `gh` state, the workflow runs of the repos Mothr watches, and a sign-in in progress.
+    pub github: GithubSnapshot,
     /// Limit windows we already warned about (provider, label, level).
     warned: HashSet<(Provider, String, UsageLevel)>,
     _task: Task<()>,
@@ -78,6 +80,7 @@ impl Store {
             active_workspace: None,
             skills: vec![],
             skills_installing: vec![],
+            github: GithubSnapshot::default(),
             _task: task,
         };
         store.apply_snapshot(snap);
@@ -102,6 +105,7 @@ impl Store {
         self.active_workspace = snap.active_workspace;
         self.skills = snap.skills;
         self.skills_installing = snap.skills_installing;
+        self.github = snap.github;
     }
 
     fn resync(&mut self, cx: &mut Context<Self>) {
@@ -186,6 +190,24 @@ impl Store {
                 self.skills_installing = installing;
                 cx.emit(StoreEvent::Changed);
             }
+            HubEvent::GithubStatus { status } => {
+                if !status.is_ready() {
+                    for r in &mut self.github.repos {
+                        r.runs.clear();
+                        r.error = None;
+                    }
+                }
+                self.github.status = status;
+                cx.emit(StoreEvent::Changed);
+            }
+            HubEvent::Github { repo } => {
+                match self.github.repos.iter_mut().find(|r| r.project == repo.project) {
+                    Some(r) => *r = repo,
+                    None => self.github.repos.push(repo),
+                }
+                cx.emit(StoreEvent::Changed);
+            }
+            HubEvent::GithubAuth { flow } => self.github.auth = flow,
             // Terminal views watch their terminal in the hub directly; these are for remote
             // clients. Don't re-render the whole app for every burst of shell output.
             HubEvent::Terminal { .. } | HubEvent::TerminalClosed { .. } => return,
@@ -265,6 +287,11 @@ impl Store {
             .map(|s| s.commands.clone())
             .unwrap_or_default();
         merge_skill_commands(&own, &self.skills)
+    }
+
+    /// The workflow runs of the repo at `project`, if Mothr watches it.
+    pub fn github_repo(&self, project: &std::path::Path) -> Option<&RepoRuns> {
+        self.github.repos.iter().find(|r| r.project == project)
     }
 
     /// Whether `source` is being installed right now.

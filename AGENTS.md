@@ -65,6 +65,7 @@ crates/
                     resend, subagents, usage polling, skills
   mothr-projects    project discovery, fuzzy search (nucleo), pins/recents, repo browsing
   mothr-usage       account limits: Claude OAuth usage, Codex logs, Copilot quotas, Hermes
+  mothr-github      the gh CLI: sign-in state, auth helpers (`gh auth login --web`), workflow runs
   mothr-design      Design-mode JSON DSL, loader, watcher, exporters, agent instructions
   mothr-skills      skill library: install from GitHub/git/links/folders, discovery (skills.sh)
   mothr-terminal    terminals beside chats: user's login shell on a pty, screens for remote
