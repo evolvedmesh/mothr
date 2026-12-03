@@ -1228,14 +1228,22 @@ impl HubApi for Hub {
         let transport = self.transport_for(agent)?;
         let mut chats = mothr_agents::history::past_chats(&transport, agent)?;
         let st = self.state.read();
-        let known: HashMap<&str, SessionId> = st
+        let known: HashMap<&str, &SessionMeta> = st
             .sessions
             .iter()
             .filter(|s| s.meta.agent == agent && !s.meta.is_subagent())
-            .filter_map(|s| Some((s.meta.agent_session_id.as_deref()?, s.meta.id)))
+            .filter_map(|s| Some((s.meta.agent_session_id.as_deref()?, &s.meta)))
             .collect();
         for c in &mut chats {
-            c.chat = known.get(c.id.as_str()).copied();
+            let mine = known.get(c.id.as_str());
+            c.chat = mine.map(|m| m.id);
+            // The agent may not have a title for a chat Mothr started (it titles from the first
+            // prompt, and Mothr's notes come first); Mothr's own is the one the chat shows.
+            if c.title == "Untitled chat"
+                && let Some(m) = mine.filter(|m| m.titled && !m.title.trim().is_empty())
+            {
+                c.title = m.title.clone();
+            }
         }
         Ok(chats)
     }
