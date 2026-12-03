@@ -228,6 +228,12 @@ background so they're ready to install.
   anywhere on the system, such as editing a config file. They run from your home directory.
   Start one with the globe button, the "General" chip, the first row of the repo finder, or
   `Ctrl+Shift+G`.
+- **Chats side by side.** Drag a chat from the sidebar onto the main area (or right-click →
+  Open beside, or `Ctrl+\` and pick one) to open it in a pane next to the one you're in, as
+  many as you like (the area scrolls sideways when they get narrow). Each pane is a full chat
+  with its own composer; its X closes it, the chat stays in the sidebar. A chat's menu (or
+  `Ctrl+Alt+O`) moves it to a window of its own that shows only the chat. Panes aren't
+  remembered across restarts, and the web client and phone don't have them.
 - **Make it yours.** Pick an accent (eight presets or any hex color) and a surface tone
   (Graphite, Slate, Warm, or pure Black), and put the sidebar on either side. The phone app has
   its own theme, accent and tone.
@@ -325,6 +331,10 @@ background so they're ready to install.
 | `Ctrl+B`                | Toggle sidebar          |
 | `Ctrl+L`                | Focus composer          |
 | `Ctrl+,`                | Settings                |
+| `Ctrl+\`                | Open a chat beside this one (chat switcher) |
+| `Alt+1` … `Alt+4`       | Focus the main chat / a side pane (`⌘⌥` on macOS) |
+| `Ctrl+Alt+W`            | Close the focused pane  |
+| `Ctrl+Alt+O`            | Move the focused chat to its own window |
 | `Enter` / `Shift+Enter` | Send / newline          |
 
 ## Repository layout

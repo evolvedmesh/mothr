@@ -4,6 +4,7 @@ pub mod changes;
 pub mod chat;
 pub mod clip;
 pub mod design;
+pub mod detached;
 pub mod diff;
 pub mod home;
 pub mod kit;
@@ -15,6 +16,7 @@ pub mod resume;
 pub mod settings;
 pub mod sidebar;
 pub mod skills;
+pub mod split;
 pub mod terminal;
 pub mod theme;
 pub mod tokens;
@@ -25,5 +27,6 @@ pub mod workspaces;
 pub fn init(cx: &mut gpui_kit::App) {
     picker::init(cx);
     resume::init(cx);
+    split::init(cx);
     projects::init(cx);
 }
