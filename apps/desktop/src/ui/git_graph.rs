@@ -752,6 +752,10 @@ fn paint_row(bounds: Bounds<Pixels>, row: &GraphRow, parents: usize, head: bool,
     }
 }
 
+fn format_date(t: i64) -> String {
+    chrono::DateTime::from_timestamp(t, 0).map(|d| d.with_timezone(&chrono::Local).format("%b %d, %Y").to_string()).unwrap_or_default()
+}
+
 fn format_time(t: i64) -> String {
     chrono::DateTime::from_timestamp(t, 0).map(|d| d.with_timezone(&chrono::Local).format("%b %d, %Y %H:%M").to_string()).unwrap_or_default()
 }
@@ -1018,6 +1022,11 @@ impl GitGraph {
                 let compare = ev.modifiers().shift || ev.modifiers().control || ev.modifiers().platform;
                 this.select(Selected::Commit(hash.clone()), compare, cx)
             }))
+            // Drag it into a message to reference it.
+            .on_drag(
+                super::commit_ref::CommitRef { repo: self.repo.clone(), hash: c.hash.clone(), subject: c.subject.clone(), author: c.author.clone(), date: format_date(c.time) },
+                |r, _, _, cx| cx.new(|_| r.clone()),
+            )
             .child(canvas(|_, _, _| (), move |bounds, _, window, _| paint_row(bounds, &row, parents, is_head, &palette, window)).w(graph_w).h_full().flex_none())
             .child(
                 h_flex()

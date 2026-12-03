@@ -243,7 +243,10 @@ background so they're ready to install.
   labels, the message, date, author and hash; a merge is a hollow node and the checked-out
   commit has a ring, with the uncommitted changes on top. Click a commit for its message, people
   and changed files, and a file for its diff; Shift-click a second commit to compare the two.
-  **Double-click a branch label to switch to it** (a remote branch checks out a local branch
+  **Drag a commit into a chat's message box** (or the new-chat box) to reference it: it shows as
+  a commit card (hash, subject, repo, date) you can remove, and is sent as a short "Commits
+  referenced" list with full hashes the agent can `git show`; the sent message shows the cards
+  again. **Double-click a branch label to switch to it** (a remote branch checks out a local branch
   tracking it); if the branch is behind its remote branch (as of the last fetch), it asks
   whether to pull, or to pull and merge when both sides have new commits. Right-click a commit or a label for Git Graph's menus: on a commit Add Tag,
   Create Branch, Checkout, Cherry Pick, Revert, Merge into current branch, Rebase current branch

@@ -2,6 +2,7 @@
 
 use super::agent_map::{AgentMap, AgentMapEvent};
 use super::changes::{ChangesEvent, ChangesPanel};
+use super::commit_ref::{self, CommitRef};
 use super::git_graph::{GitGraph, GitGraphEvent};
 use super::terminal::{TerminalEvent, TerminalView, docked};
 use super::diff::{InlineDiffs, stat_label};
@@ -69,6 +70,8 @@ pub struct ChatView {
     store: Entity<Store>,
     input: Entity<TextareaState>,
     attachments: Vec<PathBuf>,
+    /// Commits dragged in from the git graph, sent with the next message.
+    commit_refs: Vec<CommitRef>,
     markdown: HashMap<EntryId, (Entity<TextViewState>, usize)>,
     /// Every entry this view has seen; the ones it has not seen yet arrived since the last frame.
     known: HashSet<EntryId>,
@@ -178,6 +181,7 @@ impl ChatView {
             store,
             input,
             attachments: vec![],
+            commit_refs: vec![],
             markdown: HashMap::new(),
             known: HashSet::new(),
             arrived: HashMap::new(),
@@ -393,10 +397,11 @@ impl ChatView {
     }
 
     fn send(&mut self, delivery: Delivery, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.input.read(cx).value().trim().to_string();
-        if text.is_empty() && self.attachments.is_empty() {
+        let typed = self.input.read(cx).value().trim().to_string();
+        if typed.is_empty() && self.attachments.is_empty() && self.commit_refs.is_empty() {
             return;
         }
+        let text = commit_ref::with_refs(&typed, &std::mem::take(&mut self.commit_refs));
         if let Some(entry_id) = self.editing.take() {
             let id = self.id;
             self.store.update(cx, |s, cx| {
@@ -412,6 +417,12 @@ impl ChatView {
         self.input.update(cx, |i, cx| i.set_value("", window, cx));
         self.follow = true;
         self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Developer hook: commits waiting in the composer, as if dragged in.
+    pub fn dev_commit_refs(&mut self, refs: Vec<CommitRef>, cx: &mut Context<Self>) {
+        self.commit_refs = refs;
         cx.notify();
     }
 
@@ -934,21 +945,31 @@ impl ChatView {
                             .max_w(relative(0.82))
                             .gap_1()
                             .items_end()
-                            .child({
-                                let state = self.markdown_for(id, &user_markdown(text), false, cx);
-                                div()
-                                    .max_w_full()
-                                    .min_w_0()
-                                    .px(sz(16.))
-                                    .py(sz(10.))
-                                    .rounded(sz(tokens::radius::XL))
-                                    .rounded_br(sz(tokens::radius::SM))
-                                    .bg(pal.surface_hover)
-                                    .border_1()
-                                    .border_color(if being_edited { pal.warning.opacity(0.6) } else { pal.border })
-                                    .text_size(sz(tokens::text::READ))
-                                    .line_height(relative(1.55))
-                                    .child(TextView::new(&state).selectable(true).style(markdown_style(cx)))
+                            .map(|d| {
+                                let (body, refs) = commit_ref::split(text);
+                                let d = if body.trim().is_empty() {
+                                    d
+                                } else {
+                                    let state = self.markdown_for(id, &user_markdown(&body), false, cx);
+                                    d.child(
+                                        div()
+                                            .max_w_full()
+                                            .min_w_0()
+                                            .px(sz(16.))
+                                            .py(sz(10.))
+                                            .rounded(sz(tokens::radius::XL))
+                                            .rounded_br(sz(tokens::radius::SM))
+                                            .bg(pal.surface_hover)
+                                            .border_1()
+                                            .border_color(if being_edited { pal.warning.opacity(0.6) } else { pal.border })
+                                            .text_size(sz(tokens::text::READ))
+                                            .line_height(relative(1.55))
+                                            .child(TextView::new(&state).selectable(true).style(markdown_style(cx))),
+                                    )
+                                };
+                                d.when(!refs.is_empty(), |d| {
+                                    d.child(commit_ref::row().justify_end().children(refs.iter().enumerate().map(|(i, r)| commit_ref::card(r, ElementId::Name(format!("msg-commit-{id}-{i}").into()), &pal))))
+                                })
                             })
                             .when(attachments.iter().any(|a| is_image(&a.path)), |d| {
                                 d.child(h_flex().gap_2().flex_wrap().justify_end().children(
@@ -1726,7 +1747,7 @@ impl ChatView {
         };
         let attachments = self.attachments.clone();
         let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
-        let has_draft = !self.input.read(cx).value().trim().is_empty() || !attachments.is_empty();
+        let has_draft = !self.input.read(cx).value().trim().is_empty() || !attachments.is_empty() || !self.commit_refs.is_empty();
         let matches = self.slash_matches(cx);
         let sel = self.slash_sel.min(matches.len().saturating_sub(1));
         let queue = s.meta.queue.clone();
@@ -1861,7 +1882,48 @@ impl ChatView {
                 this.attachments.extend(paths.paths().iter().cloned());
                 cx.notify();
             }))
+            // A commit dragged from the git graph becomes a reference.
+            .drag_over::<CommitRef>({
+                let brand = pal.brand;
+                move |s, _, _, _| s.border_color(brand).bg(brand.opacity(0.05))
+            })
+            .on_drop(cx.listener(|this, r: &CommitRef, window, cx| {
+                if !commit_ref::contains(&this.commit_refs, r) {
+                    this.commit_refs.push(r.clone());
+                }
+                this.focus(window, cx);
+                cx.notify();
+            }))
             .when_some(slash_menu, |d, m| d.child(m))
+            .when(!self.commit_refs.is_empty(), |d| {
+                let mut row = commit_ref::row().px_3().pt(sz(10.));
+                for (i, r) in self.commit_refs.iter().enumerate() {
+                    row = row.child(
+                        commit_ref::card(r, ElementId::Name(format!("compose-commit-{i}").into()), &pal).child(
+                            div()
+                                .id(ElementId::Name(format!("rm-commit-{i}").into()))
+                                .flex_none()
+                                .ml(sz(2.))
+                                .size(sz(18.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(sz(tokens::radius::SM))
+                                .cursor_pointer()
+                                .text_color(pal.text_faint)
+                                .hover(move |d| d.bg(pal.surface).text_color(pal.text))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if i < this.commit_refs.len() {
+                                        this.commit_refs.remove(i);
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(icon("x").size(sz(12.))),
+                        ),
+                    );
+                }
+                d.child(row)
+            })
             .when(editing, |d| {
                 d.child(
                     h_flex()

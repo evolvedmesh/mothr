@@ -4,6 +4,7 @@ pub mod agent_map;
 pub mod changes;
 pub mod chat;
 pub mod clip;
+pub mod commit_ref;
 pub mod design;
 pub mod detached;
 pub mod diff;
