@@ -72,7 +72,7 @@ fn log_output_parses() {
     let out = format!(
         "h1{FS}p1 p2{FS}Ann{FS}a@x{FS}100{FS}HEAD -> refs/heads/main, refs/remotes/origin/main, refs/remotes/origin/HEAD, tag: refs/tags/v1{FS}subject one{RS}\nh2{FS}{FS}Bob{FS}b@x{FS}50{FS}{FS}root{RS}\n"
     );
-    let commits = parse_log(&out, &[]);
+    let commits = parse_log(&out);
     assert_eq!(commits.len(), 2);
     assert_eq!(commits[0].parents, vec!["p1", "p2"]);
     assert_eq!(

@@ -120,7 +120,7 @@ pub fn snapshot(repo: &Path, filter: &Filter) -> Result<Snapshot> {
     }
     // A repo with no commits has nothing to log.
     let out = if head.is_none() && filter.branch.is_none() { String::new() } else { git(repo, &args.iter().map(String::as_str).collect::<Vec<_>>())? };
-    let mut commits = parse_log(&out, &remotes);
+    let mut commits = parse_log(&out);
     let more = commits.len() > filter.limit;
     commits.truncate(filter.limit);
     let rows = layout(&commits);
@@ -134,7 +134,7 @@ pub fn snapshot(repo: &Path, filter: &Filter) -> Result<Snapshot> {
 }
 
 /// Commits from `git log` output in the format `snapshot` asks for.
-pub fn parse_log(out: &str, remotes: &[String]) -> Vec<Commit> {
+pub fn parse_log(out: &str) -> Vec<Commit> {
     out.split(RS)
         .filter_map(|rec| {
             let rec = rec.trim_start_matches('\n');
@@ -147,7 +147,7 @@ pub fn parse_log(out: &str, remotes: &[String]) -> Vec<Commit> {
             let author = f.next()?.to_string();
             let email = f.next()?.to_string();
             let time = f.next()?.trim().parse().unwrap_or(0);
-            let refs = parse_refs(f.next()?, remotes);
+            let refs = parse_refs(f.next()?);
             let subject = f.next().unwrap_or("").trim_end_matches('\n').to_string();
             Some(Commit { hash, parents, author, email, time, refs, subject })
         })
@@ -155,8 +155,7 @@ pub fn parse_log(out: &str, remotes: &[String]) -> Vec<Commit> {
 }
 
 /// `HEAD -> refs/heads/main, refs/remotes/origin/main, tag: refs/tags/v1` (with `--decorate=full`).
-fn parse_refs(decor: &str, remotes: &[String]) -> Vec<RefLabel> {
-    let _ = remotes;
+fn parse_refs(decor: &str) -> Vec<RefLabel> {
     let mut out = vec![];
     for part in decor.split(", ").map(str::trim).filter(|p| !p.is_empty()) {
         let (kind_head, part) = match part.strip_prefix("HEAD -> ") {
@@ -169,10 +168,10 @@ fn parse_refs(decor: &str, remotes: &[String]) -> Vec<RefLabel> {
             out.push(RefLabel { kind: RefKind::Tag, name: t.to_string() });
         } else if let Some(b) = part.strip_prefix("refs/heads/") {
             out.push(RefLabel { kind: if kind_head { RefKind::Head } else { RefKind::Branch }, name: b.to_string() });
-        } else if let Some(r) = part.strip_prefix("refs/remotes/") {
-            if !r.ends_with("/HEAD") {
-                out.push(RefLabel { kind: RefKind::Remote, name: r.to_string() });
-            }
+        } else if let Some(r) = part.strip_prefix("refs/remotes/")
+            && !r.ends_with("/HEAD")
+        {
+            out.push(RefLabel { kind: RefKind::Remote, name: r.to_string() });
         }
         // Stashes, notes and the like aren't shown.
     }
