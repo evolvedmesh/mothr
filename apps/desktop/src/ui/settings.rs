@@ -868,6 +868,17 @@ impl Render for SettingsView {
                             h_flex()
                                 .gap_3()
                                 .items_center()
+                                .child(div().w(sz(220.)).text_sm().child("Ask before starting off dev or main"))
+                                .child(Switch::new("warn-branch").checked(s.warn_unprotected_branch).on_change(cx.listener(|this, v: &bool, _, cx| {
+                                    let v = *v;
+                                    this.update(cx, |s| s.warn_unprotected_branch = v)
+                                })))
+                                .child(div().text_xs().text_color(tokens::p(cx).text_faint).child("New chats in a repo on another branch offer to switch and pull first")),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_3()
+                                .items_center()
                                 .child(div().w(sz(220.)).text_sm().child("Show agent reasoning"))
                                 .child(Switch::new("show-thinking").checked(s.show_thinking).on_change(cx.listener(|this, v: &bool, _, cx| {
                                     let v = *v;

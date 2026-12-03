@@ -405,6 +405,11 @@ pub struct Settings {
     /// start. Off, a new release is offered in the sidebar and installs when clicked. Only
     /// copies installed with the Mothr installer update themselves.
     pub auto_update: bool,
+    /// Before a new chat starts in a repo that is on a branch other than one of
+    /// `protected_branches`, say so and offer to switch (and pull) first.
+    pub warn_unprotected_branch: bool,
+    /// The branches new chats should start from (edit in `settings.toml`).
+    pub protected_branches: Vec<String>,
 }
 
 impl Default for Settings {
@@ -443,6 +448,8 @@ impl Default for Settings {
             appearance: Appearance::default(),
             skills_auto: true,
             auto_update: false,
+            warn_unprotected_branch: true,
+            protected_branches: vec!["dev".into(), "main".into(), "master".into(), "develop".into()],
         }
     }
 }

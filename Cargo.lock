@@ -4023,6 +4023,7 @@ dependencies = [
  "mothr-core",
  "mothr-design",
  "mothr-hub",
+ "mothr-projects",
  "mothr-remote",
  "mothr-terminal",
  "mothr-update",

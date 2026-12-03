@@ -744,6 +744,16 @@ impl Workspace {
                     this.open_session(id, window, cx);
                 }
             }
+            Some("branchgate") => {
+                // MOTHR_OPEN=branchgate: a new chat in the current repo, sent once agents are known.
+                let project = ProjectRef::from_path(std::env::current_dir().unwrap_or_default());
+                this.new_chat(Some(project), window, cx);
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(2500)).await;
+                    let _ = this.update_in(cx, |this, window, cx| this.home.update(cx, |h, cx| h.dev_send("Fix the flaky upload test", window, cx)));
+                })
+                .detach();
+            }
             Some("latest") => {
                 let id = this.store.read(cx).sessions.iter().rev().find(|s| s.meta.parent.is_none()).map(|s| s.meta.id);
                 if let Some(id) = id {

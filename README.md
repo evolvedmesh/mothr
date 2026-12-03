@@ -228,6 +228,12 @@ background so they're ready to install.
   anywhere on the system, such as editing a config file. They run from your home directory.
   Start one with the globe button, the "General" chip, the first row of the repo finder, or
   `Ctrl+Shift+G`.
+- **Branch check before a chat.** Starting a chat in a repo that is on a branch other than a
+  protected one (`dev`, `main`, `master` and `develop` by default; `protected_branches` in
+  `settings.toml`) asks first: switch to a protected branch (or another one) and pull, start
+  there, or start where it is. If git won't switch (changes in the way) the reason is shown and
+  nothing is touched. Settings → "Ask before starting off dev or main" turns it off. It looks at
+  the primary repo of chats started from the desktop.
 - **Make it yours.** Pick an accent (eight presets or any hex color) and a surface tone
   (Graphite, Slate, Warm, or pure Black), and put the sidebar on either side. The phone app has
   its own theme, accent and tone.
@@ -434,7 +440,7 @@ The workflows' headers list the secrets they need; the `release` skill has the d
 ### Developer hooks
 
 - `MOTHR_HOME=<dir>`: isolated config and data.
-- `MOTHR_OPEN=settings|remote|picker|resume|terminal|usage|latest|changes|designs|design|subagent|projects|workspaces|skills`:
+- `MOTHR_OPEN=settings|remote|picker|resume|terminal|usage|latest|changes|designs|design|subagent|projects|workspaces|skills|branchgate`:
   open a view at startup (`MOTHR_OPEN_DELAY_MS` delays it). `resume:<agent id>:<session id>`
   resumes that past chat. `changes` opens the newest chat's Changes
   panel; `design` opens the newest design. `project:<path>[:<file>[:full]]` opens a repo, a
