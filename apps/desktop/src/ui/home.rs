@@ -74,7 +74,7 @@ struct BranchGate {
     /// Branches to switch to (the protected ones first) and the one chosen.
     options: Vec<String>,
     target: String,
-    /// "dev or main": the protected branches this repo has.
+    /// "main, dev": the base branches this repo has.
     hint: String,
     /// Switching and pulling.
     busy: bool,
@@ -542,20 +542,24 @@ impl Home {
     /// branches.
     fn open_gate(&mut self, cx: &mut Context<Self>) -> bool {
         let settings = self.store.read(cx).hub.settings();
-        let Some(project) = self.project.as_ref().filter(|_| !self.general && settings.warn_unprotected_branch) else { return false };
+        let Some(project) = self.project.as_ref().filter(|_| !self.general && settings.warn_off_base_branch && !settings.base_branches.is_empty()) else { return false };
         let path = project.path.clone();
         let Some(head) = mothr_projects::git::head(&path) else { return false };
-        if matches!(&head, mothr_projects::git::Head::Branch(b) if settings.protected_branches.iter().any(|p| p == b)) {
+        if matches!(&head, mothr_projects::git::Head::Branch(b) if settings.base_branches.iter().any(|p| p == b)) {
             return false;
         }
         let mut options = mothr_projects::git::local_branches(&path);
-        let hint = settings.protected_branches.iter().filter(|p| options.contains(p)).take(2).cloned().collect::<Vec<_>>().join(" or ");
-        let hint = if hint.is_empty() { "a protected branch".to_string() } else { hint };
+        // A repo with none of your base branches has nowhere to suggest.
+        let have: Vec<&String> = settings.base_branches.iter().filter(|p| options.contains(p)).collect();
+        if have.is_empty() {
+            return false;
+        }
+        let hint = have.iter().take(3).map(|b| b.as_str()).collect::<Vec<_>>().join(", ");
         if let mothr_projects::git::Head::Branch(b) = &head {
             options.retain(|o| o != b);
         }
-        // The protected branches first, in the order they're listed.
-        options.sort_by_key(|o| settings.protected_branches.iter().position(|p| p == o).unwrap_or(usize::MAX));
+        // Your base branches first, in the order you listed them.
+        options.sort_by_key(|o| settings.base_branches.iter().position(|p| p == o).unwrap_or(usize::MAX));
         let target = options.first().cloned().unwrap_or_default();
         self.gate = Some(BranchGate { path, current: head.label(), options, target, hint, busy: false, error: None });
         cx.notify();

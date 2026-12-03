@@ -228,12 +228,13 @@ background so they're ready to install.
   anywhere on the system, such as editing a config file. They run from your home directory.
   Start one with the globe button, the "General" chip, the first row of the repo finder, or
   `Ctrl+Shift+G`.
-- **Branch check before a chat.** Starting a chat in a repo that is on a branch other than a
-  protected one (`dev`, `main`, `master` and `develop` by default; `protected_branches` in
-  `settings.toml`) asks first: switch to a protected branch (or another one) and pull, start
-  there, or start where it is. If git won't switch (changes in the way) the reason is shown and
-  nothing is touched. Settings → "Ask before starting off dev or main" turns it off. It looks at
-  the primary repo of chats started from the desktop.
+- **Branch check before a chat.** Starting a chat in a repo that is on a branch other than one
+  of your *base branches* asks first: switch to a base branch (or another one) and pull, start
+  there, or start where it is. Set the base branches in Settings → Base branches (comma
+  separated, in order of preference; `main, master, dev, develop` until you change them; leave
+  it empty to never ask). A repo with none of them is left alone. If git won't switch (changes
+  in the way) the reason is shown and nothing is touched. Settings → "Check the branch before a
+  chat" turns it off. It looks at the primary repo of chats started from the desktop.
 - **Make it yours.** Pick an accent (eight presets or any hex color) and a surface tone
   (Graphite, Slate, Warm, or pure Black), and put the sidebar on either side. The phone app has
   its own theme, accent and tone.

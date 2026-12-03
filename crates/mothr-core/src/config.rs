@@ -406,10 +406,10 @@ pub struct Settings {
     /// copies installed with the Mothr installer update themselves.
     pub auto_update: bool,
     /// Before a new chat starts in a repo that is on a branch other than one of
-    /// `protected_branches`, say so and offer to switch (and pull) first.
-    pub warn_unprotected_branch: bool,
-    /// The branches new chats should start from (edit in `settings.toml`).
-    pub protected_branches: Vec<String>,
+    /// `base_branches`, say so and offer to switch (and pull) first.
+    pub warn_off_base_branch: bool,
+    /// The branches new chats should start from, in order of preference. Empty: never ask.
+    pub base_branches: Vec<String>,
 }
 
 impl Default for Settings {
@@ -448,8 +448,8 @@ impl Default for Settings {
             appearance: Appearance::default(),
             skills_auto: true,
             auto_update: false,
-            warn_unprotected_branch: true,
-            protected_branches: vec!["dev".into(), "main".into(), "master".into(), "develop".into()],
+            warn_off_base_branch: true,
+            base_branches: vec!["main".into(), "master".into(), "dev".into(), "develop".into()],
         }
     }
 }
@@ -568,6 +568,19 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base_branches_are_yours_to_set() {
+        // Older files have none of it: the defaults apply, and the check is on.
+        let old: Settings = toml::from_str("theme = \"dark\"").unwrap();
+        assert!(old.warn_off_base_branch);
+        assert!(old.base_branches.contains(&"main".to_string()));
+        // Any names, any order; empty means never ask.
+        let mine: Settings = toml::from_str("base_branches = [\"trunk\", \"release/next\"]\nwarn_off_base_branch = true").unwrap();
+        assert_eq!(mine.base_branches, vec!["trunk", "release/next"]);
+        let none: Settings = toml::from_str("base_branches = []").unwrap();
+        assert!(none.base_branches.is_empty());
+    }
 
     #[test]
     fn appearance_round_trips_and_old_bar_settings_are_ignored() {

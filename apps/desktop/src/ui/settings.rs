@@ -29,6 +29,8 @@ pub struct SettingsView {
     scroll: ScrollHandle,
     /// Your own accent, as "#RRGGBB".
     accent_input: Entity<InputState>,
+    /// The branches new chats should start from, separated by commas.
+    base_input: Entity<InputState>,
     _subs: Vec<Subscription>,
 }
 
@@ -36,7 +38,15 @@ impl SettingsView {
     pub fn new(store: Entity<Store>, remote: RemoteController, updater: Entity<Updater>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let custom = store.read(cx).hub.settings().appearance.custom_accent.unwrap_or_default();
         let accent_input = cx.new(|cx| InputState::new(window, cx).placeholder("#8B7CF6").default_value(custom));
+        let base = store.read(cx).hub.settings().base_branches.join(", ");
+        let base_input = cx.new(|cx| InputState::new(window, cx).placeholder("main, dev").default_value(base));
         let subs = vec![
+            cx.subscribe(&base_input, |this, input, ev: &InputEvent, cx| {
+                if let InputEvent::Change = ev {
+                    let list: Vec<String> = input.read(cx).value().split(',').map(|b| b.trim().to_string()).filter(|b| !b.is_empty()).collect();
+                    this.update(cx, |s| s.base_branches = list);
+                }
+            }),
             cx.observe(&store, |_, _, cx| cx.notify()),
             cx.observe(&updater, |_, _, cx| cx.notify()),
             cx.subscribe(&accent_input, |this, input, ev: &InputEvent, cx| {
@@ -52,7 +62,7 @@ impl SettingsView {
                 }
             }),
         ];
-        Self { store, remote, updater, tunnels: detect_tunnels(), show_token: false, scroll: ScrollHandle::new(), accent_input, _subs: subs }
+        Self { store, remote, updater, tunnels: detect_tunnels(), show_token: false, scroll: ScrollHandle::new(), accent_input, base_input, _subs: subs }
     }
 
     fn edit_appearance(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Appearance)) {
@@ -868,12 +878,20 @@ impl Render for SettingsView {
                             h_flex()
                                 .gap_3()
                                 .items_center()
-                                .child(div().w(sz(220.)).text_sm().child("Ask before starting off dev or main"))
-                                .child(Switch::new("warn-branch").checked(s.warn_unprotected_branch).on_change(cx.listener(|this, v: &bool, _, cx| {
+                                .child(div().w(sz(220.)).flex_none().text_sm().child("Check the branch before a chat"))
+                                .child(Switch::new("warn-branch").checked(s.warn_off_base_branch).on_change(cx.listener(|this, v: &bool, _, cx| {
                                     let v = *v;
-                                    this.update(cx, |s| s.warn_unprotected_branch = v)
+                                    this.update(cx, |s| s.warn_off_base_branch = v)
                                 })))
-                                .child(div().text_xs().text_color(tokens::p(cx).text_faint).child("New chats in a repo on another branch offer to switch and pull first")),
+                                .child(div().text_xs().text_color(tokens::p(cx).text_faint).child("Offer to switch and pull when a repo isn't on a base branch")),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_3()
+                                .items_center()
+                                .child(div().w(sz(220.)).flex_none().text_sm().child("Base branches"))
+                                .child(div().w(sz(300.)).flex_none().child(Input::new(&self.base_input).small()))
+                                .child(div().min_w_0().text_xs().text_color(tokens::p(cx).text_faint).child("Where new chats start from; commas, best first")),
                         )
                         .child(
                             h_flex()
