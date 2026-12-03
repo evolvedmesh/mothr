@@ -744,6 +744,23 @@ impl Workspace {
                     this.open_session(id, window, cx);
                 }
             }
+            Some("graph") => {
+                // A made-up chat in the current folder, with its git graph open beside it.
+                let mut m = SessionMeta::new(AgentKind::ClaudeCode, SessionKind::Chat, std::env::current_dir().unwrap_or_default(), PermissionMode::Ask);
+                m.title = "Tidy up the release workflow".into();
+                m.status = SessionStatus::Idle;
+                let mut s = SessionState::new(m);
+                s.entries.push(Entry::Assistant { id: "a".into(), text: "Looking at the history first.".into(), streaming: false });
+                let id = s.meta.id;
+                this.store.update(cx, |st, cx| {
+                    st.sessions.push(s);
+                    cx.notify();
+                });
+                this.open_session(id, window, cx);
+                if let Some(chat) = this.chats.get(&id) {
+                    chat.update(cx, |c, cx| c.set_graph_open(true, window, cx));
+                }
+            }
             Some("latest") => {
                 let id = this.store.read(cx).sessions.iter().rev().find(|s| s.meta.parent.is_none()).map(|s| s.meta.id);
                 if let Some(id) = id {

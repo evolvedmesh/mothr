@@ -228,6 +228,18 @@ background so they're ready to install.
   anywhere on the system, such as editing a config file. They run from your home directory.
   Start one with the globe button, the "General" chip, the first row of the repo finder, or
   `Ctrl+Shift+G`.
+- **Git graph.** A repo's history as lanes and commits, like VS Code's Git Graph. A chat's
+  header has a git graph button (repos only) that opens it beside the chat, with a button to
+  take the whole area; the Repos page has one too. Each row shows the branch, tag and remote
+  labels, the message, date, author and hash; a merge is a hollow node and the checked-out
+  commit has a ring, with the uncommitted changes on top. Click a commit for its message, people
+  and changed files, and a file for its diff; Shift-click a second commit to compare the two.
+  Right-click for the actions: check out, create a branch or tag here, cherry-pick, revert,
+  reset (soft, mixed, hard), and per label: check out, merge, rebase onto, delete, push, pull.
+  Anything that can lose work asks first. Filter by branch, hide remote branches and tags,
+  and search by message, author, hash or label (Enter steps through the matches). It fetches
+  when it opens and has a Fetch button, both held to one fetch per 30 s per repo, and it
+  reloads by itself when the repo changes (commits, checkouts, fetches, edits). Desktop only.
 - **Make it yours.** Pick an accent (eight presets or any hex color) and a surface tone
   (Graphite, Slate, Warm, or pure Black), and put the sidebar on either side. The phone app has
   its own theme, accent and tone.
@@ -343,6 +355,7 @@ crates/
   mothr-hub        orchestrator: sessions, persistence, usage polling, discovery; implements HubApi
   mothr-projects   project discovery, fuzzy search, pins/recents
   mothr-usage      account limits for Claude / Codex / Copilot / Hermes
+  mothr-git        the git graph: history and its lanes, commit details, git actions, a repo watcher
   mothr-design     Design-mode document model, loader, file watcher, exporters, agent instructions
   mothr-skills     skill library: installs from GitHub, git, links and folders; skills.sh search
   mothr-terminal   terminals beside chats: the user's shell on a pty (alacritty_terminal), shared
@@ -434,7 +447,9 @@ The workflows' headers list the secrets they need; the `release` skill has the d
 ### Developer hooks
 
 - `MOTHR_HOME=<dir>`: isolated config and data.
-- `MOTHR_OPEN=settings|remote|picker|resume|terminal|usage|latest|changes|designs|design|subagent|projects|workspaces|skills`:
+- `MOTHR_DEV_GRAPH=select`: the git graph selects a commit and its first file when it opens
+  (`MOTHR_OPEN=graph`, or `project:<path>:@graph` for the repo page).
+- `MOTHR_OPEN=settings|remote|picker|resume|terminal|usage|latest|changes|designs|design|subagent|projects|workspaces|skills|graph`:
   open a view at startup (`MOTHR_OPEN_DELAY_MS` delays it). `resume:<agent id>:<session id>`
   resumes that past chat. `changes` opens the newest chat's Changes
   panel; `design` opens the newest design. `project:<path>[:<file>[:full]]` opens a repo, a

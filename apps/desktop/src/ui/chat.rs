@@ -1,6 +1,7 @@
 //! A single agent conversation: header, transcript, composer and the Changes panel.
 
 use super::changes::{ChangesEvent, ChangesPanel};
+use super::git_graph::{GitGraph, GitGraphEvent};
 use super::terminal::{TerminalEvent, TerminalView, docked};
 use super::diff::{InlineDiffs, stat_label};
 use super::home::mode_menu;
@@ -89,6 +90,11 @@ pub struct ChatView {
     /// Created the first time the Changes panel opens.
     changes: Option<Entity<ChangesPanel>>,
     changes_open: bool,
+    /// The git graph of the chat's repo, created the first time it opens; `graph_full` takes the
+    /// whole area instead of the side.
+    graph: Option<Entity<GitGraph>>,
+    graph_open: bool,
+    graph_full: bool,
     /// A terminal in the chat's primary repo, created the first time it opens.
     terminal: Option<Entity<TerminalView>>,
     terminal_open: bool,
@@ -178,6 +184,9 @@ impl ChatView {
             diffs: InlineDiffs::default(),
             changes: None,
             changes_open: false,
+            graph: None,
+            graph_open: false,
+            graph_full: false,
             terminal: None,
             terminal_open: false,
             placeholder_state: None,
@@ -255,8 +264,43 @@ impl ChatView {
     }
 
     /// Show or hide the Changes panel.
+    /// Show the repo's git graph beside the chat (or hide it).
+    pub fn set_graph_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.graph_open = open;
+        if open {
+            // One side panel at a time.
+            self.changes_open = false;
+        }
+        if open && self.graph.is_none() {
+            let project = self.store.read(cx).session(self.id).map(|s| s.meta.project.clone()).unwrap_or_default();
+            let store = self.store.clone();
+            let graph = cx.new(|cx| GitGraph::new(store, project, true, window, cx));
+            self._subs.push(cx.subscribe_in(&graph, window, |this, g, ev: &GitGraphEvent, window, cx| match ev {
+                GitGraphEvent::Close => this.set_graph_open(false, window, cx),
+                GitGraphEvent::ToggleFull => {
+                    this.graph_full = !this.graph_full;
+                    let full = this.graph_full;
+                    g.update(cx, |g, cx| g.set_full(full, cx));
+                    cx.notify();
+                }
+            }));
+            self.graph = Some(graph);
+        }
+        if !open {
+            self.graph_full = false;
+            if let Some(g) = &self.graph {
+                g.update(cx, |g, cx| g.set_full(false, cx));
+            }
+        }
+        cx.notify();
+    }
+
     pub fn set_changes_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.changes_open = open;
+        if open {
+            self.graph_open = false;
+            self.graph_full = false;
+        }
         if open && self.changes.is_none() {
             let (id, store) = (self.id, self.store.clone());
             let panel = cx.new(|cx| ChangesPanel::new(id, store, cx));
@@ -631,6 +675,8 @@ impl ChatView {
         let pinned = m.pinned;
         let changes = Some(self.refresh_change_summary(cx)).filter(|c| c.total > 0 && m.kind == SessionKind::Chat);
         let changes_open = self.changes_open;
+        let graph_open = self.graph_open;
+        let is_repo = m.kind == SessionKind::Chat && !m.general && m.project.join(".git").exists();
         let terminal_open = self.terminal_open;
         let tool = |id: &'static str| Button::new(id).ghost().small().h(sz(26.)).min_w(sz(28.));
 
@@ -660,6 +706,15 @@ impl ChatView {
                         )
                         .tooltip(if waiting { format!("{} waiting for review", c.pending) } else { "File changes".to_string() })
                         .on_click(cx.listener(move |this, _, _, cx| this.set_changes_open(!changes_open, cx))),
+                )
+            })
+            .when(is_repo, |el| {
+                el.child(
+                    tool("git-graph-toggle")
+                        .selected(graph_open)
+                        .icon(icon("git-graph"))
+                        .tooltip(format!("Git graph of {}", tildify(&project)))
+                        .on_click(cx.listener(move |this, _, window, cx| this.set_graph_open(!graph_open, window, cx))),
                 )
             })
             .child(
@@ -2130,6 +2185,17 @@ impl Render for ChatView {
             Some(t) => docked(&format!("chat-terminal-{}", self.id), chat_column.into_any_element(), t.into_any_element(), window),
             None => chat_column.into_any_element(),
         };
+        if let Some(graph) = self.graph.clone().filter(|_| self.graph_open) {
+            return if self.graph_full {
+                div().size_full().child(graph).into_any_element()
+            } else {
+                h_flex()
+                    .size_full()
+                    .child(div().flex_1().min_w(sz(360.)).h_full().child(content))
+                    .child(div().w(relative(0.55)).min_w(sz(420.)).h_full().flex_none().border_l_1().border_color(theme.border).child(graph))
+                    .into_any_element()
+            };
+        }
         match self.changes.clone().filter(|_| self.changes_open && s.meta.kind == SessionKind::Chat) {
             Some(panel) => h_flex()
                 .size_full()

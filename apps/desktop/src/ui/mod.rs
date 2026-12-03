@@ -5,6 +5,7 @@ pub mod chat;
 pub mod clip;
 pub mod design;
 pub mod diff;
+pub mod git_graph;
 pub mod home;
 pub mod kit;
 pub mod lightbox;

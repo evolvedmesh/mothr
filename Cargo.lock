@@ -4022,6 +4022,7 @@ dependencies = [
  "gpui-kit",
  "mothr-core",
  "mothr-design",
+ "mothr-git",
  "mothr-hub",
  "mothr-remote",
  "mothr-terminal",
@@ -4087,6 +4088,19 @@ dependencies = [
  "notify",
  "serde",
  "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "mothr-git"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "mothr-core",
+ "notify",
+ "parking_lot",
+ "tempfile",
  "tracing",
 ]
 
