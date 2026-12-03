@@ -106,6 +106,12 @@ struct Driver {
     turn_active: bool,
     /// A steering message is waiting for the in-flight tool calls to finish before it cuts in.
     steer_pending: bool,
+    /// The running turn was cut short only to deliver a steering message: the chat shouldn't
+    /// look stopped (no "cancelled" turn end, no Ready flicker, no "Operation cancelled" line).
+    handoff: bool,
+    /// The next prompt tells the agent it is a steering message, so it carries on instead of
+    /// starting over.
+    steer_note: bool,
     context_window: u64,
     /// Latest usage, shared with the background task that adds Copilot credits.
     usage: std::sync::Arc<std::sync::Mutex<ContextUsage>>,
@@ -224,6 +230,8 @@ pub async fn run(
         deferred: vec![],
         turn_active: false,
         steer_pending: false,
+        handoff: false,
+        steer_note: false,
         context_window: 0,
         usage: Default::default(),
         ready: false,
@@ -400,7 +408,7 @@ impl Driver {
                     }
                     match delivery {
                         Delivery::Interrupt => self.cancel_turn(),
-                        Delivery::Steer if self.tools.is_empty() => self.cancel_turn(),
+                        Delivery::Steer if self.tools.is_empty() => self.hand_off(),
                         Delivery::Steer => self.steer_pending = true,
                         Delivery::Normal => {}
                     }
@@ -419,6 +427,9 @@ impl Driver {
                     && let Some(note) = &self.spec.skills_note
                 {
                     prompt.push(json!({"type": "text", "text": note}));
+                }
+                if std::mem::take(&mut self.steer_note) {
+                    prompt.push(json!({"type": "text", "text": STEER_NOTE}));
                 }
                 // `/name` for a library skill sends the skill itself; the chat shows what was typed.
                 let sent = expand_prompt(&text, &self.spec.skills, &self.native).unwrap_or(text);
@@ -448,6 +459,8 @@ impl Driver {
             SessionCommand::Cancel => {
                 // Stopping means stopping: nothing queued to steer in behind it.
                 self.deferred.clear();
+                self.handoff = false;
+                self.steer_note = false;
                 self.cancel_turn();
             }
             SessionCommand::SetMode { mode } => self.apply_mode(mode),
@@ -530,6 +543,15 @@ impl Driver {
             SessionCommand::SetSkills { skills } => self.spec.skills = skills,
             SessionCommand::Shutdown => {}
         }
+    }
+
+    /// Cut the running turn short to deliver a steering message that is waiting in `deferred`.
+    /// ACP has no mid-turn input (Copilot, like the others, answers a second prompt by aborting
+    /// the first), so this is as close to steering as the protocol gets; `handoff` hides the seam.
+    fn hand_off(&mut self) {
+        self.handoff = true;
+        self.steer_note = true;
+        self.cancel_turn();
     }
 
     /// Stop the running turn and turn down anything still waiting on the user.
@@ -745,15 +767,22 @@ impl Driver {
                 if let Some(u) = result.get("usage").filter(|u| u.is_object()) {
                     self.on_turn_usage(u);
                 }
-                self.em.emit(SessionEvent::Upsert {
-                    entry: Entry::TurnEnd {
-                        id: new_entry_id(),
-                        stop_reason: stop.to_string(),
-                        duration_ms: self.turn_started.map(|t| t.elapsed().as_millis() as u64),
-                        cost_usd: None,
-                    },
-                });
-                self.set_status(SessionStatus::Idle);
+                // A turn cut short to deliver a steering message continues in the next one: the
+                // chat shows no end and no pause between them.
+                let seamless = std::mem::take(&mut self.handoff) && !self.deferred.is_empty();
+                if !(seamless && stop == "cancelled") {
+                    self.em.emit(SessionEvent::Upsert {
+                        entry: Entry::TurnEnd {
+                            id: new_entry_id(),
+                            stop_reason: stop.to_string(),
+                            duration_ms: self.turn_started.map(|t| t.elapsed().as_millis() as u64),
+                            cost_usd: None,
+                        },
+                    });
+                }
+                if !seamless {
+                    self.set_status(SessionStatus::Idle);
+                }
                 self.turn_active = false;
                 self.steer_pending = false;
                 self.refresh_credits(true);
@@ -941,6 +970,11 @@ impl Driver {
                 }
                 let text = content_text(&u["content"]);
                 if text.is_empty() {
+                    return;
+                }
+                // Copilot announces the abort it was asked for as a message; during a steering
+                // hand-off that is noise.
+                if self.handoff && !thinking && is_cancel_notice(&text) {
                     return;
                 }
                 let open = match &target {
@@ -1210,13 +1244,14 @@ impl Driver {
                 call.output = Some(truncate(&text, 20_000));
             }
         }
-        if let Some(raw) = u.get("rawOutput").filter(|r| !r.is_null())
-            && call.output.is_none() {
-                let s = raw.get("output").and_then(|o| o.as_str()).map(str::to_string).unwrap_or_else(|| {
-                    raw.as_str().map(str::to_string).unwrap_or_else(|| serde_json::to_string_pretty(raw).unwrap_or_default())
-                });
-                call.output = Some(truncate(&s, 20_000));
+        if let Some(raw) = u.get("rawOutput").filter(|r| !r.is_null()) {
+            // Copilot sends a tool's pictures (its view tool, MCP screenshots) only here, next to
+            // the text it reports, not as `image` blocks in `content`.
+            images.extend(raw["binaryResultsForLlm"].as_array().into_iter().flatten().filter_map(image_entry));
+            if call.output.is_none() {
+                call.output = Some(truncate(&raw_output_text(raw), 20_000));
             }
+        }
         // A tool call that starts an agent is a subagent: give it its own session.
         if target.is_none()
             && let Some(raw) = u.get("rawInput").filter(|r| r["agent_type"].is_string())
@@ -1261,7 +1296,7 @@ impl Driver {
         }
         // The last running tool call finished: this is where a steering message cuts in.
         if self.steer_pending && self.tools.is_empty() {
-            self.cancel_turn();
+            self.hand_off();
         }
     }
 
@@ -1457,6 +1492,28 @@ fn acp_kind(k: &str) -> ToolKind {
     }
 }
 
+/// Told to the agent with a steering message that arrives after its turn was cut short.
+const STEER_NOTE: &str = "The next message was sent while you were still working on the previous request, which was paused only to deliver it. Carry on with that work unless the message changes it, and don't repeat steps that already finished.";
+
+/// The line an agent prints when its turn is cancelled ("Info: Operation cancelled by user").
+fn is_cancel_notice(text: &str) -> bool {
+    let t = text.trim().to_ascii_lowercase();
+    (t.len() < 80 && t.contains("cancelled by user")) || t.contains("operation cancelled")
+}
+
+/// A tool's `rawOutput` as text: its `output` or `content` string, else the JSON without the
+/// base64 of any pictures.
+fn raw_output_text(raw: &Value) -> String {
+    if let Some(s) = ["output", "content"].iter().find_map(|k| raw[k].as_str()).or(raw.as_str()) {
+        return s.to_string();
+    }
+    let mut raw = raw.clone();
+    if let Some(o) = raw.as_object_mut() {
+        o.remove("binaryResultsForLlm");
+    }
+    serde_json::to_string_pretty(&raw).unwrap_or_default()
+}
+
 /// An [`Entry::Image`] from an ACP `image` content block (`data` + `mimeType`), saved to disk.
 /// The id derives from the stored file, so a repeated update doesn't duplicate the picture.
 fn image_entry(c: &Value) -> Option<Entry> {
@@ -1591,6 +1648,29 @@ fn copilot_credits_in(home: &std::path::Path, session_id: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancel_notices_are_recognised() {
+        assert!(is_cancel_notice("Info: Operation cancelled by user"));
+        assert!(is_cancel_notice("\nInfo: Operation cancelled by user\n"));
+        assert!(!is_cancel_notice("I cancelled the build as you asked."));
+        assert!(!is_cancel_notice("done"));
+    }
+
+    #[test]
+    fn raw_output_shows_its_text_not_the_pictures() {
+        // Copilot's view tool on a PNG.
+        let raw = json!({
+            "content": "Viewed image file successfully.",
+            "detailedContent": "Viewed image file at path /x/red.png",
+            "binaryResultsForLlm": [{"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}],
+        });
+        assert_eq!(raw_output_text(&raw), "Viewed image file successfully.");
+        assert_eq!(raw_output_text(&json!({"output": "ok", "content": "no"})), "ok");
+        assert_eq!(raw_output_text(&json!("plain")), "plain");
+        let other = raw_output_text(&json!({"exit": 0, "binaryResultsForLlm": [{"data": "AAAA"}]}));
+        assert!(other.contains("\"exit\": 0") && !other.contains("AAAA"));
+    }
 
     #[test]
     fn a_subagent_is_matched_to_the_tool_call_that_spawned_it() {

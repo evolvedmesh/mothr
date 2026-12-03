@@ -1,6 +1,7 @@
 //! Session navigator with smart grouping, search, and pinned projects.
 
 use super::kit::*;
+use super::split::DraggedChat;
 use super::tokens;
 use super::workspaces::{self as ws, KEYS_NEXT, KEYS_PREV};
 use crate::store::Store;
@@ -39,6 +40,8 @@ impl GroupMode {
 
 pub enum SidebarEvent {
     Open(SessionId),
+    /// Open a chat in a side pane next to the one on screen.
+    OpenBeside(SessionId),
     NewChat,
     OpenDesigns,
     OpenProjects,
@@ -46,8 +49,8 @@ pub enum SidebarEvent {
     OpenProject(ProjectRef),
     NewGeneral,
     NewChatIn(ProjectRef),
-    OpenDraft(u64),
-    DiscardDraft(u64),
+    OpenDraft(DraftId),
+    DiscardDraft(DraftId),
     OpenWorkspaces,
     OpenSkills,
     SwitchWorkspace(WorkspaceId),
@@ -58,7 +61,7 @@ pub enum SidebarEvent {
 /// An unsent new-chat box, listed until it is sent or discarded.
 #[derive(Clone)]
 pub struct DraftRow {
-    pub id: u64,
+    pub id: DraftId,
     pub preview: String,
     pub agent: Option<AgentKind>,
     pub project: String,
@@ -509,6 +512,7 @@ impl Sidebar {
         let id = m.id;
         let active = self.active == Some(id);
         let store = self.store.clone();
+        let beside = cx.entity().downgrade();
         let pinned = m.pinned;
         let title: SharedString = m.title.clone().into();
         let needs = m.status == SessionStatus::NeedsInput || sub_needs > 0;
@@ -538,6 +542,8 @@ impl Sidebar {
             .when(active, |d| d.bg(pal.surface_hover))
             .when(!active, |d| d.hover(|d| d.bg(pal.surface_hover.opacity(0.6))))
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(SidebarEvent::Open(id))))
+            // Drop it on the main area to open it beside the chat there.
+            .on_drag(DraggedChat { id, title: m.title.clone().into(), agent: m.agent }, |d, _, _, cx| cx.new(|_| d.clone()))
             .when(active, |d| {
                 d.child(div().absolute().left(sz(0.)).top(sz(9.)).bottom(sz(9.)).w(sz(2.5)).rounded_full().bg(pal.brand))
             })
@@ -629,7 +635,11 @@ impl Sidebar {
                         sub
                     })
                 };
-                menu.item(
+                let beside = beside.clone();
+                menu.item(PopupMenuItem::new("Open beside").icon(icon("columns-2")).on_click(move |_, _, cx| {
+                    beside.update(cx, |_, cx| cx.emit(SidebarEvent::OpenBeside(id))).ok();
+                }))
+                .item(
                     PopupMenuItem::new(if pinned { "Unpin" } else { "Pin" })
                         .icon(icon(if pinned { "pin-off" } else { "pin" }))
                         .on_click(move |_, window, cx| {
@@ -685,6 +695,7 @@ impl Sidebar {
             .when(active, |d| d.bg(pal.surface_hover))
             .when(!active, |d| d.hover(|d| d.bg(pal.surface_hover.opacity(0.6))))
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(SidebarEvent::Open(id))))
+            .on_drag(DraggedChat { id, title: m.title.clone().into(), agent: m.agent }, |d, _, _, cx| cx.new(|_| d.clone()))
             // Tree guide.
             .child(div().absolute().left(sz(0.)).top(sz(0.)).bottom(sz(0.)).w(sz(1.)).bg(pal.border_strong))
             .child(div().absolute().left(sz(0.)).top(sz(14.)).w(sz(8.)).h(sz(1.)).bg(pal.border_strong))

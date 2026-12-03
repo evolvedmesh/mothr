@@ -72,6 +72,8 @@ pub struct Store {
     pub computer: Option<String>,
     /// The terminals open beside chats, by chat.
     pub terminals: HashMap<SessionId, mothr_core::TerminalScreen>,
+    /// Unsent new chats, most recently edited first.
+    pub drafts: Vec<mothr_core::Draft>,
     /// The desktop sends chats as outlines, and a transcript when asked.
     on_demand: bool,
     /// This connection takes transcript requests (its snapshot has arrived and said so).
@@ -99,6 +101,7 @@ impl Store {
         self.recent_projects = snap.recent_projects;
         self.agent_models = snap.agent_models;
         self.terminals = snap.terminals.into_iter().map(|t| (t.id, t)).collect();
+        self.drafts = snap.drafts;
         self.loaded = true;
     }
 
@@ -243,11 +246,26 @@ impl Store {
                 self.recent_projects = recent;
                 None
             }
+            HubEvent::AgentCommands { .. } => None,
             HubEvent::AgentModels { agent, models } => {
                 self.agent_models.insert(agent, models);
                 None
             }
-            HubEvent::ProjectsIndexed { .. } | HubEvent::Workspaces { .. } | HubEvent::Skills { .. } => None,
+            HubEvent::ProjectsIndexed { .. }
+            | HubEvent::Workspaces { .. }
+            | HubEvent::Skills { .. }
+            | HubEvent::GithubStatus { .. }
+            | HubEvent::Github { .. }
+            | HubEvent::GithubAuth { .. } => None,
+            HubEvent::Draft { draft } => {
+                self.drafts.retain(|d| d.id != draft.id);
+                self.drafts.insert(0, draft);
+                None
+            }
+            HubEvent::DraftRemoved { id } => {
+                self.drafts.retain(|d| d.id != id);
+                None
+            }
             HubEvent::Terminal { screen } => {
                 let id = screen.id;
                 self.terminals.insert(id, *screen);
@@ -484,12 +502,15 @@ impl Store {
             subs.sort_by_key(|c| c.meta.created_at);
             subs.into_iter().map(|c| self.summary(c)).collect()
         };
+        let entries: Vec<EntryView> = transcript.map(|t| t.entries.iter().map(entry_view).collect()).unwrap_or_default();
+        let steps = transcript.map(|t| steps_views(&t.entries, &entries)).unwrap_or_default();
         Some(ChatDetail {
             summary: self.summary(s),
             mode: mode_option(m.permission_mode),
             // Only what the chat's model can run (Claude's auto mode needs a model with it).
             modes: permission_modes(m.agent, models, m.model.as_deref()).into_iter().map(mode_option).collect(),
             model: m.model.clone(),
+            model_name: m.model.as_deref().map(|id| mothr_core::model_name(models, id)),
             models: model_options(models),
             efforts: effort_options(&efforts),
             contexts: context_options(&contexts),
@@ -502,7 +523,8 @@ impl Store {
                 .map(|c| CommandView { name: c.name.clone(), description: c.description.clone(), hint: c.hint.clone() })
                 .collect(),
             queue: m.queue.iter().map(|q| QueuedView { id: q.id.clone(), text: q.text.clone() }).collect(),
-            entries: transcript.map(|t| t.entries.iter().map(entry_view).collect()).unwrap_or_default(),
+            entries,
+            steps,
             loading: transcript.is_none(),
             has_earlier: matches!(self.shown.get(&id), Some(Some(_))),
             context_fraction: ctx.fraction(),
@@ -546,6 +568,29 @@ impl Store {
             .collect();
         out.sort_by_key(|a| !a.available);
         out
+    }
+
+    pub fn drafts(&self) -> Vec<DraftView> {
+        let now = Utc::now();
+        self.drafts.iter().map(|d| draft_view(d, now)).collect()
+    }
+
+    pub fn draft(&self, id: mothr_core::DraftId) -> Option<DraftView> {
+        self.drafts.iter().find(|d| d.id == id).map(|d| draft_view(d, Utc::now()))
+    }
+
+    /// The project a path names: a known one, or one made from the path.
+    pub fn project_ref(&self, path: &str) -> ProjectRef {
+        let path = std::path::PathBuf::from(path);
+        self.pinned_projects.iter().chain(&self.recent_projects).find(|p| p.path == path).cloned().unwrap_or_else(|| ProjectRef::from_path(path))
+    }
+
+    /// Keep what the server will echo back, so the screen doesn't wait for it.
+    pub fn put_draft(&mut self, draft: mothr_core::Draft) {
+        self.drafts.retain(|d| d.id != draft.id);
+        if !draft.is_empty() {
+            self.drafts.insert(0, draft);
+        }
     }
 
     pub fn projects(&self) -> Vec<ProjectView> {
@@ -605,6 +650,35 @@ pub fn agent_ref(k: AgentKind) -> AgentRef {
         short_name: k.short_name().into(),
         color: k.accent(),
         monogram: k.monogram().into(),
+    }
+}
+
+fn draft_view(d: &mothr_core::Draft, now: DateTime<Utc>) -> DraftView {
+    let line = d.text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let line = line.trim_start_matches('#').trim();
+    let mut preview: String = line.chars().take(80).collect();
+    if line.chars().count() > 80 {
+        preview.push('…');
+    }
+    let place = match &d.project {
+        _ if d.general => "General".to_string(),
+        Some(p) if d.extra_projects.is_empty() => p.name.clone(),
+        Some(p) => format!("{} +{}", p.name, d.extra_projects.len()),
+        None => String::new(),
+    };
+    DraftView {
+        id: d.id.to_string(),
+        text: d.text.clone(),
+        preview,
+        agent: d.agent.map(agent_ref),
+        model: d.model.clone(),
+        effort: d.effort.clone(),
+        context: d.context.clone(),
+        project_path: if d.general { Some(String::new()) } else { d.project.as_ref().map(|p| p.path.display().to_string()) },
+        place,
+        general: d.general,
+        attachments: d.attachments.len() as u32,
+        updated_label: relative_time(d.updated_at, now),
     }
 }
 
@@ -786,6 +860,27 @@ fn tool_kind(k: ToolKind) -> &'static str {
         ToolKind::Task => "task",
         ToolKind::Other => "other",
     }
+}
+
+/// The runs of finished tool calls in `entries` (whose views are `views`) that fold.
+pub fn steps_views(entries: &[Entry], views: &[EntryView]) -> Vec<StepsView> {
+    mothr_core::fold_steps(entries)
+        .into_iter()
+        .filter_map(|f| match f {
+            mothr_core::Fold::Steps(s) => Some(s),
+            mothr_core::Fold::Entry(_) => None,
+        })
+        .map(|s| {
+            let (mut added, mut removed) = (0, 0);
+            for v in &views[s.entries.clone()] {
+                if let EntryView::Tool { added: a, removed: r, .. } = v {
+                    added += a;
+                    removed += r;
+                }
+            }
+            StepsView { id: s.id, first: s.entries.start as u32, count: s.entries.len() as u32, label: s.counts.label(), added, removed }
+        })
+        .collect()
 }
 
 pub fn entry_view(e: &Entry) -> EntryView {

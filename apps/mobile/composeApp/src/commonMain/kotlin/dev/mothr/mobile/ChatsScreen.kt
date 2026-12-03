@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import dev.mothr.client.ChatStatus
 import dev.mothr.client.ChatSummary
 import dev.mothr.client.ConnectionState
+import dev.mothr.client.DraftView
 import dev.mothr.mobile.resources.Res
 import dev.mothr.mobile.resources.ic_bell
 import dev.mothr.mobile.resources.ic_check
@@ -53,7 +54,8 @@ import dev.mothr.mobile.resources.ic_chevron_down
 import dev.mothr.mobile.resources.ic_layers
 import dev.mothr.mobile.resources.ic_monitor
 import dev.mothr.mobile.resources.ic_palette
-import dev.mothr.mobile.resources.ic_palette
+import dev.mothr.mobile.resources.ic_pencil
+import dev.mothr.mobile.resources.ic_trash
 import dev.mothr.mobile.resources.ic_plus
 import dev.mothr.mobile.resources.ic_search
 import dev.mothr.mobile.resources.ic_settings_2
@@ -71,7 +73,10 @@ fun ChatsScreen(model: AppModel) {
         UpdateBanner(model)
         SearchField(model)
         val groups = model.groups
-        if (groups.isEmpty()) {
+        // Drafts sit above the chats; a search looks through their text too.
+        val q = model.query.trim()
+        val drafts = model.drafts.filter { q.isEmpty() || it.text.contains(q, ignoreCase = true) }
+        if (groups.isEmpty() && drafts.isEmpty()) {
             EmptyState(model)
         } else {
             val list = rememberLazyListState()
@@ -81,6 +86,18 @@ fun ChatsScreen(model: AppModel) {
                     state = list,
                     contentPadding = PaddingValues(bottom = 96.dp + navBottom()),
                 ) {
+                    if (drafts.isNotEmpty()) {
+                        item(key = "h-drafts") {
+                            Text(
+                                "Drafts",
+                                style = type.label.copy(color = pal.textMuted),
+                                modifier = Modifier.animateItem().padding(start = 20.dp, top = 20.dp, bottom = 4.dp),
+                            )
+                        }
+                        items(drafts, key = { "draft-" + it.id }) { d ->
+                            Box(Modifier.animateItem()) { DraftRow(d, onOpen = { model.openDraft(d) }, onDelete = { model.deleteDraft(d.id) }) }
+                        }
+                    }
                     groups.forEach { g ->
                         item(key = "h-" + g.title) {
                             Text(
@@ -98,7 +115,7 @@ fun ChatsScreen(model: AppModel) {
                 NewChatButton(
                     expanded = list.firstVisibleItemIndex == 0,
                     modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 16.dp + navBottom()),
-                ) { model.showNewChat = true }
+                ) { model.startNewChat() }
             }
         }
     }
@@ -388,6 +405,41 @@ fun ChatRow(chat: ChatSummary, onClick: () -> Unit) {
     }
 }
 
+/** An unsent new chat: what it says, where it goes, when it was last written. */
+@Composable
+private fun DraftRow(draft: DraftView, onOpen: () -> Unit, onDelete: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().tap(shape = Radius.md, onClick = onOpen).padding(start = 20.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        val agent = draft.agent
+        if (agent != null) {
+            AgentAvatar(agent, 44.dp)
+        } else {
+            Box(Modifier.size(44.dp).clip(Radius.lg).background(pal.surfaceHover), contentAlignment = Alignment.Center) {
+                Ico(Res.drawable.ic_pencil, size = 18.dp)
+            }
+        }
+        Column(Modifier.weight(1f)) {
+            Text(
+                draft.preview.ifEmpty { "Empty draft" },
+                style = type.label.copy(fontSize = 16.sp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                listOf(draft.place, draft.updatedLabel).filter { it.isNotEmpty() }.joinToString(" · "),
+                style = type.body.copy(color = pal.textMuted, fontSize = 14.sp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        IconBtn(Res.drawable.ic_trash, tint = pal.textFaint, onClick = onDelete)
+    }
+}
+
 @Composable
 private fun EmptyState(model: AppModel) {
     Column(
@@ -406,7 +458,7 @@ private fun EmptyState(model: AppModel) {
         if (fresh) {
             Text("Ask an agent to do something. It runs on ${model.current?.name}.", style = type.body.copy(color = pal.textMuted), textAlign = TextAlign.Center)
             Spacer(Modifier.height(24.dp))
-            Btn("New chat", tone = Tone.Primary, icon = Res.drawable.ic_plus) { model.showNewChat = true }
+            Btn("New chat", tone = Tone.Primary, icon = Res.drawable.ic_plus) { model.startNewChat() }
         }
     }
 }

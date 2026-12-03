@@ -1,5 +1,10 @@
 package dev.mothr.mobile
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -49,6 +54,7 @@ import dev.mothr.mobile.resources.Res
 import dev.mothr.mobile.resources.ic_arrow_up
 import dev.mothr.mobile.resources.ic_folder
 import dev.mothr.mobile.resources.ic_globe
+import dev.mothr.mobile.resources.ic_maximize_2
 import dev.mothr.mobile.resources.ic_shield_alert
 import dev.mothr.mobile.resources.ic_sparkles
 import dev.mothr.mobile.resources.ic_x
@@ -84,17 +90,21 @@ private val designStarters = listOf(
  */
 @Composable
 fun NewChatScreen(model: AppModel) {
+    // A draft picked from the list, or null for a blank chat.
+    val loaded = remember { model.takeDraftToLoad() }
     val agents = model.agents.filter { it.available }
-    var agentId by remember { mutableStateOf<String?>(null) }
+    var agentId by remember { mutableStateOf(loaded?.agent?.id) }
     val agent = agents.firstOrNull { it.agent.id == agentId }
         ?: agents.firstOrNull { it.agent.id == model.lastAgent }
         ?: agents.firstOrNull()
 
     // Model, reasoning and context: what the person picked this time, else what this agent last
     // started with. Whatever the agent (or the picked model) no longer offers falls back to Default.
-    var modelChoice by remember { mutableStateOf<Choice?>(null) }
-    var effortChoice by remember { mutableStateOf<Choice?>(null) }
-    var contextChoice by remember { mutableStateOf<Choice?>(null) }
+    // A draft with an agent says what it runs with (null there is Default).
+    val fromDraft = loaded?.takeIf { it.agent != null }
+    var modelChoice by remember { mutableStateOf(fromDraft?.let { Choice(it.model) }) }
+    var effortChoice by remember { mutableStateOf(fromDraft?.let { Choice(it.effort) }) }
+    var contextChoice by remember { mutableStateOf(fromDraft?.let { Choice(it.context) }) }
     val agentKey = agent?.agent?.id
     val modelOption = agent?.models?.firstOrNull { it.id == (modelChoice ?: Choice(agentKey?.let(model::lastModel))).id }
     // What the model takes beside it; Default uses the agent's own default entry.
@@ -112,7 +122,9 @@ fun NewChatScreen(model: AppModel) {
     val wantedMode = modeId ?: model.lastMode ?: "ask"
     val mode = modes.firstOrNull { it.id == wantedMode } ?: modes.firstOrNull()
 
-    var picked by remember { mutableStateOf(model.takeNewChatProject()?.let { ProjectPick(it) }) }
+    var picked by remember {
+        mutableStateOf(model.takeNewChatProject()?.let { ProjectPick(it) } ?: loaded?.projectPath?.let { path -> draftProject(model, path) })
+    }
     val last = model.lastProject
     val project = when {
         picked != null -> picked?.project
@@ -121,18 +133,27 @@ fun NewChatScreen(model: AppModel) {
     }
 
     var design by remember { mutableStateOf(false) }
-    var field by remember { mutableStateOf(TextFieldValue(model.newChatDraft, TextRange(model.newChatDraft.length))) }
+    val initial = loaded?.text.orEmpty()
+    var field by remember { mutableStateOf(TextFieldValue(initial, TextRange(initial.length))) }
     fun setText(value: TextFieldValue) {
         field = value
-        model.newChatDraft = value.text
     }
+
+    // Every change is saved as a draft (debounced in the model); opening the screen isn't one.
+    val fields = DraftFields(field.text, agent?.agent?.id, project?.path.orEmpty(), modelOption?.id, effort?.id, context?.id)
+    var first by remember { mutableStateOf(true) }
+    LaunchedEffect(fields) {
+        if (first) first = false else model.editDraft(fields)
+    }
+    val attachments = model.draftId?.let { id -> model.drafts.firstOrNull { it.id == id } }?.attachments?.toInt() ?: 0
+    var editorFocus by remember { mutableStateOf(false) }
 
     var picker by remember { mutableStateOf<Picker?>(null) }
     val focus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    LaunchedEffect(picker) {
-        if (picker == null) {
+    LaunchedEffect(picker, model.showPromptEditor) {
+        if (picker == null && !model.showPromptEditor) {
             delay(120)
             focus.requestFocus()
             keyboard?.show()
@@ -144,11 +165,11 @@ fun NewChatScreen(model: AppModel) {
     }
 
     val computer = model.current?.name.orEmpty()
-    val loaded = model.connection?.loaded == true
+    val connected = model.connection?.loaded == true
     val problem = when {
-        !loaded -> "Connecting to $computer…"
+        !connected -> "Connecting to $computer…"
         agents.isEmpty() -> "No agents are installed on $computer."
-        else -> null
+        else -> (model.draftSave as? DraftSave.Failed)?.let { "Couldn't save the draft: ${it.message}" }
     }
     val canSend = agent != null && mode != null && field.text.isNotBlank() && !model.creatingChat
     val send = {
@@ -157,100 +178,157 @@ fun NewChatScreen(model: AppModel) {
         }
     }
 
-    val insets = WindowInsets.statusBars.union(WindowInsets.ime.union(WindowInsets.navigationBars))
-    Column(Modifier.fillMaxSize().background(pal.bg).windowInsetsPadding(insets)) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 6.dp, end = 14.dp, top = 6.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            IconBtn(Res.drawable.ic_x, tint = pal.text) { model.showNewChat = false }
-            Column(Modifier.weight(1f)) {
-                Text("New chat", style = type.heading, maxLines = 1)
-                Text("on $computer", style = type.caption.copy(color = pal.textFaint), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Segmented(listOf("Chat", "Design"), if (design) 1 else 0) { design = it == 1 }
-        }
-
-        Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
-            if (field.text.isEmpty()) {
-                val who = agent?.agent?.shortName ?: "the agent"
-                Text(
-                    if (design) "What should $who design?" else "What should $who work on?",
-                    style = type.prompt.copy(color = pal.textFaint),
-                )
-            }
-            BasicTextField(
-                value = field,
-                onValueChange = ::setText,
-                textStyle = type.prompt,
-                cursorBrush = SolidColor(pal.brand),
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                modifier = Modifier.fillMaxSize().focusRequester(focus),
+    AnimatedContent(
+        targetState = model.showPromptEditor,
+        transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(160)) },
+        label = "editor",
+    ) { editing ->
+        if (editing) {
+            PromptEditor(
+                model = model,
+                field = field,
+                onChange = ::setText,
+                agent = agent?.agent,
+                place = project?.name ?: "General",
+                attachments = attachments,
+                canSend = canSend,
+                sending = model.creatingChat,
+                autoFocus = editorFocus,
+                onClose = { model.showPromptEditor = false },
+                onSend = send,
             )
+            return@AnimatedContent
         }
-
-        if (field.text.isEmpty()) {
+        val insets = WindowInsets.statusBars.union(WindowInsets.ime.union(WindowInsets.navigationBars))
+        Column(Modifier.fillMaxSize().background(pal.bg).windowInsetsPadding(insets)) {
             Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                (if (design) designStarters else chatStarters).forEach { s ->
-                    Text(
-                        s.label,
-                        style = type.label.copy(color = pal.textMuted),
-                        maxLines = 1,
-                        modifier = Modifier.clip(Radius.full).border(1.dp, pal.border, Radius.full)
-                            .tap(shape = Radius.full) { setText(TextFieldValue(s.text, TextRange(s.text.length))) }
-                            .padding(horizontal = 14.dp, vertical = 9.dp),
-                    )
-                }
-            }
-        }
-
-        problem?.let {
-            Text(it, style = type.caption.copy(color = pal.textMuted), modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 6.dp))
-        }
-
-        Row(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 10.dp).clip(Radius.xl).background(pal.surface)
-                .border(1.dp, pal.borderStrong, Radius.xl).padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(
-                Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth().padding(start = 6.dp, end = 14.dp, top = 6.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                agent?.let { a ->
-                    Chip(a.agent.shortName, onClick = { open(Picker.Agent) }) { AgentAvatar(a.agent, 20.dp) }
-                }
-                Chip(project?.name ?: "General", onClick = { open(Picker.Project) }) {
-                    ChipIcon(if (project == null) Res.drawable.ic_globe else Res.drawable.ic_folder, pal.textMuted)
-                }
-                if (agent != null) {
-                    val label = listOfNotNull(modelOption?.name ?: "Default model", effort?.label, context?.label).joinToString(" · ")
-                    Chip(label, maxWidth = 190.dp, onClick = { open(Picker.Model) }) {
-                        ChipIcon(Res.drawable.ic_sparkles, pal.textMuted)
+                IconBtn(Res.drawable.ic_x, tint = pal.text) { model.showNewChat = false }
+                Column(Modifier.weight(1f)) {
+                    Text("New chat", style = type.heading, maxLines = 1)
+                    val saved = when {
+                        model.draftId == null -> ""
+                        model.draftSave == DraftSave.Saving -> " · Saving…"
+                        model.draftSave == DraftSave.Saved -> " · Draft saved"
+                        model.draftSave is DraftSave.Failed -> " · Kept on this phone"
+                        else -> ""
                     }
+                    Text("on $computer$saved", style = type.caption.copy(color = pal.textFaint), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                mode?.let { m ->
-                    val color = if (m.dangerous) pal.danger else pal.textMuted
-                    Chip(m.label, color = if (m.dangerous) pal.danger else pal.text, onClick = { open(Picker.Mode) }) {
-                        ChipIcon(Res.drawable.ic_shield_alert, color)
+                Segmented(listOf("Chat", "Design"), if (design) 1 else 0) { design = it == 1 }
+            }
+
+            Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
+                if (field.text.isEmpty()) {
+                    val who = agent?.agent?.shortName ?: "the agent"
+                    Text(
+                        if (design) "What should $who design?" else "What should $who work on?",
+                        style = type.prompt.copy(color = pal.textFaint),
+                    )
+                }
+                BasicTextField(
+                    value = field,
+                    onValueChange = ::setText,
+                    textStyle = type.prompt,
+                    cursorBrush = SolidColor(pal.brand),
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                    modifier = Modifier.fillMaxSize().focusRequester(focus),
+                )
+            }
+
+            if (field.text.isEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    (if (design) designStarters else chatStarters).forEach { s ->
+                        Text(
+                            s.label,
+                            style = type.label.copy(color = pal.textMuted),
+                            maxLines = 1,
+                            modifier = Modifier.clip(Radius.full).border(1.dp, pal.border, Radius.full)
+                                .tap(shape = Radius.full) { setText(TextFieldValue(s.text, TextRange(s.text.length))) }
+                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                        )
                     }
                 }
             }
-            Box(
-                Modifier.size(44.dp).clip(Radius.full).background(if (canSend) pal.text else pal.surfaceHover)
-                    .tap(enabled = canSend, shape = Radius.full, onClick = { send() }),
-                contentAlignment = Alignment.Center,
+
+            if (field.text.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        if (attachments > 0) attachmentsLabel(attachments) else "",
+                        style = type.caption.copy(color = pal.textFaint),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    // Room to write: the same draft, full screen.
+                    IconBtn(Res.drawable.ic_maximize_2, size = 40.dp, bg = pal.surfaceHover) {
+                        focusManager.clearFocus()
+                        editorFocus = true
+                        model.showPromptEditor = true
+                    }
+                }
+            }
+
+            problem?.let {
+                val failed = model.draftSave is DraftSave.Failed && connected && agents.isNotEmpty()
+                Text(
+                    it,
+                    style = type.caption.copy(color = if (failed) pal.warning else pal.textMuted),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 6.dp),
+                )
+            }
+
+            Row(
+                Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 10.dp).clip(Radius.xl).background(pal.surface)
+                    .border(1.dp, pal.borderStrong, Radius.xl).padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (model.creatingChat) {
-                    CircularProgressIndicator(Modifier.size(18.dp), color = pal.textMuted, strokeWidth = 2.dp)
-                } else {
-                    Ico(Res.drawable.ic_arrow_up, tint = if (canSend) pal.bg else pal.textFaint, size = 20.dp)
+                Row(
+                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    agent?.let { a ->
+                        Chip(a.agent.shortName, onClick = { open(Picker.Agent) }) { AgentAvatar(a.agent, 20.dp) }
+                    }
+                    Chip(project?.name ?: "General", onClick = { open(Picker.Project) }) {
+                        ChipIcon(if (project == null) Res.drawable.ic_globe else Res.drawable.ic_folder, pal.textMuted)
+                    }
+                    if (agent != null) {
+                        val label = listOfNotNull(modelOption?.name ?: "Default model", effort?.label, context?.label).joinToString(" · ")
+                        Chip(label, maxWidth = 190.dp, onClick = { open(Picker.Model) }) {
+                            ChipIcon(Res.drawable.ic_sparkles, pal.textMuted)
+                        }
+                    }
+                    mode?.let { m ->
+                        val color = if (m.dangerous) pal.danger else pal.textMuted
+                        Chip(m.label, color = if (m.dangerous) pal.danger else pal.text, onClick = { open(Picker.Mode) }) {
+                            ChipIcon(Res.drawable.ic_shield_alert, color)
+                        }
+                    }
+                }
+                Box(
+                    Modifier.size(44.dp).clip(Radius.full).background(if (canSend) pal.text else pal.surfaceHover)
+                        .tap(enabled = canSend, shape = Radius.full, onClick = { send() }),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (model.creatingChat) {
+                        CircularProgressIndicator(Modifier.size(18.dp), color = pal.textMuted, strokeWidth = 2.dp)
+                    } else {
+                        Ico(Res.drawable.ic_arrow_up, tint = if (canSend) pal.bg else pal.textFaint, size = 20.dp)
+                    }
                 }
             }
         }
@@ -291,6 +369,16 @@ fun NewChatScreen(model: AppModel) {
         null -> {}
     }
 }
+
+/** A draft's project: "" is General; a repo the phone doesn't list yet is made from its path. */
+private fun draftProject(model: AppModel, path: String): ProjectPick =
+    if (path.isEmpty()) ProjectPick(null)
+    else ProjectPick(
+        model.projects.firstOrNull { it.path == path }
+            ?: ProjectView(path, path.trimEnd('/').substringAfterLast('/'), path, false, null, emptyList(), emptyList()),
+    )
+
+fun attachmentsLabel(n: Int) = if (n == 1) "1 attachment from the desktop" else "$n attachments from the desktop"
 
 @Composable
 private fun ChipIcon(icon: DrawableResource, tint: Color) {

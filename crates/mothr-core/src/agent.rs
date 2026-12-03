@@ -104,9 +104,16 @@ impl AgentKind {
     }
 
     /// Messages can be sent into a running turn. Claude Code takes them at its next step; the ACP
-    /// agents have no mid-turn input, so their driver redirects at the next safe point.
+    /// agents have no mid-turn input (a second `session/prompt` aborts the first), so their driver
+    /// pauses the turn at the next safe point and sends the message seamlessly.
     pub fn supports_steering(self) -> bool {
         true
+    }
+
+    /// The agent titles its chats itself, so Mothr doesn't generate a title. (Every agent's own
+    /// title replaces Mothr's; this only saves generating one that would be replaced.)
+    pub fn titles_chats(self) -> bool {
+        matches!(self, AgentKind::ClaudeCode)
     }
 
     /// Sent messages can be edited: the conversation (and files) rewind and the edit is resent.

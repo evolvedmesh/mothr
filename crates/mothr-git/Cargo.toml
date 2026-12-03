@@ -1,0 +1,17 @@
+[package]
+name = "mothr-git"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Git for Mothr's git graph: history and its lane layout, commit details and diffs, actions, a repo watcher."
+
+[dependencies]
+mothr-core.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+notify.workspace = true
+async-channel.workspace = true
+parking_lot.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

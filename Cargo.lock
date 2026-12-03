@@ -3998,7 +3998,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-agents"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4015,14 +4015,16 @@ dependencies = [
 
 [[package]]
 name = "mothr-app"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
  "gpui-kit",
  "mothr-core",
  "mothr-design",
+ "mothr-git",
  "mothr-hub",
+ "mothr-projects",
  "mothr-remote",
  "mothr-terminal",
  "mothr-update",
@@ -4038,7 +4040,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-client"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4062,7 +4064,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4071,6 +4073,7 @@ dependencies = [
  "serde",
  "serde_json",
  "similar",
+ "tempfile",
  "tokio",
  "toml 0.9.12+spec-1.1.0",
  "tracing",
@@ -4079,7 +4082,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-design"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -4091,14 +4094,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "mothr-git"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "mothr-core",
+ "notify",
+ "parking_lot",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
+name = "mothr-github"
+version = "0.4.0"
+dependencies = [
+ "chrono",
+ "mothr-core",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tracing",
+ "which",
+]
+
+[[package]]
 name = "mothr-hub"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
  "mothr-agents",
  "mothr-core",
  "mothr-design",
+ "mothr-github",
  "mothr-projects",
  "mothr-skills",
  "mothr-terminal",
@@ -4112,7 +4142,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-projects"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4129,7 +4159,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-remote"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -4153,7 +4183,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-skills"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4171,7 +4201,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-terminal"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -4183,7 +4213,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-update"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -4201,7 +4231,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-usage"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",

@@ -97,6 +97,9 @@ pub struct ProjectBrowser {
     readme: Option<Doc>,
     fullscreen: bool,
     tree_open: bool,
+    /// The git graph, in place of the files, created the first time it opens.
+    graph: Option<Entity<crate::ui::git_graph::GitGraph>>,
+    graph_open: bool,
     finder: Entity<InputState>,
     finder_query: String,
     finder_hits: Vec<FileHit>,
@@ -135,6 +138,8 @@ impl ProjectBrowser {
             readme: None,
             fullscreen: false,
             tree_open: true,
+            graph: None,
+            graph_open: false,
             finder,
             finder_query: String::new(),
             finder_hits: vec![],
@@ -151,8 +156,11 @@ impl ProjectBrowser {
 
     /// Developer hook (`MOTHR_OPEN=project:…`).
     pub fn dev_open(&mut self, file: Option<String>, full: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(f) = file {
-            self.go_to(f, None, window, cx);
+        match file {
+            // `project:<path>:@graph` shows the git graph.
+            Some(f) if f == "@graph" => self.toggle_graph(window, cx),
+            Some(f) => self.go_to(f, None, window, cx),
+            None => {}
         }
         self.set_fullscreen(full, cx);
     }
@@ -433,6 +441,16 @@ impl ProjectBrowser {
         window.focus(&self.focus, cx);
     }
 
+    /// Show the repo's git graph in place of its files, or the files again.
+    fn toggle_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.graph_open = !self.graph_open;
+        if self.graph_open && self.graph.is_none() {
+            let (store, path) = (self.store.clone(), self.project.path.clone());
+            self.graph = Some(cx.new(|cx| crate::ui::git_graph::GitGraph::new(store, path, false, window, cx)));
+        }
+        cx.notify();
+    }
+
     fn toast(&self, text: String, cx: &mut Context<Self>) {
         self.store.update(cx, |_, cx| cx.emit(crate::store::StoreEvent::Toast(NoticeLevel::Info, text)));
     }
@@ -530,6 +548,7 @@ impl ProjectBrowser {
                             })),
                     ),
             )
+            .children(crate::ui::github::actions_button("proj-actions", p.path.clone(), self.store.clone(), Anchor::BottomRight, cx))
             .child(
                 Button::new("proj-pin")
                     .ghost()
@@ -556,6 +575,14 @@ impl ProjectBrowser {
                     .icon(icon("maximize-2"))
                     .tooltip(shortcut_tip("Full screen with file tree", "F11"))
                     .on_click(cx.listener(|this, _, _, cx| this.set_fullscreen(true, cx))),
+            )
+            .child(
+                Button::new("proj-graph")
+                    .ghost()
+                    .when(self.graph_open, |b| gpui_kit::component::Selectable::selected(b, true))
+                    .icon(icon("git-graph"))
+                    .tooltip("Git graph")
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_graph(window, cx))),
             )
             .child(
                 Button::new("proj-chat")
@@ -1187,7 +1214,11 @@ impl ProjectBrowser {
 impl Render for ProjectBrowser {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = tokens::p(cx);
-        let content = if self.file.is_some() { self.render_file(cx) } else { self.render_folder(cx) };
+        let content = match self.graph.clone().filter(|_| self.graph_open) {
+            Some(g) => div().size_full().child(g).into_any_element(),
+            None if self.file.is_some() => self.render_file(cx),
+            None => self.render_folder(cx),
+        };
         let show_tree = self.fullscreen && self.tree_open;
         v_flex()
             .key_context("ProjectBrowser")
@@ -1200,7 +1231,7 @@ impl Render for ProjectBrowser {
             }))
             .size_full()
             .bg(pal.bg)
-            .when(!self.fullscreen && self.file.is_none(), |d| d.child(self.render_header(cx)))
+            .when(!self.fullscreen && (self.file.is_none() || self.graph_open), |d| d.child(self.render_header(cx)))
             .child(
                 h_flex()
                     .flex_1()

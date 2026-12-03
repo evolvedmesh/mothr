@@ -126,7 +126,13 @@ Then pair the Android emulator with `http://10.0.2.2:7979/?token=devtoken-devtok
 
 ## Assets
 
-- **Fonts:** Geist and Geist Mono, under the SIL OFL (`licenses/OFL-Geist.txt`).
+- **Fonts:** Geist and Geist Mono, under the SIL OFL (`licenses/OFL-Geist.txt`). The terminal
+  screen is set like the desktop's (Geist Mono, same colors), which only has ASCII and Latin-1, so
+  box drawing, blocks and arrows come from JetBrains Mono (SIL OFL,
+  `licenses/OFL-JetBrainsMono.txt`) and prompt icons from the Nerd Fonts symbols (MIT,
+  `licenses/LICENSE-NerdFonts.txt`). Chars none of them have (emoji, braille, CJK) come from the
+  system fonts and are drawn one per cell, so they can't shift a row. Rows are laid out once
+  and replayed until they change (`TerminalScreen.kt`).
 - **Icons:** Lucide (ISC license, `licenses/LICENSE-LUCIDE.txt`). They're converted to Compose
   vector drawables by `tools/lucide_to_vector.py`, from the same icon set the desktop uses.
   To add one:

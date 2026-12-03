@@ -182,12 +182,27 @@ pub enum EntryView {
     TurnEnd { id: String, summary: String },
 }
 
+/// A run of finished tool calls a compact chat folds into one line ("Ran 3 commands · Edited
+/// 2 files"): `entries[first .. first + count]` of [`ChatDetail::entries`].
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct StepsView {
+    /// Stable while the run grows.
+    pub id: String,
+    pub first: u32,
+    pub count: u32,
+    pub label: String,
+    pub added: u32,
+    pub removed: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ChatDetail {
     pub summary: ChatSummary,
     pub mode: ModeOption,
     pub modes: Vec<ModeOption>,
     pub model: Option<String>,
+    /// What to call [`Self::model`]: its listed name, else a clean version of its id.
+    pub model_name: Option<String>,
     pub models: Vec<ModelOption>,
     /// Reasoning levels the chat's model accepts (its listed entry, else the agent's default).
     pub efforts: Vec<ChoiceOption>,
@@ -200,6 +215,8 @@ pub struct ChatDetail {
     pub commands: Vec<CommandView>,
     pub queue: Vec<QueuedView>,
     pub entries: Vec<EntryView>,
+    /// The runs of `entries` a compact chat shows as one line each, in order.
+    pub steps: Vec<StepsView>,
     /// The transcript is still on its way from the desktop; `entries` is empty until then.
     pub loading: bool,
     /// There are messages before `entries`: fetch them with `MothrClient::load_earlier`.
@@ -227,6 +244,29 @@ pub struct AgentView {
     pub modes: Vec<ModeOption>,
     /// Models new chats can start with, as last reported by the desktop.
     pub models: Vec<ModelOption>,
+}
+
+/// An unsent new chat, shared with the desktop: written on either, kept until sent or deleted.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct DraftView {
+    pub id: String,
+    /// The prompt, as Markdown.
+    pub text: String,
+    /// Its first line, for a list.
+    pub preview: String,
+    pub agent: Option<AgentRef>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub context: Option<String>,
+    /// None: no repo chosen yet. "" with `general`: a general chat.
+    pub project_path: Option<String>,
+    /// The repo's name, "General", or "".
+    pub place: String,
+    pub general: bool,
+    /// Files attached on the desktop (sent with it; the phone can't open them).
+    pub attachments: u32,
+    /// "just now", "5m ago" …
+    pub updated_label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]

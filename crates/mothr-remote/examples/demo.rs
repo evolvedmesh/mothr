@@ -28,6 +28,8 @@ struct DemoHub {
     usage: Vec<ProviderUsage>,
     /// Real shells, like the hub's: the web client's terminal works against the demo.
     terminals: Arc<mothr_terminal::Terminals>,
+    /// Unsent new chats, kept in memory.
+    drafts: Mutex<Vec<Draft>>,
 }
 
 impl DemoHub {
@@ -245,6 +247,16 @@ impl DemoHub {
     }
 }
 
+/// One draft waiting to be sent, written on "the desktop".
+fn demo_drafts() -> Vec<Draft> {
+    let mut d = Draft::new(DraftId::new_v4());
+    d.text = "# Speed up the test suite\n\nThe API tests take 4 minutes.\n\n- Find the slowest ten\n- Run the database ones in parallel\n".into();
+    d.agent = Some(AgentKind::ClaudeCode);
+    d.project = Some(ProjectRef { git_branch: Some("main".into()), ..ProjectRef::from_path("/home/me/projects/api".into()) });
+    d.updated_at = chrono::Utc::now() - chrono::Duration::minutes(12);
+    vec![d]
+}
+
 impl HubApi for DemoHub {
     fn snapshot(&self) -> HubSnapshot {
         let agent = |kind, ok: bool| AgentInstall {
@@ -281,6 +293,7 @@ impl HubApi for DemoHub {
             ],
             terminals: self.terminals.screens(),
             agent_models: [(AgentKind::ClaudeCode, claude_models())].into(),
+            drafts: self.drafts.lock().unwrap().clone(),
             ..Default::default()
         }
     }
@@ -376,6 +389,22 @@ impl HubApi for DemoHub {
                     }
                     other => anyhow::bail!("demo hub ignores {other:?}"),
                 }
+                Ok(None)
+            }
+            AppCommand::SaveDraft { draft } => {
+                let mut drafts = self.drafts.lock().unwrap();
+                drafts.retain(|d| d.id != draft.id);
+                if draft.is_empty() {
+                    let _ = self.tx.send(HubEvent::DraftRemoved { id: draft.id });
+                } else {
+                    drafts.insert(0, draft.clone());
+                    let _ = self.tx.send(HubEvent::Draft { draft });
+                }
+                Ok(None)
+            }
+            AppCommand::DeleteDraft { id } => {
+                self.drafts.lock().unwrap().retain(|d| d.id != id);
+                let _ = self.tx.send(HubEvent::DraftRemoved { id });
                 Ok(None)
             }
             AppCommand::PinSession { id, pinned } => Ok({
@@ -550,6 +579,9 @@ fn demo_sessions() -> Vec<SessionState> {
             PlanItem { content: "Write the server".into(), status: PlanStatus::InProgress },
             PlanItem { content: "Write the web client".into(), status: PlanStatus::Pending },
         ] },
+        // Finished calls in a row: compact chats fold them into one line.
+        Entry::Tool(ToolCall { id: "r1".into(), name: "Read".into(), title: "Read src/hub.rs".into(), kind: ToolKind::Read, status: ToolStatus::Completed, input: Some("src/hub.rs".into()), output: None, diffs: vec![], locations: vec!["src/hub.rs".into()] }),
+        Entry::Tool(ToolCall { id: "r2".into(), name: "Bash".into(), title: "cargo tree".into(), kind: ToolKind::Execute, status: ToolStatus::Completed, input: Some("cargo tree -p axum --depth 1".into()), output: Some("axum v0.8.4".into()), diffs: vec![], locations: vec![] }),
         Entry::Tool(ToolCall { id: "t1".into(), name: "Edit".into(), title: "Edit src/lib.rs".into(), kind: ToolKind::Edit, status: ToolStatus::Completed, input: Some("src/lib.rs".into()), output: None,
             diffs: vec![FileDiff { path: "src/lib.rs".into(), old_text: Some("fn a() {}\nfn b() {}\nfn c() {}".into()), new_text: "fn a() {}\nfn b() -> u8 { 1 }\nfn c() {}\nfn d() {}".into(), start_line: None }], locations: vec![] }),
         Entry::Tool(ToolCall { id: "t2".into(), name: "Bash".into(), title: "cargo test".into(), kind: ToolKind::Execute, status: ToolStatus::Failed, input: Some("cargo test -p mothr-remote".into()), output: Some("error[E0308]: mismatched types\n  --> src/lib.rs:2:20".into()), diffs: vec![], locations: vec![] }),
@@ -638,6 +670,7 @@ async fn main() -> anyhow::Result<()> {
         sessions: Mutex::new(demo_sessions()),
         usage: demo_usage(),
         terminals,
+        drafts: Mutex::new(demo_drafts()),
     });
     let _ = HUB.set(hub.clone());
     // The chart the Claude chat "produced". Only with a throwaway profile: never write into

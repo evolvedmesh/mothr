@@ -132,6 +132,14 @@ details[open]>summary .chev{transform:rotate(90deg)}
 .think>summary{display:inline-flex;align-items:center;gap:6px;padding:4px 10px 4px 6px;border-radius:999px;background:var(--card);border:1px solid var(--line);font-size:13px}
 .think>summary .pv{max-width:52vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dim)}
 .think .md{margin:8px 0 0 10px;padding-left:12px;border-left:2px solid var(--line)}
+.steps{display:flex}
+.steps>button{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:4px 10px 4px 6px;border-radius:999px;background:var(--card);border:1px solid var(--line);color:var(--mut);font-size:13px;text-align:left}
+.steps>button>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.steps .chev{transition:transform .2s var(--ease)}
+.steps.open .chev{transform:rotate(90deg)}
+.steps .plus{color:var(--ok)}.steps .minus{color:var(--crit)}
+.entry.folded{display:none}
+.entry.in-steps{margin-left:7px;padding-left:12px;border-left:1px solid var(--line)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
 .tool-h{display:flex;align-items:center;gap:9px;padding:9px 12px}
 .tool-h .ttl{flex:1;min-width:0;font-weight:500;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -445,6 +453,9 @@ const S = {
   asked: new Set(),     // chats whose newest page this connection has asked for
   shown: new Map(),     // chat id -> what's above the entries held (null: nothing)
   paging: new Set(),    // chats waiting for an older page
+  // Fold each run of finished tool calls into one line (this browser only).
+  compact: (() => { try { return localStorage.getItem('mothr.chatDetail') !== 'full'; } catch (_) { return true; } })(),
+  stepStats: new Map(), // tool entry id -> { e, add, del }: diff counts for the folded lines
 };
 
 /* ===== reducer: JS port of mothr_core::SessionState::apply (keep identical semantics) ===== */
@@ -475,7 +486,7 @@ function applyPartial(st, ev, unloaded) {
   if (ev.event === 'append_text' && changing.includes(ev.entry_id)) return [];
   if (ev.event === 'title' && unloaded.first_prompt != null) {
     st.meta.updated_at = new Date().toISOString();
-    if (!st.meta.titled && !echoes(unloaded.first_prompt, ev.title)) st.meta.title = ev.title;
+    if (!st.meta.renamed && !echoes(unloaded.first_prompt, ev.title)) { st.meta.title = ev.title; st.meta.titled = true; }
     return [];
   }
   if (ev.event === 'truncate' && findPos(st, ev.from_entry_id) <= 0) { st.entries = []; return null; }
@@ -535,8 +546,9 @@ function applyEvent(st, ev) {
     case 'model': m.model = ev.model; return [];
     case 'options': m.effort = ev.effort != null ? ev.effort : null; m.context_limit = ev.context != null ? ev.context : null; return [];
     case 'title': {
-      // Mothr's own title wins, and so does anything better than echoing the prompt.
-      if (!m.titled && !echoes(firstPrompt(st), ev.title)) m.title = ev.title;
+      // The agent's title wins over Mothr's, unless the user named the chat or the agent only
+      // echoes the prompt.
+      if (!m.renamed && !echoes(firstPrompt(st), ev.title)) { m.title = ev.title; m.titled = true; }
       return [];
     }
     case 'remote_control': m.remote_control = ev.state; return [];
@@ -763,6 +775,7 @@ function flush() {
     showEarlierNote();
     if (D.all) renderTranscript();
     else for (const id of D.entries) renderEntry(id);
+    if (D.all || D.entries.size) refold();
     if ((D.all || D.entries.size) && stick) sc.scrollTop = sc.scrollHeight;
     renderDock();
     updateJump();
@@ -796,7 +809,7 @@ function showUsage() {
   if (s) {
     const c = s.meta.context || {}, f = c.window_tokens ? c.used_tokens / c.window_tokens : 0;
     const ctx = c.window_tokens ? `${fmtTok(c.used_tokens)} / ${fmtTok(c.window_tokens)}` : c.used_tokens ? `${fmtTok(c.used_tokens)} tokens` : '—';
-    mine = `<div class="uprov"><div class="rowx">${badge(s.meta.agent, 's')}<div><b>This chat</b> <span style="color:var(--dim)">${esc(s.meta.model || '')}</span></div></div>
+    mine = `<div class="uprov"><div class="rowx">${badge(s.meta.agent, 's')}<div><b>This chat</b> <span style="color:var(--dim)">${esc(modelName(s.models, s.meta.model))}</span></div></div>
       <div class="uwin"><span>Context</span><b>${ctx}</b><div class="meter ${level(f)}"><i style="width:${Math.min(100, pct(f))}%"></i></div></div>
       ${c.credits != null ? `<div class="uwin"><span>AI credits used</span><b>${fmtCredits(c.credits)}</b></div>` : ''}
       ${c.cost_usd != null ? `<div class="uwin"><span>Session cost</span><b>$${c.cost_usd.toFixed(2)}</b></div>` : ''}</div>`;
@@ -856,7 +869,7 @@ function renderList() {
 }
 function rowHTML(s, showProject) {
   const m = s.meta, st = m.status.state;
-  const sub = [showProject ? projectName(m.project) : null, st === 'idle' ? null : STATUS[st] || st, m.model].filter(Boolean).join(' · ') || projectName(m.project);
+  const sub = [showProject ? projectName(m.project) : null, st === 'idle' ? null : STATUS[st] || st, modelName(s.models, m.model)].filter(Boolean).join(' · ') || projectName(m.project);
   return `<div class="row${m.unread ? ' unread' : ''}${S.current === m.id ? ' active' : ''}" data-act="open" data-sid="${m.id}">
     ${badge(m.agent, '', st)}
     <div class="row-main"><div class="row-title">${esc(m.title)}</div><div class="row-sub">${esc(sub)}</div></div>
@@ -884,6 +897,7 @@ function sessionMenu(id) {
       ${m.unread ? `<button data-act="m-read" data-sid="${id}">${ic('eye')} Mark as read</button>` : ''}
       ${!live ? `<button data-act="m-resume" data-sid="${id}">${ic('play')} Resume</button>` : ''}
       ${m.remote_control && m.remote_control.url ? `<a class="btn" style="display:block;margin:8px 0" href="${esc(m.remote_control.url)}" target="_blank" rel="noopener noreferrer">Open agent remote-control link</a>` : ''}
+      <button data-act="m-detail">${ic('list')} ${S.compact ? 'Show every tool call' : 'Fold finished tool calls'}</button>
       <button data-act="m-archive" data-sid="${id}">${ic('archive')} ${m.archived ? 'Unarchive' : 'Archive'}</button>
       <button class="danger" data-act="m-delete" data-sid="${id}">${ic('delete')} Delete</button>
     </div>`);
@@ -913,6 +927,47 @@ function route() {
 }
 window.addEventListener('hashchange', route);
 function cur() { return S.current ? S.sessions.get(S.current) : null; }
+/** What to call a chat's model: its listed name, else a clean id (mirrors `model_name` in session.rs). */
+function modelName(models, id) {
+  if (!id) return '';
+  const bare = id.split('[')[0], m = (models || []).find((x) => x.id === id) || (models || []).find((x) => x.id === bare);
+  return m && m.name && m.name.trim() && m.name !== m.id ? m.name : prettyModelId(id);
+}
+/** "claude-sonnet-5-5" → "Sonnet 5.5", "gpt-5.1-codex" → "GPT-5.1-Codex" (mirrors `pretty_model_id`). */
+function prettyModelId(raw) {
+  const EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'none'];
+  let id = raw.split('[')[0].trim();
+  const parts = id.split('/').filter(Boolean);
+  if (parts.length > 1 && EFFORTS.includes(parts[parts.length - 1])) parts.pop();
+  id = parts.length ? parts[parts.length - 1] : id;
+  const a = id.indexOf('anthropic.');
+  if (a >= 0) id = id.slice(a + 'anthropic.'.length);
+  id = id.split(/[@:]/)[0];
+  const t = id.split(/[-_ ]/).filter(Boolean);
+  for (;;) {
+    const n = t.length, last = t[n - 1];
+    if (n > 1 && (/^\d{8}$/.test(last) || last === 'latest' || /^v\d+$/.test(last))) t.pop();
+    else if (n > 3 && /^\d{4}$/.test(t[n - 3]) && /^\d{2}$/.test(t[n - 2]) && /^\d{2}$/.test(last)) t.length = n - 3;
+    else break;
+  }
+  if (!t.length) return id;
+  const version = (x) => x.length <= 4 && /^[\d.]+$/.test(x), cap = (x) => x.charAt(0).toUpperCase() + x.slice(1);
+  const head = t[0].toLowerCase();
+  if (head === 'claude') {
+    const nums = t.slice(1).filter(version), words = t.slice(1).filter((x) => !version(x)).map(cap);
+    return (words.length ? words.join(' ') : 'Claude') + (nums.length ? ' ' + nums.join('.') : '');
+  }
+  if (head === 'gpt') return ['GPT'].concat(t.slice(1).map(cap)).join('-');
+  const out = [];
+  let prevNumber = false;
+  for (const x of t) {
+    const lower = x.toLowerCase();
+    if (version(x) && !x.includes('.') && x.length <= 2 && prevNumber && out.length) { out[out.length - 1] += '.' + x; continue; }
+    prevNumber = version(x) && !x.includes('.');
+    out.push(['glm', 'gpt', 'llm'].includes(lower) ? lower.toUpperCase() : /^o\d+$/.test(lower) ? lower : cap(x));
+  }
+  return out.join(' ');
+}
 /** The agent's modes less those the chat's model can't run (mirrors `permission_modes` in session.rs). */
 function chatModes(s) {
   const ms = s.models || [], info = ms.find((x) => x.id === s.meta.model) || ms.find((x) => x.id === 'default');
@@ -925,7 +980,7 @@ function renderChrome() {
   const m = s.meta, st = m.status.state, a = agentOf(m.agent);
   const statusTxt = st === 'error' ? `Error${m.status.message ? ': ' + m.status.message : ''}` : STATUS[st] || st;
   $('#shead').innerHTML = `<button class="iconbtn back" data-act="back" aria-label="Back">${ic('back')}</button>${badge(m.agent, 's', st)}
-    <div class="t" data-act="m-rename" data-sid="${m.id}"><div class="t1">${esc(m.title)}</div><div class="t2">${esc(projectName(m.project))}${m.model ? ' · ' + esc(m.model) : ''} · <span class="st-label ${st}">${esc(statusTxt)}</span></div></div>
+    <div class="t" data-act="m-rename" data-sid="${m.id}"><div class="t1">${esc(m.title)}</div><div class="t2">${esc(projectName(m.project))}${m.model ? ' · ' + esc(modelName(s.models, m.model)) : ''} · <span class="st-label ${st}">${esc(statusTxt)}</span></div></div>
     ${termButton(m.id)}<button class="iconbtn" data-act="menu" data-sid="${m.id}" aria-label="Actions">${ic('more')}</button>`;
   const sel = $('#mode'), offered = chatModes(s), modes = offered.includes(m.permission_mode) ? offered : offered.concat([m.permission_mode]);
   const opts = modes.map((x) => `<option value="${x}"${x === m.permission_mode ? ' selected' : ''}>${esc(MODES[x] || x)}</option>`).join('');
@@ -942,6 +997,79 @@ function renderChrome() {
     ? `<div class="banner"><span>${st === 'ended' ? 'This session has ended.' : esc(statusTxt)}</span><button class="btn" data-act="m-resume" data-sid="${m.id}">${ic('play', 'sm')} Resume</button></div>` : '';
   $('#prompt').placeholder = `Message ${a.short}…`;
 }
+/* ===== Compact chats: JS port of mothr_core::fold_steps (steps.rs; keep identical semantics) ===== */
+const foldsTool = (e) => e.type === 'tool' && e.status === 'completed' && e.kind !== 'task';
+function foldSteps(entries) {
+  const out = [];
+  for (let i = 0; i < entries.length;) {
+    let end = i, tools = 0;
+    for (; end < entries.length; end++) {
+      const e = entries[end];
+      if (foldsTool(e)) tools++;
+      else if (!(e.type === 'thinking' && !e.streaming)) break;
+    }
+    if (tools >= 2) { out.push({ id: 'steps-' + entries[i].id, from: i, to: end }); i = end; } else i++;
+  }
+  return out;
+}
+function stepsLabel(entries) {
+  const c = { commands: 0, deleted: 0, moved: 0, searches: 0, fetches: 0, other: 0 }, edited = new Set(), read = new Set();
+  const files = (t) => {
+    let p = (t.diffs || []).map((d) => d.path);
+    if (!p.length) p = (t.locations || []).slice();
+    return p.length ? p : ['call:' + t.id];
+  };
+  for (const t of entries) {
+    if (t.type !== 'tool') continue;
+    switch (t.kind) {
+      case 'execute': c.commands++; break;
+      case 'edit': files(t).forEach((f) => edited.add(f)); break;
+      case 'delete': c.deleted++; break;
+      case 'move': c.moved++; break;
+      case 'read': files(t).forEach((f) => read.add(f)); break;
+      case 'search': c.searches++; break;
+      case 'fetch': c.fetches++; break;
+      default: c.other++;
+    }
+  }
+  const parts = [], add = (n, one, many) => { if (n) parts.push((n === 1 ? one : many).replace('#', n)); };
+  add(c.commands, 'Ran # command', 'Ran # commands');
+  add(edited.size, 'Edited # file', 'Edited # files');
+  add(c.deleted, 'Deleted # file', 'Deleted # files');
+  add(c.moved, 'Moved # file', 'Moved # files');
+  add(read.size, 'Read # file', 'Read # files');
+  add(c.searches, 'Ran # search', 'Ran # searches');
+  add(c.fetches, 'Fetched # page', 'Fetched # pages');
+  add(c.other, 'Used # tool', 'Used # tools');
+  return parts.join(' · ');
+}
+/** `[added, removed]` lines of a tool call's edits, counted once per version of the entry. */
+function toolStats(t) {
+  const hit = S.stepStats.get(t.id);
+  if (hit && hit.e === t) return [hit.add, hit.del];
+  let add = 0, del = 0;
+  for (const d of t.diffs || []) {
+    for (const [k] of lineDiff(d.old_text == null ? [] : d.old_text.split('\n'), d.new_text.split('\n'))) { if (k === 'a') add++; else if (k === 'd') del++; }
+  }
+  S.stepStats.set(t.id, { e: t, add, del });
+  return [add, del];
+}
+/** Lays the folded lines over the rendered entries: each run gets one line, its entries hide until opened. */
+function refold() {
+  const s = cur(), box = $('#transcript');
+  box.querySelectorAll(':scope > .steps').forEach((n) => n.remove());
+  box.querySelectorAll(':scope > .entry.folded, :scope > .entry.in-steps').forEach((n) => n.classList.remove('folded', 'in-steps'));
+  if (!s || !S.compact || isLoading(s.meta.id)) return;
+  for (const g of foldSteps(s.entries)) {
+    const first = S.els.get(s.entries[g.from].id);
+    if (!first || !first.isConnected) continue;
+    const members = s.entries.slice(g.from, g.to), open = isOpen(g.id, false);
+    let add = 0, del = 0;
+    for (const t of members) if (t.type === 'tool' && (t.diffs || []).length) { const [a, d] = toolStats(t); add += a; del += d; }
+    first.before(frag(`<div class="steps${open ? ' open' : ''}"><button data-act="steps" data-k="${esc(g.id)}" aria-expanded="${open}">${ic('list', 'sm')}<span>${esc(stepsLabel(members))}</span>${add ? `<b class="plus">+${add}</b>` : ''}${del ? `<b class="minus">−${del}</b>` : ''}${ic('chev', 'sm chev')}</button></div>`));
+    for (const e of members) { const el = S.els.get(e.id); if (el) el.classList.add(open ? 'in-steps' : 'folded'); }
+  }
+}
 function renderTranscript() {
   const s = cur(), box = $('#transcript');
   S.els.clear();
@@ -957,6 +1085,7 @@ function prependEntries(entries) {
   const nodes = entries.map((e) => frag(entryHTML(e, s)));
   $('#transcript').prepend(...nodes);
   entries.forEach((e, i) => S.els.set(e.id, nodes[i]));
+  refold();
   showEarlierNote();
   sc.scrollTop = sc.scrollHeight - fromEnd;
 }
@@ -1658,6 +1787,13 @@ const ACTIONS = {
     if (st.step < q.questions.length - 1) { st.step++; renderDock(true); return; }
     el.disabled = true;
     sessionCmd(S.current, { command: 'answer_question', entry_id: q.id, answers: dockAnswers(q) }).then((r) => { if (!r.ok) el.disabled = false; });
+  },
+  steps: (d) => { S.open.set(d.k, !isOpen(d.k, false)); refold(); },
+  'm-detail': () => {
+    S.compact = !S.compact;
+    try { localStorage.setItem('mothr.chatDetail', S.compact ? 'compact' : 'full'); } catch (_) { /* storage off */ }
+    closeSheet();
+    refold();
   },
   'm-pin': (d) => { const s = S.sessions.get(d.sid); if (s) send({ type: 'pin_session', id: d.sid, pinned: !s.meta.pinned }); closeSheet(); },
   'm-rename': (d) => {

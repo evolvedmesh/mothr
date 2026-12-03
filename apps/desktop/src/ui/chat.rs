@@ -1,6 +1,9 @@
 //! A single agent conversation: header, transcript, composer and the Changes panel.
 
+use super::agent_map::{AgentMap, AgentMapEvent};
 use super::changes::{ChangesEvent, ChangesPanel};
+use super::commit_ref::{self, CommitRef};
+use super::git_graph::{GitGraph, GitGraphEvent};
 use super::terminal::{TerminalEvent, TerminalView, docked};
 use super::diff::{InlineDiffs, stat_label};
 use super::home::mode_menu;
@@ -38,6 +41,10 @@ pub enum ChatEvent {
     Open(SessionId),
     /// Pick another project for this chat to work across.
     AddProject(SessionId),
+    /// Close this chat's side pane.
+    ClosePane(SessionId),
+    /// Move this chat to a window of its own.
+    Detach(SessionId),
 }
 
 impl EventEmitter<ChatEvent> for ChatView {}
@@ -63,6 +70,8 @@ pub struct ChatView {
     store: Entity<Store>,
     input: Entity<TextareaState>,
     attachments: Vec<PathBuf>,
+    /// Commits dragged in from the git graph, sent with the next message.
+    commit_refs: Vec<CommitRef>,
     markdown: HashMap<EntryId, (Entity<TextViewState>, usize)>,
     /// Every entry this view has seen; the ones it has not seen yet arrived since the last frame.
     known: HashSet<EntryId>,
@@ -89,6 +98,16 @@ pub struct ChatView {
     /// Created the first time the Changes panel opens.
     changes: Option<Entity<ChangesPanel>>,
     changes_open: bool,
+    /// The git graph of the chat's repo, created the first time it opens; `graph_full` takes the
+    /// whole area instead of the side.
+    graph: Option<Entity<GitGraph>>,
+    graph_open: bool,
+    graph_full: bool,
+    /// Shown beside another chat, in a side pane.
+    pane: bool,
+    /// The subagent map, created the first time it opens; it takes the transcript's place.
+    agent_map: Option<Entity<AgentMap>>,
+    agents_open: bool,
     /// A terminal in the chat's primary repo, created the first time it opens.
     terminal: Option<Entity<TerminalView>>,
     terminal_open: bool,
@@ -162,6 +181,7 @@ impl ChatView {
             store,
             input,
             attachments: vec![],
+            commit_refs: vec![],
             markdown: HashMap::new(),
             known: HashSet::new(),
             arrived: HashMap::new(),
@@ -178,6 +198,12 @@ impl ChatView {
             diffs: InlineDiffs::default(),
             changes: None,
             changes_open: false,
+            graph: None,
+            graph_open: false,
+            graph_full: false,
+            pane: false,
+            agent_map: None,
+            agents_open: false,
             terminal: None,
             terminal_open: false,
             placeholder_state: None,
@@ -218,6 +244,33 @@ impl ChatView {
         self.input.update(cx, |i, cx| i.focus(window, cx));
     }
 
+    /// Whether the composer (or anything in the chat's input) has the keyboard.
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.input.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    /// This chat is shown in a side pane, with a button to close it.
+    pub fn set_pane(&mut self, pane: bool, cx: &mut Context<Self>) {
+        if self.pane != pane {
+            self.pane = pane;
+            cx.notify();
+        }
+    }
+
+    /// Show the subagent map in place of the transcript, or go back to the transcript.
+    pub fn set_agents_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.agents_open = open;
+        if open && self.agent_map.is_none() {
+            let map = cx.new(|cx| AgentMap::new(self.store.clone(), self.id, cx));
+            self._subs.push(cx.subscribe_in(&map, window, |this, _, ev: &AgentMapEvent, window, cx| match ev {
+                AgentMapEvent::Open(id) => cx.emit(ChatEvent::Open(*id)),
+                AgentMapEvent::Close => this.set_agents_open(false, window, cx),
+            }));
+            self.agent_map = Some(map);
+        }
+        cx.notify();
+    }
+
     /// Show or hide the terminal (its shell keeps running while hidden).
     pub fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_terminal_open(!self.terminal_open, window, cx);
@@ -255,8 +308,43 @@ impl ChatView {
     }
 
     /// Show or hide the Changes panel.
+    /// Show the repo's git graph beside the chat (or hide it).
+    pub fn set_graph_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.graph_open = open;
+        if open {
+            // One side panel at a time.
+            self.changes_open = false;
+        }
+        if open && self.graph.is_none() {
+            let project = self.store.read(cx).session(self.id).map(|s| s.meta.project.clone()).unwrap_or_default();
+            let store = self.store.clone();
+            let graph = cx.new(|cx| GitGraph::new(store, project, true, window, cx));
+            self._subs.push(cx.subscribe_in(&graph, window, |this, g, ev: &GitGraphEvent, window, cx| match ev {
+                GitGraphEvent::Close => this.set_graph_open(false, window, cx),
+                GitGraphEvent::ToggleFull => {
+                    this.graph_full = !this.graph_full;
+                    let full = this.graph_full;
+                    g.update(cx, |g, cx| g.set_full(full, cx));
+                    cx.notify();
+                }
+            }));
+            self.graph = Some(graph);
+        }
+        if !open {
+            self.graph_full = false;
+            if let Some(g) = &self.graph {
+                g.update(cx, |g, cx| g.set_full(false, cx));
+            }
+        }
+        cx.notify();
+    }
+
     pub fn set_changes_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.changes_open = open;
+        if open {
+            self.graph_open = false;
+            self.graph_full = false;
+        }
         if open && self.changes.is_none() {
             let (id, store) = (self.id, self.store.clone());
             let panel = cx.new(|cx| ChangesPanel::new(id, store, cx));
@@ -275,7 +363,8 @@ impl ChatView {
         let fingerprint = sessions.iter().fold(0u64, |acc, s| acc.rotate_left(7) ^ s.changes_fingerprint());
         if self.change_summary.0 != fingerprint {
             let changes: Vec<FileChange> = sessions.iter().flat_map(|s| s.file_changes()).collect();
-            self.change_summary = (fingerprint, ChangeSummary::of(&changes));
+            let summary = ChangeSummary::with_stats(&changes, |c| self.diffs.stats(&c.diffs));
+            self.change_summary = (fingerprint, summary);
         }
         self.change_summary.1
     }
@@ -309,10 +398,11 @@ impl ChatView {
     }
 
     fn send(&mut self, delivery: Delivery, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.input.read(cx).value().trim().to_string();
-        if text.is_empty() && self.attachments.is_empty() {
+        let typed = self.input.read(cx).value().trim().to_string();
+        if typed.is_empty() && self.attachments.is_empty() && self.commit_refs.is_empty() {
             return;
         }
+        let text = commit_ref::with_refs(&typed, &std::mem::take(&mut self.commit_refs));
         if let Some(entry_id) = self.editing.take() {
             let id = self.id;
             self.store.update(cx, |s, cx| {
@@ -328,6 +418,12 @@ impl ChatView {
         self.input.update(cx, |i, cx| i.set_value("", window, cx));
         self.follow = true;
         self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Developer hook: commits waiting in the composer, as if dragged in.
+    pub fn dev_commit_refs(&mut self, refs: Vec<CommitRef>, cx: &mut Context<Self>) {
+        self.commit_refs = refs;
         cx.notify();
     }
 
@@ -631,8 +727,12 @@ impl ChatView {
         let pinned = m.pinned;
         let changes = Some(self.refresh_change_summary(cx)).filter(|c| c.total > 0 && m.kind == SessionKind::Chat);
         let changes_open = self.changes_open;
+        let graph_open = self.graph_open;
+        let is_repo = m.kind == SessionKind::Chat && !m.general && m.project.join(".git").exists();
         let terminal_open = self.terminal_open;
         let tool = |id: &'static str| Button::new(id).ghost().small().h(sz(26.)).min_w(sz(28.));
+        let pane = self.pane;
+        let me = cx.entity().downgrade();
 
         h_flex()
             .flex_none()
@@ -643,6 +743,9 @@ impl ChatView {
             .border_1()
             .border_color(pal.border)
             .bg(pal.surface_hover.opacity(0.35))
+            .when(pane, |el| {
+                el.child(tool("close-pane").icon(icon("x")).tooltip("Close this pane  (Ctrl+Alt+W)").on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::ClosePane(id)))))
+            })
             .when_some(changes, |el, c| {
                 let waiting = c.pending > 0;
                 el.child(
@@ -662,6 +765,16 @@ impl ChatView {
                         .on_click(cx.listener(move |this, _, _, cx| this.set_changes_open(!changes_open, cx))),
                 )
             })
+            .when(is_repo, |el| {
+                el.child(
+                    tool("git-graph-toggle")
+                        .selected(graph_open)
+                        .icon(icon("git-graph"))
+                        .tooltip(format!("Git graph of {}", tildify(&project)))
+                        .on_click(cx.listener(move |this, _, window, cx| this.set_graph_open(!graph_open, window, cx))),
+                )
+            })
+            .children(super::github::actions_button("github-actions", m.project.clone(), self.store.clone(), Anchor::BottomRight, cx))
             .child(
                 tool("terminal-toggle")
                     .selected(terminal_open)
@@ -691,10 +804,14 @@ impl ChatView {
             .child(tool("more").icon(icon("ellipsis")).tooltip("Chat options").dropdown_menu(move |menu, _, _| {
                 let (s1, s2, s3) = (store.clone(), store.clone(), store.clone());
                 let project = project.clone();
+                let me = me.clone();
                 menu.item(PopupMenuItem::new(if pinned { "Unpin chat" } else { "Pin chat" }).icon(icon("pin")).on_click(move |_, w, cx| {
                     s1.update(cx, |s, cx| {
                         s.dispatch(AppCommand::PinSession { id, pinned: !pinned }, w, cx);
                     });
+                }))
+                .item(PopupMenuItem::new("Open in a new window").icon(icon("square-arrow-out-up-right")).on_click(move |_, _, cx| {
+                    me.update(cx, |_, cx| cx.emit(ChatEvent::Detach(id))).ok();
                 }))
                 .item(PopupMenuItem::new("Open repo folder").icon(icon("folder-open")).on_click(move |_, _, cx| {
                     cx.open_url(&format!("file://{}", project.display()));
@@ -829,21 +946,31 @@ impl ChatView {
                             .max_w(relative(0.82))
                             .gap_1()
                             .items_end()
-                            .child({
-                                let state = self.markdown_for(id, &user_markdown(text), false, cx);
-                                div()
-                                    .max_w_full()
-                                    .min_w_0()
-                                    .px(sz(16.))
-                                    .py(sz(10.))
-                                    .rounded(sz(tokens::radius::XL))
-                                    .rounded_br(sz(tokens::radius::SM))
-                                    .bg(pal.surface_hover)
-                                    .border_1()
-                                    .border_color(if being_edited { pal.warning.opacity(0.6) } else { pal.border })
-                                    .text_size(sz(tokens::text::READ))
-                                    .line_height(relative(1.55))
-                                    .child(TextView::new(&state).selectable(true).style(markdown_style(cx)))
+                            .map(|d| {
+                                let (body, refs) = commit_ref::split(text);
+                                let d = if body.trim().is_empty() {
+                                    d
+                                } else {
+                                    let state = self.markdown_for(id, &user_markdown(&body), false, cx);
+                                    d.child(
+                                        div()
+                                            .max_w_full()
+                                            .min_w_0()
+                                            .px(sz(16.))
+                                            .py(sz(10.))
+                                            .rounded(sz(tokens::radius::XL))
+                                            .rounded_br(sz(tokens::radius::SM))
+                                            .bg(pal.surface_hover)
+                                            .border_1()
+                                            .border_color(if being_edited { pal.warning.opacity(0.6) } else { pal.border })
+                                            .text_size(sz(tokens::text::READ))
+                                            .line_height(relative(1.55))
+                                            .child(TextView::new(&state).selectable(true).style(markdown_style(cx))),
+                                    )
+                                };
+                                d.when(!refs.is_empty(), |d| {
+                                    d.child(commit_ref::row().justify_end().children(refs.iter().enumerate().map(|(i, r)| commit_ref::card(r, ElementId::Name(format!("msg-commit-{id}-{i}").into()), &pal))))
+                                })
                             })
                             .when(attachments.iter().any(|a| is_image(&a.path)), |d| {
                                 d.child(h_flex().gap_2().flex_wrap().justify_end().children(
@@ -1039,52 +1166,23 @@ impl ChatView {
     }
 
     /// Live strip of an orchestrator's subagents.
+    /// One chip for a chat's subagents: how many run (and wait for you), opening the map.
     fn render_subagent_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pal = tokens::p(cx);
-        let kids: Vec<SessionMeta> = self.store.read(cx).children(self.id).into_iter().map(|s| s.meta.clone()).collect();
-        if kids.is_empty() {
+        let (running, total, needs) = self.store.read(cx).subagent_counts(self.id);
+        if total == 0 {
             return None;
         }
-        let running = kids.iter().filter(|k| k.status.is_live()).count();
-        let mut row = h_flex().gap_2();
-        for k in kids.iter().rev() {
-            let id = k.id;
-            let info = k.subagent.clone().unwrap_or_default();
-            let needs = k.status == SessionStatus::NeedsInput;
-            row = row.child(
-                h_flex()
-                    .id(ElementId::Name(format!("strip-{id}").into()))
-                    .flex_none()
-                    .max_w(sz(260.))
-                    .gap(sz(8.))
-                    .pl(sz(10.))
-                    .pr(sz(12.))
-                    .h(sz(34.))
-                    .items_center()
-                    .rounded(sz(tokens::radius::MD))
-                    .border_1()
-                    .border_color(if needs { pal.warning.opacity(0.5) } else { pal.border })
-                    .bg(if needs { pal.warning.opacity(0.08) } else { pal.surface })
-                    .cursor_pointer()
-                    .hover(|d| d.border_color(pal.border_strong).bg(pal.surface_hover))
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::Open(id))))
-                    .child(status_dot(ElementId::Name(format!("sdot-{id}").into()), &k.status, cx))
-                    .child(
-                        v_flex()
-                            .min_w_0()
-                            .child(div().text_size(sz(tokens::text::SM)).truncate().child(k.title.clone()))
-                            .child(div().text_size(sz(10.5)).text_color(if needs { pal.warning } else { pal.text_faint }).truncate().child(if needs {
-                                "Needs your approval".to_string()
-                            } else {
-                                format!("{} tools · {}", info.tool_uses, format_tokens(info.tokens))
-                            })),
-                    ),
-            );
-        }
+        let open = self.agents_open;
+        let label = match (running, total - running) {
+            (0, done) => format!("{done} subagent{} finished", if done == 1 { "" } else { "s" }),
+            (r, 0) => format!("{r} subagent{} running", if r == 1 { "" } else { "s" }),
+            (r, done) => format!("{r} running · {done} finished"),
+        };
         Some(
             h_flex()
                 .px_4()
-                .py_2()
+                .py(sz(6.))
                 .gap_3()
                 .items_center()
                 .border_b_1()
@@ -1092,15 +1190,26 @@ impl ChatView {
                 .bg(pal.chrome.opacity(0.5))
                 .child(
                     h_flex()
+                        .id("agents-chip")
                         .flex_none()
-                        .gap(sz(6.))
+                        .gap(sz(8.))
+                        .h(sz(30.))
+                        .pl(sz(10.))
+                        .pr(sz(12.))
                         .items_center()
-                        .text_size(sz(tokens::text::XS))
-                        .text_color(pal.text_muted)
-                        .child(icon("network").size(sz(13.)).text_color(pal.brand))
-                        .child(format!("{running} of {} subagents running", kids.len())),
+                        .rounded(sz(tokens::radius::MD))
+                        .border_1()
+                        .border_color(if open { pal.brand.opacity(0.5) } else if needs > 0 { pal.warning.opacity(0.5) } else { pal.border })
+                        .bg(if open { pal.brand_soft } else if needs > 0 { pal.warning.opacity(0.08) } else { pal.surface })
+                        .cursor_pointer()
+                        .hover(|d| d.border_color(pal.border_strong))
+                        .tooltip(|window, cx| Tooltip::new("Show the agents as a map").build(window, cx))
+                        .on_click(cx.listener(move |this, _, window, cx| this.set_agents_open(!open, window, cx)))
+                        .child(icon("network").size(sz(14.)).text_color(if running > 0 { pal.brand } else { pal.text_muted }))
+                        .child(div().text_size(sz(tokens::text::SM)).child(label))
+                        .when(needs > 0, |d| d.child(div().text_size(sz(tokens::text::XS)).text_color(pal.warning).child(format!("{needs} waiting"))))
+                        .child(icon(if open { "chevron-up" } else { "chevron-right" }).size(sz(13.)).text_color(pal.text_faint)),
                 )
-                .child(div().id("strip-scroll").flex_1().min_w_0().overflow_x_scroll().child(row))
                 .into_any_element(),
         )
     }
@@ -1158,6 +1267,53 @@ impl ChatView {
             .into_any_element()
     }
 
+    /// A transcript row; a new one rises into place as it fades in. Played by hand rather than
+    /// with `with_animation`, so the element tree is the same before, during and after.
+    fn arriving(&self, id: &str, el: AnyElement, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.arrived.get(id).filter(|_| !cx.reduce_motion()).map(|at| {
+            window.request_animation_frame();
+            ease_out_quint()((at.elapsed().as_secs_f32() / ENTRY_IN.as_secs_f32()).min(1.0))
+        });
+        div()
+            .id(ElementId::Name(format!("e-{id}").into()))
+            .when_some(t, |d, t| d.relative().top(sz((1.0 - t) * 8.0)).opacity(t))
+            .child(el)
+            .into_any_element()
+    }
+
+    /// A run of finished tool calls folded into one line (Settings → Chat detail: Compact).
+    fn render_steps(&mut self, steps: &Steps, members: &[Entry], open: bool, cx: &mut Context<Self>) -> AnyElement {
+        let pal = tokens::p(cx);
+        let mut stats = DiffStats::default();
+        for e in members {
+            if let Entry::Tool(t) = e
+                && !t.diffs.is_empty()
+            {
+                stats.add(self.diffs.stats(&t.diffs));
+            }
+        }
+        let key = steps.id.clone();
+        h_flex()
+            .id(ElementId::Name(steps.id.clone().into()))
+            .gap(sz(6.))
+            .items_center()
+            .text_size(sz(tokens::text::XS))
+            .text_color(pal.text_muted)
+            .cursor_pointer()
+            .hover(|d| d.text_color(pal.text))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.expanded.remove(&key) {
+                    this.expanded.insert(key.clone());
+                }
+                cx.notify();
+            }))
+            .child(icon("list-collapse").flex_none().size(sz(13.)))
+            .child(div().min_w_0().truncate().child(steps.counts.label()))
+            .when(stats.added + stats.removed > 0, |d| d.child(stat_label(stats, &pal)))
+            .child(icon(if open { "chevron-down" } else { "chevron-right" }).flex_none().size(sz(12.)))
+            .into_any_element()
+    }
+
     fn render_tool(&mut self, t: &ToolCall, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let open = self.expanded.contains(&t.id);
@@ -1179,8 +1335,7 @@ impl ChatView {
             ToolStatus::Completed => icon("check").size(sz(14.)).text_color(theme.success).into_any_element(),
             ToolStatus::Failed => icon("x").size(sz(14.)).text_color(theme.danger).into_any_element(),
         };
-        let mut stats = DiffStats::default();
-        t.diffs.iter().for_each(|f| stats.add(f.stats()));
+        let stats = self.diffs.stats(&t.diffs);
         let inline_diff = (open && !t.diffs.is_empty()).then(|| self.diffs.element(&t.id, &t.diffs, cx));
         let pal = tokens::p(cx);
         let has_body = t.output.as_ref().is_some_and(|o| !o.trim().is_empty()) || !t.diffs.is_empty();
@@ -1262,8 +1417,7 @@ impl ChatView {
     /// A proposed edit: the diff, with the decision right under it.
     fn render_edit_review(&mut self, p: &PermissionRequest, cx: &mut Context<Self>) -> AnyElement {
         let pal = tokens::p(cx);
-        let mut stats = DiffStats::default();
-        p.diffs.iter().for_each(|d| stats.add(d.stats()));
+        let stats = self.diffs.stats(&p.diffs);
         let diff = self.diffs.element(&p.id, &p.diffs, cx);
         let first = &p.diffs[0];
         let name = first.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1639,7 +1793,7 @@ impl ChatView {
         };
         let attachments = self.attachments.clone();
         let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
-        let has_draft = !self.input.read(cx).value().trim().is_empty() || !attachments.is_empty();
+        let has_draft = !self.input.read(cx).value().trim().is_empty() || !attachments.is_empty() || !self.commit_refs.is_empty();
         let matches = self.slash_matches(cx);
         let sel = self.slash_sel.min(matches.len().saturating_sub(1));
         let queue = s.meta.queue.clone();
@@ -1774,7 +1928,48 @@ impl ChatView {
                 this.attachments.extend(paths.paths().iter().cloned());
                 cx.notify();
             }))
+            // A commit dragged from the git graph becomes a reference.
+            .drag_over::<CommitRef>({
+                let brand = pal.brand;
+                move |s, _, _, _| s.border_color(brand).bg(brand.opacity(0.05))
+            })
+            .on_drop(cx.listener(|this, r: &CommitRef, window, cx| {
+                if !commit_ref::contains(&this.commit_refs, r) {
+                    this.commit_refs.push(r.clone());
+                }
+                this.focus(window, cx);
+                cx.notify();
+            }))
             .when_some(slash_menu, |d, m| d.child(m))
+            .when(!self.commit_refs.is_empty(), |d| {
+                let mut row = commit_ref::row().px_3().pt(sz(10.));
+                for (i, r) in self.commit_refs.iter().enumerate() {
+                    row = row.child(
+                        commit_ref::card(r, ElementId::Name(format!("compose-commit-{i}").into()), &pal).child(
+                            div()
+                                .id(ElementId::Name(format!("rm-commit-{i}").into()))
+                                .flex_none()
+                                .ml(sz(2.))
+                                .size(sz(18.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(sz(tokens::radius::SM))
+                                .cursor_pointer()
+                                .text_color(pal.text_faint)
+                                .hover(move |d| d.bg(pal.surface).text_color(pal.text))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if i < this.commit_refs.len() {
+                                        this.commit_refs.remove(i);
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(icon("x").size(sz(12.))),
+                        ),
+                    );
+                }
+                d.child(row)
+            })
             .when(editing, |d| {
                 d.child(
                     h_flex()
@@ -1993,7 +2188,8 @@ impl Render for ChatView {
                 _ => None,
             })
             .collect();
-        let show_thinking = self.store.read(cx).hub.settings().show_thinking;
+        let settings = self.store.read(cx).hub.settings();
+        let (show_thinking, chat_detail) = (settings.show_thinking, settings.chat_detail);
         if hidden > 0 {
             let step = hidden.min(EARLIER_STEP);
             transcript = transcript.child(
@@ -2010,26 +2206,35 @@ impl Render for ChatView {
                 ),
             );
         }
-        for e in &s.entries {
-            if matches!(e, Entry::Tool(t) if under_review.contains(t.id.as_str())) {
-                continue;
+        let shown = |e: &Entry| !matches!(e, Entry::Tool(t) if under_review.contains(t.id.as_str())) && (show_thinking || !matches!(e, Entry::Thinking { .. }));
+        let folds = match chat_detail {
+            ChatDetail::Compact => fold_steps(&s.entries),
+            ChatDetail::Full => (0..s.entries.len()).map(Fold::Entry).collect(),
+        };
+        for f in folds {
+            match f {
+                Fold::Entry(i) => {
+                    let e = &s.entries[i];
+                    if shown(e) {
+                        let el = self.render_entry(e, live, cx);
+                        transcript = transcript.child(self.arriving(e.id(), el, window, cx));
+                    }
+                }
+                Fold::Steps(steps) => {
+                    let members = &s.entries[steps.entries.clone()];
+                    let open = self.expanded.contains(&steps.id);
+                    let mut group = v_flex().gap_2().child(self.render_steps(&steps, members, open, cx));
+                    if open {
+                        let mut list = v_flex().gap_2().ml(sz(6.)).pl(sz(12.)).border_l_1().border_color(tokens::p(cx).border);
+                        for e in members.iter().filter(|e| shown(e)) {
+                            list = list.child(self.render_entry(e, live, cx));
+                        }
+                        group = group.child(list);
+                    }
+                    let el = group.into_any_element();
+                    transcript = transcript.child(self.arriving(&steps.id, el, window, cx));
+                }
             }
-            if !show_thinking && matches!(e, Entry::Thinking { .. }) {
-                continue;
-            }
-            let el = self.render_entry(e, live, cx);
-            // A new entry rises into place as it fades in. Played by hand rather than with
-            // `with_animation`, so the element tree is the same before, during and after.
-            let t = self.arrived.get(e.id()).filter(|_| !cx.reduce_motion()).map(|at| {
-                window.request_animation_frame();
-                ease_out_quint()((at.elapsed().as_secs_f32() / ENTRY_IN.as_secs_f32()).min(1.0))
-            });
-            transcript = transcript.child(
-                div()
-                    .id(ElementId::Name(format!("e-{}", e.id()).into()))
-                    .when_some(t, |d, t| d.relative().top(sz((1.0 - t) * 8.0)).opacity(t))
-                    .child(el),
-            );
         }
         if s.meta.status == SessionStatus::Working {
             let streaming_text = s.entries.last().is_some_and(|e| matches!(e, Entry::Assistant { streaming: true, .. }));
@@ -2056,6 +2261,52 @@ impl Render for ChatView {
         };
         let strip = self.render_subagent_strip(cx);
         let parent_crumb = s.meta.parent.and_then(|p| self.store.read(cx).session(p).map(|ps| (p, ps.meta.title.clone())));
+
+        let transcript_area: AnyElement = match self.agent_map.clone().filter(|_| self.agents_open) {
+            Some(map) => div().flex_1().min_h_0().child(map).into_any_element(),
+            None => v_flex()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    div()
+                        .id("transcript")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, _| {
+                            let dy = ev.delta.pixel_delta(window.line_height()).y;
+                            if dy > sz(0.) {
+                                this.follow = false;
+                            } else {
+                                let max = this.scroll.max_offset().y;
+                                if -this.scroll.offset().y >= max - sz(40.) {
+                                    this.follow = true;
+                                }
+                            }
+                        }))
+                        .child(transcript),
+                )
+                .when(!self.follow, |d| {
+                d.child(
+                    div().relative().child(
+                        div().absolute().bottom(sz(8.)).left_0().right_0().flex().justify_center().child(
+                            Button::new("jump-bottom")
+                                .small()
+                                .outline()
+                                .icon(icon("arrow-down"))
+                                .label("Latest")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.follow = true;
+                                    this.scroll.scroll_to_bottom();
+                                    cx.notify();
+                                })),
+                        ),
+                    ),
+                )
+            })
+                .into_any_element(),
+        };
 
         let chat_column = v_flex()
             .size_full()
@@ -2084,44 +2335,7 @@ impl Render for ChatView {
             })
             .child(header)
             .when_some(strip, |d, strip| d.child(strip))
-            .child(
-                div()
-                    .id("transcript")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, _| {
-                        let dy = ev.delta.pixel_delta(window.line_height()).y;
-                        if dy > sz(0.) {
-                            this.follow = false;
-                        } else {
-                            let max = this.scroll.max_offset().y;
-                            if -this.scroll.offset().y >= max - sz(40.) {
-                                this.follow = true;
-                            }
-                        }
-                    }))
-                    .child(transcript),
-            )
-            .when(!self.follow, |d| {
-                d.child(
-                    div().relative().child(
-                        div().absolute().bottom(sz(8.)).left_0().right_0().flex().justify_center().child(
-                            Button::new("jump-bottom")
-                                .small()
-                                .outline()
-                                .icon(icon("arrow-down"))
-                                .label("Latest")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.follow = true;
-                                    this.scroll.scroll_to_bottom();
-                                    cx.notify();
-                                })),
-                        ),
-                    ),
-                )
-            })
+            .child(transcript_area)
             .child(div().w_full().max_w(sz(860.)).mx_auto().px_6().pb_4().child(composer));
 
         let _ = window;
@@ -2130,6 +2344,17 @@ impl Render for ChatView {
             Some(t) => docked(&format!("chat-terminal-{}", self.id), chat_column.into_any_element(), t.into_any_element(), window),
             None => chat_column.into_any_element(),
         };
+        if let Some(graph) = self.graph.clone().filter(|_| self.graph_open) {
+            return if self.graph_full {
+                div().size_full().child(graph).into_any_element()
+            } else {
+                h_flex()
+                    .size_full()
+                    .child(div().flex_1().min_w(sz(360.)).h_full().child(content))
+                    .child(div().w(relative(0.55)).min_w(sz(420.)).h_full().flex_none().border_l_1().border_color(theme.border).child(graph))
+                    .into_any_element()
+            };
+        }
         match self.changes.clone().filter(|_| self.changes_open && s.meta.kind == SessionKind::Chat) {
             Some(panel) => h_flex()
                 .size_full()

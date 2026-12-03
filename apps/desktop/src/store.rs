@@ -18,6 +18,8 @@ pub struct Store {
     pub project_count: Option<usize>,
     /// Hub's cached model lists per agent.
     pub agent_models: BTreeMap<AgentKind, Vec<ModelInfo>>,
+    /// Hub's remembered slash commands per agent (its own, not Mothr's skills).
+    pub agent_commands: BTreeMap<AgentKind, Vec<CommandInfo>>,
     /// In order; never empty once the hub has started.
     pub workspaces: Vec<Workspace>,
     /// The workspace on screen.
@@ -26,6 +28,10 @@ pub struct Store {
     pub skills: Vec<Skill>,
     /// Skill installs running now.
     pub skills_installing: Vec<SkillSource>,
+    /// `gh` state, the workflow runs of the repos Mothr watches, and a sign-in in progress.
+    pub github: GithubSnapshot,
+    /// Unsent new chats, most recently edited first (kept by the hub, shared with remote views).
+    pub drafts: Vec<Draft>,
     /// Limit windows we already warned about (provider, label, level).
     warned: HashSet<(Provider, String, UsageLevel)>,
     _task: Task<()>,
@@ -39,6 +45,12 @@ pub enum StoreEvent {
     Removed(SessionId),
     Changed,
     Toast(NoticeLevel, String),
+    /// A draft was saved (here or by a remote view).
+    Draft(Draft),
+    /// A draft was sent or deleted.
+    DraftRemoved(DraftId),
+    /// The drafts were reloaded wholesale (after falling behind).
+    Drafts,
 }
 
 impl EventEmitter<StoreEvent> for Store {}
@@ -74,10 +86,13 @@ impl Store {
             project_count: None,
             warned: HashSet::new(),
             agent_models: BTreeMap::new(),
+            agent_commands: BTreeMap::new(),
             workspaces: vec![],
             active_workspace: None,
             skills: vec![],
             skills_installing: vec![],
+            github: GithubSnapshot::default(),
+            drafts: vec![],
             _task: task,
         };
         store.apply_snapshot(snap);
@@ -98,16 +113,20 @@ impl Store {
         self.pinned = snap.pinned_projects;
         self.recent = snap.recent_projects;
         self.agent_models = snap.agent_models;
+        self.agent_commands = snap.agent_commands;
         self.workspaces = snap.workspaces;
         self.active_workspace = snap.active_workspace;
         self.skills = snap.skills;
         self.skills_installing = snap.skills_installing;
+        self.github = snap.github;
+        self.drafts = snap.drafts;
     }
 
     fn resync(&mut self, cx: &mut Context<Self>) {
         let snap = self.hub.snapshot();
         self.apply_snapshot(snap);
         cx.emit(StoreEvent::Changed);
+        cx.emit(StoreEvent::Drafts);
         cx.notify();
     }
 
@@ -170,6 +189,11 @@ impl Store {
                 cx.emit(StoreEvent::Changed);
                 cx.notify();
             }
+            HubEvent::AgentCommands { agent, commands } => {
+                self.agent_commands.insert(agent, commands);
+                cx.emit(StoreEvent::Changed);
+                cx.notify();
+            }
             HubEvent::Projects { pinned, recent } => {
                 self.pinned = pinned;
                 self.recent = recent;
@@ -185,6 +209,33 @@ impl Store {
                 self.skills = skills;
                 self.skills_installing = installing;
                 cx.emit(StoreEvent::Changed);
+            }
+            HubEvent::GithubStatus { status } => {
+                if !status.is_ready() {
+                    for r in &mut self.github.repos {
+                        r.runs.clear();
+                        r.error = None;
+                    }
+                }
+                self.github.status = status;
+                cx.emit(StoreEvent::Changed);
+            }
+            HubEvent::Github { repo } => {
+                match self.github.repos.iter_mut().find(|r| r.project == repo.project) {
+                    Some(r) => *r = repo,
+                    None => self.github.repos.push(repo),
+                }
+                cx.emit(StoreEvent::Changed);
+            }
+            HubEvent::GithubAuth { flow } => self.github.auth = flow,
+            HubEvent::Draft { draft } => {
+                self.drafts.retain(|d| d.id != draft.id);
+                self.drafts.insert(0, draft.clone());
+                cx.emit(StoreEvent::Draft(draft));
+            }
+            HubEvent::DraftRemoved { id } => {
+                self.drafts.retain(|d| d.id != id);
+                cx.emit(StoreEvent::DraftRemoved(id));
             }
             // Terminal views watch their terminal in the hub directly; these are for remote
             // clients. Don't re-render the whole app for every burst of shell output.
@@ -255,16 +306,24 @@ impl Store {
             .unwrap_or_default()
     }
 
-    /// Slash commands an agent reported in its most recent chat, with the skill library's.
+    /// Slash commands of an agent, with the skill library's: from its most recent chat that
+    /// reported any, else what the hub remembers (learned from earlier runs and a startup
+    /// probe), so a new chat's `/` menu has them before the agent has run.
     pub fn known_commands(&self, agent: AgentKind) -> Vec<CommandInfo> {
         let own = self
             .sessions
             .iter()
             .rev()
             .find(|s| s.meta.agent == agent && s.commands.iter().any(|c| !c.skill))
-            .map(|s| s.commands.clone())
+            .map(|s| s.commands.iter().filter(|c| !c.skill).cloned().collect())
+            .or_else(|| self.agent_commands.get(&agent).cloned())
             .unwrap_or_default();
         merge_skill_commands(&own, &self.skills)
+    }
+
+    /// The workflow runs of the repo at `project`, if Mothr watches it.
+    pub fn github_repo(&self, project: &std::path::Path) -> Option<&RepoRuns> {
+        self.github.repos.iter().find(|r| r.project == project)
     }
 
     /// Whether `source` is being installed right now.

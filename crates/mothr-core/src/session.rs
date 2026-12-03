@@ -141,6 +141,98 @@ pub fn effort_label(effort: &str) -> String {
     }
 }
 
+/// What to call `model` in menus: the name the agent listed it under, else a clean version of
+/// its id. Agents often report the full id of the model a chat runs on ("claude-sonnet-5-5")
+/// although they list it under an alias ("sonnet").
+pub fn model_name(models: &[ModelInfo], model: &str) -> String {
+    let bare = model.split_once('[').map_or(model, |(m, _)| m);
+    match models.iter().find(|m| m.id == model).or_else(|| models.iter().find(|m| m.id == bare)) {
+        // Some agents list a model with no name, under its id.
+        Some(m) if m.name != m.id && !m.name.trim().is_empty() => m.name.clone(),
+        _ => pretty_model_id(model),
+    }
+}
+
+/// "claude-sonnet-5-5" → "Sonnet 5.5", "gpt-5.1-codex" → "GPT-5.1-Codex",
+/// "google/gemini-2.5-pro" → "Gemini 2.5 Pro".
+pub fn pretty_model_id(id: &str) -> String {
+    const EFFORTS: [&str; 7] = ["minimal", "low", "medium", "high", "xhigh", "max", "none"];
+    // A context suffix ("[1m]") is shown with the context setting.
+    let mut id = id.split_once('[').map_or(id, |(m, _)| m).trim();
+    // "provider/model", and Codex's "model/effort".
+    let mut parts: Vec<&str> = id.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.len() > 1 && parts.last().is_some_and(|p| EFFORTS.contains(p)) {
+        parts.pop();
+    }
+    id = parts.last().copied().unwrap_or(id);
+    // Bedrock's "us.anthropic.claude-…-v1:0" and Vertex's "claude-…@20250514".
+    if let Some(i) = id.find("anthropic.") {
+        id = &id[i + "anthropic.".len()..];
+    }
+    id = id.split_once(['@', ':']).map_or(id, |(m, _)| m);
+    let mut tokens: Vec<&str> = id.split(['-', '_', ' ']).filter(|t| !t.is_empty()).collect();
+    let digits = |t: &str, n: usize| t.len() == n && t.bytes().all(|b| b.is_ascii_digit());
+    // Release dates and tags: "-20250514", "-2025-05-14", "-latest", "-v1".
+    loop {
+        let n = tokens.len();
+        if n > 1 && (digits(tokens[n - 1], 8) || tokens[n - 1] == "latest" || (tokens[n - 1].starts_with('v') && tokens[n - 1].len() > 1 && tokens[n - 1][1..].bytes().all(|b| b.is_ascii_digit()))) {
+            tokens.pop();
+        } else if n > 3 && digits(tokens[n - 3], 4) && digits(tokens[n - 2], 2) && digits(tokens[n - 1], 2) {
+            tokens.truncate(n - 3);
+        } else {
+            break;
+        }
+    }
+    if tokens.is_empty() {
+        return id.to_string();
+    }
+    let version = |t: &str| !t.is_empty() && t.len() <= 4 && t.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    let capital = |t: &str| {
+        let mut c = t.chars();
+        c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default()
+    };
+    let lower: Vec<String> = tokens.iter().map(|t| t.to_ascii_lowercase()).collect();
+    match lower[0].as_str() {
+        // "claude-opus-4-1" and the older "claude-3-5-sonnet": the family, then its version.
+        "claude" => {
+            let numbers: Vec<&str> = tokens[1..].iter().copied().filter(|t| version(t)).collect();
+            let words: Vec<String> = tokens[1..].iter().filter(|t| !version(t)).map(|t| capital(t)).collect();
+            let mut out = if words.is_empty() { "Claude".to_string() } else { words.join(" ") };
+            if !numbers.is_empty() {
+                out.push(' ');
+                out.push_str(&numbers.join("."));
+            }
+            out
+        }
+        // OpenAI spells its models with hyphens: "GPT-5.1-Codex-Max".
+        "gpt" => std::iter::once("GPT".to_string()).chain(tokens[1..].iter().map(|t| capital(t))).collect::<Vec<_>>().join("-"),
+        _ => {
+            let mut out: Vec<String> = vec![];
+            let mut prev_number = false;
+            for t in &tokens {
+                let lower = t.to_ascii_lowercase();
+                // "o3", "o4-mini": OpenAI keeps these lowercase.
+                let reasoning = lower.len() > 1 && lower.starts_with('o') && lower[1..].bytes().all(|b| b.is_ascii_digit());
+                // "glm-4-6" → "GLM 4.6"
+                if version(t) && !t.contains('.') && t.len() <= 2 && prev_number
+                    && let Some(last) = out.last_mut()
+                {
+                    last.push('.');
+                    last.push_str(t);
+                    continue;
+                }
+                prev_number = version(t) && !t.contains('.');
+                out.push(match lower.as_str() {
+                    "glm" | "gpt" | "llm" => lower.to_uppercase(),
+                    _ if reasoning => lower,
+                    _ => capital(t),
+                });
+            }
+            out.join(" ")
+        }
+    }
+}
+
 /// Details of a subagent session spawned by an orchestrator chat.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct SubagentInfo {
@@ -179,9 +271,14 @@ pub struct SessionMeta {
     /// Context window choice, a [`ChoiceInfo::id`] (None = the agent's default).
     #[serde(default)]
     pub context_limit: Option<String>,
-    /// The title was written by Mothr (generated or renamed), so agent titles don't replace it.
+    /// The chat has a title of its own (the agent's, Mothr's generated one or the user's), so
+    /// Mothr doesn't generate one.
     #[serde(default)]
     pub titled: bool,
+    /// The user named the chat: nothing retitles it. Otherwise the agent's own title replaces
+    /// whatever the chat was called.
+    #[serde(default)]
+    pub renamed: bool,
     /// The agent's own session id (for resume / load).
     pub agent_session_id: Option<String>,
     pub pinned: bool,
@@ -272,6 +369,7 @@ impl SessionMeta {
             effort: None,
             context_limit: None,
             titled: false,
+            renamed: false,
             agent_session_id: None,
             pinned: false,
             group: None,
@@ -841,8 +939,9 @@ impl SessionState {
             // The first message is up there too.
             SessionEvent::Title { title } if unloaded.first_prompt.is_some() => {
                 self.meta.updated_at = Utc::now();
-                if !self.meta.titled && !unloaded.first_prompt.as_deref().is_some_and(|p| echoes(p, title)) {
+                if !self.meta.renamed && !unloaded.first_prompt.as_deref().is_some_and(|p| echoes(p, title)) {
                     self.meta.title = title.clone();
+                    self.meta.titled = true;
                 }
             }
             // Cut at or above the oldest entry held: nothing to continue from is left.
@@ -988,9 +1087,11 @@ impl SessionState {
                 false
             }
             SessionEvent::Title { title } => {
-                // Mothr's own title wins, and so does anything better than echoing the prompt.
-                if !self.meta.titled && !self.echoes_first_prompt(title) {
+                // The agent's title wins over Mothr's, unless the user named the chat or the agent
+                // only echoes the prompt.
+                if !self.meta.renamed && !self.echoes_first_prompt(title) {
                     self.meta.title = title.clone();
+                    self.meta.titled = true;
                 }
                 false
             }
@@ -1131,6 +1232,45 @@ mod tests {
     }
 
     #[test]
+    fn model_ids_get_clean_names() {
+        for (id, name) in [
+            ("claude-sonnet-5-5", "Sonnet 5.5"),
+            ("claude-opus-4-1-20250805", "Opus 4.1"),
+            ("claude-haiku-4-5[1m]", "Haiku 4.5"),
+            ("claude-3-5-sonnet-latest", "Sonnet 3.5"),
+            ("claude-sonnet-4.5", "Sonnet 4.5"),
+            ("us.anthropic.claude-sonnet-4-20250514-v1:0", "Sonnet 4"),
+            ("claude-opus-4@20250514", "Opus 4"),
+            ("anthropic/claude-sonnet-4-5", "Sonnet 4.5"),
+            ("gpt-5.1-codex-max", "GPT-5.1-Codex-Max"),
+            ("gpt-5-codex/high", "GPT-5-Codex"),
+            ("gpt-4o", "GPT-4o"),
+            ("o4-mini", "o4 Mini"),
+            ("google/gemini-2.5-pro", "Gemini 2.5 Pro"),
+            ("glm-4-6", "GLM 4.6"),
+            ("grok-code-fast-1", "Grok Code Fast 1"),
+            ("opus", "Opus"),
+        ] {
+            assert_eq!(pretty_model_id(id), name, "{id}");
+        }
+    }
+
+    #[test]
+    fn listed_models_keep_their_names() {
+        let models = vec![
+            ModelInfo::new("default", "Default (recommended)", None),
+            ModelInfo::new("opus", "Opus", None),
+            ModelInfo::new("claude-sonnet-4.5", "claude-sonnet-4.5", None),
+        ];
+        assert_eq!(model_name(&models, "opus"), "Opus");
+        assert_eq!(model_name(&models, "opus[1m]"), "Opus");
+        // Listed without a name of its own.
+        assert_eq!(model_name(&models, "claude-sonnet-4.5"), "Sonnet 4.5");
+        // Reported by its full id, never listed.
+        assert_eq!(model_name(&models, "claude-opus-5-5"), "Opus 5.5");
+    }
+
+    #[test]
     fn modes_follow_the_chosen_model() {
         let mut haiku = ModelInfo::new("claude-haiku-4-5", "Haiku 4.5", None);
         haiku.unsupported_modes = vec![PermissionMode::Auto];
@@ -1199,16 +1339,33 @@ mod tests {
         s.apply(&SessionEvent::Upsert {
             entry: Entry::User { id: "u".into(), text: "Fix the login bug please".into(), attachments: vec![], at: chrono::Utc::now(), agent_ref: None, prev_ref: None },
         });
+        // Mothr's generated title stays when the agent only echoes the prompt…
         s.meta.title = "Login redirect loop".into();
         s.meta.titled = true;
         s.apply(&SessionEvent::Title { title: "Fix the login bug please".into() });
-        assert_eq!(s.meta.title, "Login redirect loop");
-        // Without a generated title, a real agent title is taken but an echo isn't.
-        s.meta.titled = false;
         s.apply(&SessionEvent::Title { title: "Fix the login…".into() });
         assert_eq!(s.meta.title, "Login redirect loop");
+        // …and gives way to a title the agent chose.
         s.apply(&SessionEvent::Title { title: "Auth redirect fix".into() });
         assert_eq!(s.meta.title, "Auth redirect fix");
+    }
+
+    #[test]
+    fn a_renamed_chat_keeps_its_name() {
+        let mut s = state();
+        s.meta.title = "My login work".into();
+        s.meta.titled = true;
+        s.meta.renamed = true;
+        s.apply(&SessionEvent::Title { title: "Auth redirect fix".into() });
+        assert_eq!(s.meta.title, "My login work");
+    }
+
+    #[test]
+    fn an_agent_title_stops_mothr_titling_the_chat() {
+        let mut s = state();
+        s.apply(&SessionEvent::Title { title: "Auth redirect fix".into() });
+        assert_eq!(s.meta.title, "Auth redirect fix");
+        assert!(s.meta.titled && !s.meta.renamed);
     }
 
     #[test]

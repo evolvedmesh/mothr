@@ -3,13 +3,14 @@
 use super::chat::{file_chip, image_view, is_image, mime_for};
 use super::kit::*;
 use super::options::{Pick, RunSettings, run_settings, settings_for};
+use super::prompt_editor::{EditorInfo, PromptEditor, PromptEditorEvent, SaveState};
 use super::terminal::{TerminalEvent, TerminalView, docked};
 use super::{clip, tokens};
 use crate::store::Store;
 use std::path::PathBuf;
 use std::time::Duration;
 use gpui_kit::component::{
-    WindowExt as _,
+    Disableable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{InputEvent, Textarea, TextareaState},
@@ -32,16 +33,26 @@ pub enum HomeEvent {
     Changed,
     /// Pick a past chat to resume instead.
     Resume,
+    /// The full-screen prompt editor opened or closed.
+    Editor,
+    /// Delete this draft (asked from the prompt editor).
+    Delete,
 }
+
+/// How long typing has to pause before the draft is saved.
+const SAVE_AFTER: Duration = Duration::from_millis(400);
 
 impl EventEmitter<HomeEvent> for Home {}
 
 pub struct Home {
-    /// Which draft this is (the workspace keeps several).
-    pub id: u64,
+    /// Which draft this is (the workspace keeps several; the hub keeps them on disk).
+    pub id: DraftId,
+    created_at: chrono::DateTime<chrono::Utc>,
     store: Entity<Store>,
     input: Entity<TextareaState>,
     attachments: Vec<PathBuf>,
+    /// Commits dragged in from a git graph, sent with the first message.
+    commit_refs: Vec<super::commit_ref::CommitRef>,
     agent: Option<AgentKind>,
     project: Option<ProjectRef>,
     /// More projects the chat will work across; `project` stays the primary one (where the
@@ -60,8 +71,34 @@ pub struct Home {
     /// A terminal in the primary repo, beside the box (it moves to the chat once started).
     terminal: Option<(Entity<TerminalView>, Subscription)>,
     terminal_open: bool,
+    /// Asked before starting, when the repo is on a branch other than the protected ones.
+    gate: Option<BranchGate>,
+    /// The full-screen Markdown editor, while the prompt is written there.
+    editor: Option<(Entity<PromptEditor>, Subscription)>,
+    /// The draft as the hub last had it from here, to tell our own echo from a remote edit.
+    last_saved: Option<Draft>,
+    save: SaveState,
+    /// A save waiting for typing to pause.
+    _save: Option<Task<()>>,
+    /// Deleted, with undo still possible: nothing is saved meanwhile.
+    discarded: bool,
     _subs: Vec<Subscription>,
     _typing: Task<()>,
+}
+
+/// The question "this repo is on a feature branch: switch first?".
+struct BranchGate {
+    path: PathBuf,
+    /// What the repo is on now.
+    current: String,
+    /// Branches to switch to (the protected ones first) and the one chosen.
+    options: Vec<String>,
+    target: String,
+    /// "main, dev": the base branches this repo has.
+    hint: String,
+    /// Switching and pulling.
+    busy: bool,
+    error: Option<String>,
 }
 
 /// What the home page offers to do, typed out one after another.
@@ -125,7 +162,13 @@ fn greeting() -> &'static str {
 }
 
 impl Home {
-    pub fn new(id: u64, store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Developer hook: put text in the box (MOTHR_PREFILL on the new-chat page).
+    pub fn prefill(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |i, cx| i.set_value(text.to_string(), window, cx));
+        self.changed(cx);
+    }
+
+    pub fn new(id: DraftId, store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(3, 12)
@@ -137,7 +180,7 @@ impl Home {
                 InputEvent::PressEnter { shift: false, .. } => this.start(window, cx),
                 InputEvent::Change => {
                     this.slash_sel = 0;
-                    cx.emit(HomeEvent::Changed);
+                    this.changed(cx);
                     cx.notify();
                 }
                 _ => {}
@@ -170,9 +213,11 @@ impl Home {
         });
         let mut this = Self {
             id,
+            created_at: chrono::Utc::now(),
             store,
             input,
             attachments: vec![],
+            commit_refs: vec![],
             agent: None,
             project: None,
             extra: vec![],
@@ -184,11 +229,232 @@ impl Home {
             headline: Typewriter::default(),
             terminal: None,
             terminal_open: false,
+            gate: None,
+            editor: None,
+            last_saved: None,
+            save: SaveState::Empty,
+            _save: None,
+            discarded: false,
             _subs: subs,
             _typing: typing,
         };
         this.sync_defaults(cx);
         this
+    }
+
+    /// A draft kept from before (a restart, or written on the phone).
+    pub fn restore(draft: Draft, store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::new(draft.id, store, window, cx);
+        this.created_at = draft.created_at;
+        this.apply_draft(&draft, window, cx);
+        if draft.editor_open {
+            this.open_editor(window, cx);
+        }
+        this
+    }
+
+    /// Take everything from `draft` (its text, choices and attachments).
+    fn apply_draft(&mut self, draft: &Draft, window: &mut Window, cx: &mut Context<Self>) {
+        let text = draft.text.clone();
+        self.input.update(cx, |i, cx| i.set_value(text.clone(), window, cx));
+        if let Some((e, _)) = &self.editor {
+            e.update(cx, |e, cx| e.set_text(&text, window, cx));
+        }
+        self.attachments = draft.attachments.clone();
+        self.commit_refs = draft.commits.iter().cloned().map(Into::into).collect();
+        if draft.agent.is_some() {
+            self.agent = draft.agent;
+            self.model = draft.model.clone();
+            self.effort = draft.effort.clone();
+            self.context = draft.context.clone();
+        }
+        self.general = draft.general;
+        if draft.project.is_some() {
+            self.project = draft.project.clone();
+        }
+        self.extra = draft.extra_projects.clone();
+        self.last_saved = Some(draft.clone());
+        self.save = SaveState::Saved(draft.updated_at.with_timezone(&chrono::Local));
+        self.push_info(cx);
+        cx.notify();
+    }
+
+    /// The draft as it is now.
+    pub fn snapshot(&self, cx: &App) -> Draft {
+        Draft {
+            id: self.id,
+            text: self.input.read(cx).value().to_string(),
+            attachments: self.attachments.clone(),
+            commits: self.commit_refs.iter().cloned().map(Into::into).collect(),
+            agent: self.agent,
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            context: self.context.clone(),
+            project: self.project.clone(),
+            extra_projects: self.extra.clone(),
+            general: self.general,
+            editor_open: self.editor.is_some(),
+            created_at: self.created_at,
+            updated_at: chrono::Utc::now(),
+        }
+    }
+
+    /// Something in the draft changed: tell the sidebar, and save once typing pauses.
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        cx.emit(HomeEvent::Changed);
+        if self.discarded {
+            return;
+        }
+        if self.has_draft(cx) || self.last_saved.is_some() {
+            self.save = SaveState::Pending;
+        }
+        self.push_info(cx);
+        self._save = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_AFTER).await;
+            let _ = this.update(cx, |h, cx| h.save_now(cx));
+        }));
+    }
+
+    /// Save a change still waiting (on quit, or before the draft leaves the screen).
+    pub fn flush(&mut self, cx: &mut Context<Self>) {
+        if self._save.is_some() {
+            self.save_now(cx);
+        }
+    }
+
+    /// Hand the draft to the hub, which writes it to disk and shares it with remote views. An
+    /// emptied draft is deleted.
+    fn save_now(&mut self, cx: &mut Context<Self>) {
+        self._save = None;
+        if self.discarded {
+            return;
+        }
+        let mut draft = self.snapshot(cx);
+        let hub = self.store.read(cx).hub.clone();
+        let result = if draft.is_empty() {
+            if self.last_saved.take().is_none() {
+                self.save = SaveState::Empty;
+                self.push_info(cx);
+                return;
+            }
+            hub.dispatch(AppCommand::DeleteDraft { id: self.id }).map(|_| SaveState::Empty)
+        } else if let Some(last) = self.last_saved.as_ref().filter(|l| Draft { updated_at: l.updated_at, ..draft.clone() } == **l) {
+            // Nothing new (an agent re-picked, then put back).
+            draft.updated_at = last.updated_at;
+            Ok(SaveState::Saved(last.updated_at.with_timezone(&chrono::Local)))
+        } else {
+            let d = draft.clone();
+            hub.dispatch(AppCommand::SaveDraft { draft: d }).map(|_| {
+                self.last_saved = Some(draft.clone());
+                SaveState::Saved(chrono::Local::now())
+            })
+        };
+        self.save = match result {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("couldn't save draft {}: {e:#}", self.id);
+                SaveState::Failed(e.to_string())
+            }
+        };
+        self.push_info(cx);
+        cx.notify();
+    }
+
+    /// The hub has a newer version of this draft (edited on the phone). Typing here wins: a
+    /// change waiting to be saved is kept and overwrites it.
+    pub fn apply_remote(&mut self, draft: &Draft, window: &mut Window, cx: &mut Context<Self>) {
+        if self.discarded || self._save.is_some() || self.last_saved.as_ref() == Some(draft) {
+            return;
+        }
+        let mut theirs = draft.clone();
+        theirs.editor_open = self.editor.is_some();
+        self.apply_draft(&theirs, window, cx);
+        cx.emit(HomeEvent::Changed);
+    }
+
+    /// Whether a change made here is still waiting to be saved.
+    pub fn saving(&self) -> bool {
+        self._save.is_some()
+    }
+
+    /// Deleted (undo is still possible): delete it in the hub and stop saving.
+    pub fn discard(&mut self, cx: &mut Context<Self>) {
+        self.discarded = true;
+        self._save = None;
+        if self.editor.take().is_some() {
+            cx.emit(HomeEvent::Editor);
+        }
+        let hub = self.store.read(cx).hub.clone();
+        if let Err(e) = hub.dispatch(AppCommand::DeleteDraft { id: self.id }) {
+            tracing::warn!("couldn't delete draft {}: {e:#}", self.id);
+        }
+    }
+
+    /// Undo [`Home::discard`]: save it again.
+    pub fn undiscard(&mut self, cx: &mut Context<Self>) {
+        self.discarded = false;
+        self.last_saved = None;
+        self.save_now(cx);
+    }
+
+    /// The full-screen editor, while it's open.
+    pub fn editor(&self) -> Option<Entity<PromptEditor>> {
+        self.editor.as_ref().map(|(e, _)| e.clone())
+    }
+
+    fn editor_info(&self) -> EditorInfo {
+        EditorInfo { agent: self.agent, place: self.project_name(), attachments: self.attachments.len(), save: self.save.clone() }
+    }
+
+    fn push_info(&self, cx: &mut Context<Self>) {
+        if let Some((e, _)) = &self.editor {
+            let info = self.editor_info();
+            e.update(cx, |e, cx| e.set_info(info, cx));
+        }
+    }
+
+    /// Write the prompt in the full-screen Markdown editor.
+    pub fn open_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.is_none() {
+            let text = self.input.read(cx).value().to_string();
+            let info = self.editor_info();
+            let editor = cx.new(|cx| PromptEditor::new(&text, info, window, cx));
+            let sub = cx.subscribe_in(&editor, window, |this, editor, ev: &PromptEditorEvent, window, cx| match ev {
+                PromptEditorEvent::Changed => {
+                    // The box under the editor holds the same text, so sending, the sidebar and
+                    // saving all read one place.
+                    let text = editor.read(cx).text(cx);
+                    this.input.update(cx, |i, cx| i.set_value(text, window, cx));
+                    this.changed(cx);
+                }
+                PromptEditorEvent::Close => this.close_editor(window, cx),
+                PromptEditorEvent::Send => {
+                    this.close_editor(window, cx);
+                    this.start(window, cx);
+                }
+                PromptEditorEvent::Delete => cx.emit(HomeEvent::Delete),
+            });
+            self.editor = Some((editor, sub));
+            cx.emit(HomeEvent::Editor);
+            self.changed(cx);
+        }
+        if let Some((e, _)) = &self.editor {
+            let e = e.clone();
+            window.defer(cx, move |window, cx| e.update(cx, |e, cx| e.focus(window, cx)));
+        }
+        cx.notify();
+    }
+
+    pub fn close_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((e, _)) = self.editor.take() else { return };
+        let text = e.read(cx).text(cx);
+        self.input.update(cx, |i, cx| {
+            i.set_value(text, window, cx);
+            i.focus(window, cx);
+        });
+        cx.emit(HomeEvent::Editor);
+        self.changed(cx);
+        cx.notify();
     }
 
     /// Fill in the agent (and the last project) once they are known.
@@ -211,13 +477,15 @@ impl Home {
 
     /// There is something written (or attached) here.
     pub fn has_draft(&self, cx: &App) -> bool {
-        !self.input.read(cx).value().trim().is_empty() || !self.attachments.is_empty()
+        !self.input.read(cx).value().trim().is_empty() || !self.attachments.is_empty() || !self.commit_refs.is_empty()
     }
 
     /// First line of the draft, for the sidebar.
     pub fn preview(&self, cx: &App) -> String {
         let text = self.input.read(cx).value();
         let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+        // A Markdown heading reads as its words.
+        let line = line.trim_start_matches('#').trim();
         if line.is_empty() {
             return match self.attachments.len() {
                 0 => String::new(),
@@ -301,6 +569,7 @@ impl Home {
         self.extra.retain(|x| x.path != p.path);
         self.project = Some(p);
         self.general = false;
+        self.changed(cx);
         cx.notify();
     }
 
@@ -317,6 +586,7 @@ impl Home {
                 self.general = false;
             }
         }
+        self.changed(cx);
         cx.notify();
     }
 
@@ -329,12 +599,14 @@ impl Home {
         if let Some(old) = self.project.replace(p) {
             self.extra.insert(i, old);
         }
+        self.changed(cx);
         cx.notify();
     }
 
     fn remove_extra(&mut self, i: usize, cx: &mut Context<Self>) {
         if i < self.extra.len() {
             self.extra.remove(i);
+            self.changed(cx);
             cx.notify();
         }
     }
@@ -342,6 +614,7 @@ impl Home {
     /// Switch the launcher to a general chat (no project folder).
     pub fn set_general(&mut self, cx: &mut Context<Self>) {
         self.general = true;
+        self.changed(cx);
         cx.notify();
     }
 
@@ -354,6 +627,7 @@ impl Home {
             self.context = settings.preferred_context(agent);
             self.normalize_options(cx);
             self.store.read(cx).record_selection(agent, None);
+            self.changed(cx);
         }
         cx.notify();
     }
@@ -362,18 +636,21 @@ impl Home {
         self.model = model;
         self.normalize_options(cx);
         self.remember(cx);
+        self.changed(cx);
         cx.notify();
     }
 
     fn select_effort(&mut self, effort: Option<String>, cx: &mut Context<Self>) {
         self.effort = effort;
         self.remember(cx);
+        self.changed(cx);
         cx.notify();
     }
 
     fn select_context(&mut self, context: Option<String>, cx: &mut Context<Self>) {
         self.context = context;
         self.remember(cx);
+        self.changed(cx);
         cx.notify();
     }
 
@@ -446,6 +723,11 @@ impl Home {
             return;
         }
         let k = &ev.keystroke;
+        if k.key == "e" && k.modifiers.secondary(cx) && k.modifiers.shift && !k.modifiers.alt {
+            self.open_editor(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if k.key == "v" && k.modifiers.secondary(cx) && !k.modifiers.shift && !k.modifiers.alt {
             // A pasted screenshot or copied file becomes an attachment; text goes to the box.
             let pasted = clip::attachments_from_clipboard(cx);
@@ -472,6 +754,9 @@ impl Home {
             "escape" => self.input.update(cx, |i, cx| i.set_value("", window, cx)),
             _ => return,
         }
+        if matches!(ev.keystroke.key.as_str(), "tab" | "enter" | "escape") {
+            self.changed(cx);
+        }
         cx.stop_propagation();
         cx.notify();
     }
@@ -482,7 +767,7 @@ impl Home {
                 self.attachments.push(p);
             }
         }
-        cx.emit(HomeEvent::Changed);
+        self.changed(cx);
         cx.notify();
     }
 
@@ -509,8 +794,75 @@ impl Home {
         cx.notify();
     }
 
+    /// Send the first message, unless the repo is on a branch worth a second thought first.
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.input.read(cx).value().trim().to_string();
+        if self.gate.is_some() {
+            return;
+        }
+        if self.agent.is_some() && self.has_draft(cx) && self.open_gate(cx) {
+            return;
+        }
+        self.start_now(window, cx);
+    }
+
+    /// Whether to ask about the branch (and then do): the repo isn't on one of the protected
+    /// branches.
+    fn open_gate(&mut self, cx: &mut Context<Self>) -> bool {
+        let settings = self.store.read(cx).hub.settings();
+        let Some(project) = self.project.as_ref().filter(|_| !self.general && settings.warn_off_base_branch && !settings.base_branches.is_empty()) else { return false };
+        let path = project.path.clone();
+        let Some(head) = mothr_projects::git::head(&path) else { return false };
+        if matches!(&head, mothr_projects::git::Head::Branch(b) if settings.base_branches.iter().any(|p| p == b)) {
+            return false;
+        }
+        let mut options = mothr_projects::git::local_branches(&path);
+        // A repo with none of your base branches has nowhere to suggest.
+        let have: Vec<&String> = settings.base_branches.iter().filter(|p| options.contains(p)).collect();
+        if have.is_empty() {
+            return false;
+        }
+        let hint = have.iter().take(3).map(|b| b.as_str()).collect::<Vec<_>>().join(", ");
+        if let mothr_projects::git::Head::Branch(b) = &head {
+            options.retain(|o| o != b);
+        }
+        // Your base branches first, in the order you listed them.
+        options.sort_by_key(|o| settings.base_branches.iter().position(|p| p == o).unwrap_or(usize::MAX));
+        let target = options.first().cloned().unwrap_or_default();
+        self.gate = Some(BranchGate { path, current: head.label(), options, target, hint, busy: false, error: None });
+        cx.notify();
+        true
+    }
+
+    /// Switch to the chosen branch and pull, then start.
+    fn switch_then_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(g) = self.gate.as_mut().filter(|g| !g.busy && !g.target.is_empty()) else { return };
+        g.busy = true;
+        g.error = None;
+        let (path, branch) = (g.path.clone(), g.target.clone());
+        cx.notify();
+        let result = cx.background_executor().spawn(async move { mothr_projects::git::switch_and_pull(&path, &branch) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = result.await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(msg) => {
+                    this.gate = None;
+                    this.store.update(cx, |_, cx| cx.emit(crate::store::StoreEvent::Toast(NoticeLevel::Info, msg)));
+                    this.start_now(window, cx);
+                }
+                Err(e) => {
+                    if let Some(g) = this.gate.as_mut() {
+                        g.busy = false;
+                        g.error = Some(e.to_string());
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn start_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = super::commit_ref::with_refs(self.input.read(cx).value().trim(), &self.commit_refs);
         let Some(agent) = self.agent else {
             window.push_notification(Notification::warning("No agent is installed. Install Claude Code, Codex, Copilot, OpenCode or Hermes."), cx);
             return;
@@ -552,11 +904,29 @@ impl Home {
                 });
             }
             self.attachments.clear();
+            self.commit_refs.clear();
             self.input.update(cx, |i, cx| i.set_value("", window, cx));
+            // Sent: the draft is done, and the box starts a new one.
+            self._save = None;
+            if let Err(e) = self.store.read(cx).hub.dispatch(AppCommand::DeleteDraft { id: self.id }) {
+                tracing::warn!("couldn't remove the sent draft {}: {e:#}", self.id);
+            }
+            self.id = DraftId::new_v4();
+            self.created_at = chrono::Utc::now();
+            self.last_saved = None;
+            self.save = SaveState::Empty;
+            if self.editor.take().is_some() {
+                cx.emit(HomeEvent::Editor);
+            }
             cx.emit(HomeEvent::Started(id));
         }
     }
 }
+
+#[cfg(target_os = "macos")]
+const EDITOR_KEYS: &str = "⌘⇧E";
+#[cfg(not(target_os = "macos"))]
+const EDITOR_KEYS: &str = "Ctrl+Shift+E";
 
 /// Button that picks one of the detected agents.
 pub fn agent_menu<T: 'static>(
@@ -645,6 +1015,88 @@ pub fn mode_icon(m: PermissionMode) -> &'static str {
     }
 }
 
+impl Home {
+    /// Developer hook: type a message and send it, to see the branch question.
+    pub fn dev_send(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |i, cx| i.set_value(text.to_string(), window, cx));
+        self.start(window, cx);
+    }
+
+    /// The branch question, above the message box.
+    fn render_gate(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let g = self.gate.as_ref()?;
+        let pal = tokens::p(cx);
+        let weak = cx.entity().downgrade();
+        let (options, target, busy) = (g.options.clone(), g.target.clone(), g.busy);
+        let repo = g.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let switch_label = if target.is_empty() { "No other branch".to_string() } else { format!("Switch to {target} and pull") };
+        Some(
+            v_flex()
+                .gap(sz(8.))
+                .m(sz(10.))
+                .mb_0()
+                .p(sz(12.))
+                .rounded(sz(tokens::radius::LG))
+                .border_1()
+                .border_color(pal.warning.opacity(0.5))
+                .bg(pal.warning.opacity(0.07))
+                .child(
+                    h_flex()
+                        .gap(sz(8.))
+                        .items_center()
+                        .child(icon("git-branch").size(sz(15.)).text_color(pal.warning))
+                        .child(div().text_size(sz(tokens::text::BASE)).font_weight(FontWeight::MEDIUM).child(format!("{repo} is on {}", g.current))),
+                )
+                .child(div().text_size(sz(tokens::text::SM)).text_color(pal.text_muted).child(format!("New chats usually start from {}. Switch first, or start here.", g.hint)))
+                .when_some(g.error.clone(), |d, e| d.child(div().text_size(sz(tokens::text::SM)).text_color(pal.danger).child(e)))
+                .child(
+                    h_flex()
+                        .gap(sz(8.))
+                        .items_center()
+                        .flex_wrap()
+                        .child(
+                            Button::new("gate-switch")
+                                .small()
+                                .primary()
+                                .loading(busy)
+                                .disabled(target.is_empty() || busy)
+                                .icon(icon("git-pull-request-arrow"))
+                                .label(switch_label)
+                                .on_click(cx.listener(|this, _, window, cx| this.switch_then_start(window, cx))),
+                        )
+                        .when(options.len() > 1, |d| {
+                            d.child(Button::new("gate-pick").small().ghost().disabled(busy).dropdown_caret(true).label("Other branch").dropdown_menu(move |menu, _, _| {
+                                let mut menu = menu;
+                                for o in &options {
+                                    let (weak, name) = (weak.clone(), o.clone());
+                                    menu = menu.item(PopupMenuItem::new(o.clone()).checked(*o == target).on_click(move |_, _, cx| {
+                                        weak.update(cx, |h, cx| {
+                                            if let Some(g) = h.gate.as_mut() {
+                                                g.target = name.clone();
+                                            }
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                    }));
+                                }
+                                menu
+                            }))
+                        })
+                        .child(div().flex_1())
+                        .child(Button::new("gate-here").small().outline().disabled(busy).label(format!("Start on {}", g.current)).on_click(cx.listener(|this, _, window, cx| {
+                            this.gate = None;
+                            this.start_now(window, cx);
+                        })))
+                        .child(Button::new("gate-cancel").small().ghost().disabled(busy).label("Cancel").on_click(cx.listener(|this, _, _, cx| {
+                            this.gate = None;
+                            cx.notify();
+                        }))),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
 impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_terminal(window, cx);
@@ -677,6 +1129,7 @@ impl Render for Home {
         };
         let can_add = !general && self.project.is_some();
         let send_enabled = self.agent.is_some() && (self.has_draft(cx));
+        let typing = !self.input.read(cx).value().trim().is_empty();
 
         let matches = self.slash_matches(cx);
         let sel = self.slash_sel.min(matches.len().saturating_sub(1));
@@ -720,6 +1173,7 @@ impl Render for Home {
                 .shadow(tokens::shadow_lg(&pal))
                 .child(list)
         });
+        let gate_card = self.render_gate(cx);
         let composer = v_flex()
             .relative()
             .w_full()
@@ -729,7 +1183,50 @@ impl Render for Home {
             .bg(pal.surface)
             .shadow(tokens::shadow_md(&pal))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.add_attachments(paths.paths().to_vec(), cx)))
+            // A commit dragged from a git graph becomes a reference.
+            .drag_over::<super::commit_ref::CommitRef>({
+                let brand = pal.brand;
+                move |s, _, _, _| s.border_color(brand).bg(brand.opacity(0.05))
+            })
+            .on_drop(cx.listener(|this, r: &super::commit_ref::CommitRef, _, cx| {
+                if !super::commit_ref::contains(&this.commit_refs, r) {
+                    this.commit_refs.push(r.clone());
+                }
+                this.changed(cx);
+                cx.notify();
+            }))
+            .when(!self.commit_refs.is_empty(), |d| {
+                let mut row = super::commit_ref::row().px_3().pt(sz(10.));
+                for (i, r) in self.commit_refs.iter().enumerate() {
+                    row = row.child(
+                        super::commit_ref::card(r, ElementId::Name(format!("home-commit-{i}").into()), &pal).child(
+                            div()
+                                .id(ElementId::Name(format!("home-rm-commit-{i}").into()))
+                                .flex_none()
+                                .ml(sz(2.))
+                                .size(sz(18.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(sz(tokens::radius::SM))
+                                .cursor_pointer()
+                                .text_color(pal.text_faint)
+                                .hover(move |d| d.bg(pal.surface).text_color(pal.text))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if i < this.commit_refs.len() {
+                                        this.commit_refs.remove(i);
+                                    }
+                                    this.changed(cx);
+                                    cx.notify();
+                                }))
+                                .child(icon("x").size(sz(12.))),
+                        ),
+                    );
+                }
+                d.child(row)
+            })
             .when_some(slash_menu, |d, m| d.child(m))
+            .when_some(gate_card, |d, c| d.child(c))
             .when(!attachments.is_empty(), |d| {
                 d.child(h_flex().px_3().pt_3().gap_1().flex_wrap().children(attachments.iter().enumerate().map(|(i, p)| {
                     h_flex()
@@ -745,7 +1242,7 @@ impl Render for Home {
                                     if i < this.attachments.len() {
                                         this.attachments.remove(i);
                                     }
-                                    cx.emit(HomeEvent::Changed);
+                                    this.changed(cx);
                                     cx.notify();
                                 })),
                         )
@@ -775,6 +1272,18 @@ impl Render for Home {
                                     .tooltip("Attach files or images (drop or paste them too)")
                                     .on_click(cx.listener(|this, _, _, cx| this.attach(cx))),
                             )
+                            // Offered once there's something to write on: the full-screen editor.
+                            .when(typing, |d| {
+                                d.child(appear(
+                                    "home-editor-in",
+                                    Button::new("home-editor")
+                                        .ghost()
+                                        .icon(icon("maximize-2"))
+                                        .label("Editor")
+                                        .tooltip(format!("Write it in the full-screen Markdown editor  ({EDITOR_KEYS})"))
+                                        .on_click(cx.listener(|this, _, window, cx| this.open_editor(window, cx))),
+                                ))
+                            })
                             .child(mode_menu("home-mode", modes, default_mode, Some(mode_tip), weak.clone(), |h: &mut Home, m, _, cx| h.set_default_mode(m, cx)))
                             .child(div().flex_1())
                             .child(run_chip),

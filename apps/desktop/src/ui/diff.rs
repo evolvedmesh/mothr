@@ -7,9 +7,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use mothr_core::{DiffStats, FileDiff, unified_patch};
+use mothr_core::{DiffStats, FileDiff, diffs_fingerprint, unified_patch};
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 /// Height of one diff row at 100%: the kit's mono line height at our 12.5 px mono size. The kit
@@ -29,7 +28,11 @@ pub fn section_label(index: usize, path: &Path) -> String {
 }
 
 pub fn parse_section(label: &str, diffs: &[&FileDiff]) -> Option<DiffFile> {
-    match DiffFile::parse(&unified_patch(label, diffs)) {
+    parse_patch(label, &unified_patch(label, diffs))
+}
+
+fn parse_patch(label: &str, patch: &str) -> Option<DiffFile> {
+    match DiffFile::parse(patch) {
         Ok(files) => files.into_iter().next(),
         Err(e) => {
             tracing::warn!("couldn't display the diff for {label}: {e}");
@@ -56,18 +59,27 @@ struct Inline {
     files: usize,
 }
 
-/// Diff states for the cards in a transcript, kept across renders so scroll position survives
-/// streaming updates and syntax highlighting only runs once.
+/// Diff states and line counts for the cards in a transcript, kept across renders so scroll
+/// position survives streaming updates, and the line diffs and syntax highlighting behind them
+/// run once per edit instead of on every frame.
 #[derive(Default)]
 pub struct InlineDiffs {
     states: HashMap<String, Inline>,
+    stats: HashMap<u64, DiffStats>,
 }
 
 impl InlineDiffs {
+    /// `+added −removed` for `diffs`, computed once per version of the edits.
+    pub fn stats(&mut self, diffs: &[FileDiff]) -> DiffStats {
+        *self.stats.entry(diffs_fingerprint(diffs)).or_insert_with(|| {
+            let mut stats = DiffStats::default();
+            diffs.iter().for_each(|d| stats.add(d.stats()));
+            stats
+        })
+    }
+
     pub fn element<T: 'static>(&mut self, key: &str, diffs: &[FileDiff], cx: &mut Context<T>) -> AnyElement {
-        let mut h = DefaultHasher::new();
-        diffs.hash(&mut h);
-        let fingerprint = h.finish();
+        let fingerprint = diffs_fingerprint(diffs);
         let stale = self.states.get(key).is_none_or(|i| i.fingerprint != fingerprint);
         if stale {
             let mut by_file: Vec<(&Path, Vec<&FileDiff>)> = vec![];
@@ -81,8 +93,9 @@ impl InlineDiffs {
             let mut files = vec![];
             for (i, (path, group)) in by_file.iter().enumerate() {
                 let label = section_label(i, path);
-                rows += unified_patch(&label, group).lines().skip(2).count();
-                files.extend(parse_section(&label, group));
+                let patch = unified_patch(&label, group);
+                rows += patch.lines().skip(2).count();
+                files.extend(parse_patch(&label, &patch));
             }
             let count = files.len();
             match self.states.get_mut(key) {

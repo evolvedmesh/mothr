@@ -14,6 +14,7 @@ import dev.mothr.client.ClientException
 import dev.mothr.client.ConnectionInfo
 import dev.mothr.client.ConnectionState
 import dev.mothr.client.DirView
+import dev.mothr.client.DraftView
 import dev.mothr.client.FileHitView
 import dev.mothr.client.FileView
 import dev.mothr.client.ModelSettings
@@ -31,8 +32,12 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.random.Random
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
 import org.jetbrains.compose.resources.decodeToImageBitmap
 
 /** One paired desktop. It stays connected while paired, whichever computer is on screen. */
@@ -69,7 +74,33 @@ class Computer internal constructor(
 
     /** Requests are numbered per desktop, so notifications need the computer in their key. */
     internal fun notificationKey(key: String) = "$id/$key"
+
+    /** Connected with the snapshot in: drafts saved while offline go out when this turns on. */
+    internal var online = false
+    internal var retrying = false
+    internal var retryWanted = false
 }
+
+/** What the new-chat screen holds, as a draft. A null [projectPath] means no repo picked yet. */
+data class DraftFields(
+    val text: String,
+    val agentId: String?,
+    val projectPath: String?,
+    val model: String?,
+    val effort: String?,
+    val context: String?,
+)
+
+/** Where saving the open draft stands. */
+sealed interface DraftSave {
+    data object Idle : DraftSave
+    data object Saving : DraftSave
+    data object Saved : DraftSave
+    data class Failed(val message: String) : DraftSave
+}
+
+/** A toast with one action, such as Undo. */
+class Snack(val text: String, val action: String, val onAction: () -> Unit)
 
 /**
  * The app's state. All data comes from the Rust client (the desktop's own session model and
@@ -114,12 +145,47 @@ class AppModel(private val scope: CoroutineScope) {
     var pairError: String? by mutableStateOf(null)
         private set
     var toast: String? by mutableStateOf(null)
-    var showNewChat by mutableStateOf(false)
+
+    /** A toast with an action; it stays a little longer than [toast]. */
+    var snack: Snack? by mutableStateOf(null)
+
+    private var newChatOpen by mutableStateOf(false)
+
+    /** The new-chat screen is open. Closing it saves its draft at once. */
+    var showNewChat: Boolean
+        get() = newChatOpen
+        set(on) {
+            if (!on) {
+                flushDraft()
+                showPromptEditor = false
+            }
+            newChatOpen = on
+        }
+
+    /** The full-screen prompt editor is open over the new-chat screen. */
+    var showPromptEditor by mutableStateOf(false)
     var showUsage by mutableStateOf(false)
     var showComputers by mutableStateOf(false)
 
-    /** The unsent new chat, kept if the screen is closed by accident. */
-    var newChatDraft by mutableStateOf("")
+    /** Unsent new chats on the current computer, shared with the desktop, newest first. */
+    var drafts: List<DraftView> by mutableStateOf(emptyList())
+        private set
+
+    /** The draft the new-chat screen edits; null until its first save. */
+    var draftId: String? by mutableStateOf(null)
+        private set
+    var draftSave: DraftSave by mutableStateOf(DraftSave.Idle)
+        private set
+
+    /** The draft the new-chat screen opens with; taken once by the screen. */
+    private var draftToLoad: DraftView? = null
+    private var draftComputer: Computer? = null
+    private var pendingDraft: DraftFields? = null
+    private var draftJob: Job? = null
+
+    /** Draft saves, deletes and the chat that sends a draft go out one at a time, in order. */
+    private val draftLock = Mutex()
+
     var creatingChat by mutableStateOf(false)
         private set
 
@@ -153,6 +219,15 @@ class AppModel(private val scope: CoroutineScope) {
      *  version is offered above the chats and downloads when tapped. */
     var autoUpdate: Boolean by mutableStateOf(prefs.getBoolean(KEY_AUTO_UPDATE, false))
         private set
+
+    /** Fold each run of finished tool calls into one line ("Ran 3 commands · Edited 2 files"). */
+    var compactChats: Boolean by mutableStateOf(prefs.getBoolean(KEY_COMPACT_CHATS, true))
+        private set
+
+    fun toggleCompactChats(on: Boolean) {
+        compactChats = on
+        prefs.putBoolean(KEY_COMPACT_CHATS, on)
+    }
 
     /** How the app looks on this phone. */
     var themeMode: ThemeMode by mutableStateOf(ThemeMode.of(prefs.getString(KEY_THEME, "system")))
@@ -316,6 +391,9 @@ class AppModel(private val scope: CoroutineScope) {
     private fun start(computer: Computer) {
         computer.client.connect()
         startLoop(computer)
+        // Drafts that didn't reach the desktop last time: into the list now, to the desktop
+        // as soon as it answers.
+        retryPending(computer)
     }
 
     /** Called by the platform when the UI appears or goes away. */
@@ -326,7 +404,11 @@ class AppModel(private val scope: CoroutineScope) {
         if (on) {
             resume()
             computers.forEach { c -> scope.launch { refresh(c) } }
-        } else if (!runInBackground) {
+            return
+        }
+        // Leaving the app: whatever is typed gets saved now, not after the debounce.
+        flushDraft()
+        if (!runInBackground) {
             disconnectAll()
             paused = true
         }
@@ -504,6 +586,7 @@ class AppModel(private val scope: CoroutineScope) {
         agents = emptyList()
         projects = emptyList()
         query = ""
+        drafts = emptyList()
         showNewChat = false
         showUsage = false
         showProjects = false
@@ -523,6 +606,7 @@ class AppModel(private val scope: CoroutineScope) {
         computers = computers - computer
         saveIds(computers.map { it.id })
         listOf(linkKey(computer.id), nameKey(computer.id), hostKey(computer.id), projectKey(computer.id)).forEach(prefs::remove)
+        pendingIds(computer).forEach { clearPending(computer, it) }
         if (current === computer) {
             current = computers.firstOrNull()
             clearView()
@@ -571,7 +655,7 @@ class AppModel(private val scope: CoroutineScope) {
         val snapshot = withContext(Dispatchers.Default) {
             Snapshot(
                 c.connection(), c.chatGroups(q), c.usage(), c.agents(), c.projects(), id?.let { c.chat(it) },
-                termId?.let { c.terminal(it) }, c.takeToasts(), c.attention(),
+                termId?.let { c.terminal(it) }, c.takeToasts(), c.attention(), c.drafts(),
             )
         }
         if (computer.client !== c) return
@@ -582,6 +666,7 @@ class AppModel(private val scope: CoroutineScope) {
         usage = snapshot.usage
         agents = snapshot.agents
         projects = snapshot.projects
+        drafts = snapshot.drafts
         if (id == stack.lastOrNull()) openChat = snapshot.chat
         if (termId != null && termId == terminalFor) terminal = snapshot.terminal
         snapshot.toasts.lastOrNull()?.let { toast = it.text }
@@ -597,6 +682,7 @@ class AppModel(private val scope: CoroutineScope) {
         val terminal: TerminalView?,
         val toasts: List<dev.mothr.client.Toast>,
         val attention: List<Attention>,
+        val drafts: List<DraftView>,
     )
 
     private fun update(computer: Computer, conn: ConnectionInfo, items: List<Attention>) {
@@ -607,6 +693,9 @@ class AppModel(private val scope: CoroutineScope) {
         }
         track(computer, conn, items)
         updateStatus()
+        val online = conn.state == ConnectionState.CONNECTED && conn.loaded
+        if (online && !computer.online) retryPending(computer)
+        computer.online = online
     }
 
     /** Notify about new requests that aren't on screen, and withdraw answered ones. */
@@ -858,9 +947,179 @@ class AppModel(private val scope: CoroutineScope) {
     }
 
     /** Start a chat in [project] from its page. */
-    fun newChatIn(project: ProjectView) {
+    fun newChatIn(project: ProjectView) = startNewChat(project)
+
+    /** Open a blank new-chat screen; it becomes a draft once something is typed. */
+    fun startNewChat(project: ProjectView? = null) {
+        showNewChat = false
+        draftToLoad = null
+        draftId = null
+        draftSave = DraftSave.Idle
         newChatProject = project
         showNewChat = true
+    }
+
+    /** Pick up a draft where it was left. A long one opens in the prompt editor. */
+    fun openDraft(draft: DraftView) {
+        showNewChat = false
+        newChatProject = null
+        draftToLoad = draft
+        draftId = draft.id
+        draftComputer = current
+        draftSave = DraftSave.Idle
+        showNewChat = true
+        showPromptEditor = draft.text.length > LONG_DRAFT_CHARS || draft.text.count { it == '\n' } >= LONG_DRAFT_LINES
+    }
+
+    fun takeDraftToLoad(): DraftView? = draftToLoad.also { draftToLoad = null }
+
+    /** The draft's text or settings changed on screen; save it shortly. */
+    @OptIn(ExperimentalUuidApi::class)
+    fun editDraft(fields: DraftFields) {
+        val computer = current ?: return
+        // The chat is being started from it; it's about to go away.
+        if (creatingChat) return
+        // Nothing typed yet: not a draft.
+        if (draftId == null && fields.text.isBlank()) return
+        if (draftId == null) {
+            // The id is made here, so a save that fails still names the same draft when retried.
+            draftId = Uuid.random().toString()
+            draftComputer = computer
+        }
+        if (draftComputer == null) draftComputer = computer
+        pendingDraft = fields
+        draftSave = DraftSave.Saving
+        draftJob?.cancel()
+        draftJob = scope.launch {
+            delay(DRAFT_DEBOUNCE_MS)
+            draftJob = null
+            flushDraft()
+        }
+    }
+
+    /** Save the open draft now if it has unsaved changes. */
+    fun flushDraft() {
+        draftJob?.cancel()
+        draftJob = null
+        val fields = pendingDraft ?: return
+        pendingDraft = null
+        val id = draftId ?: return
+        val computer = draftComputer ?: return
+        // Kept on the phone first, so a killed app or an unreachable desktop loses nothing.
+        storePending(computer, id, fields)
+        scope.launch { saveDraftNow(computer, id, fields) }
+    }
+
+    private suspend fun saveDraftNow(computer: Computer, id: String, fields: DraftFields) {
+        draftLock.withLock {
+            val c = computer.client
+            try {
+                withContext(Dispatchers.IO) {
+                    c.saveDraft(id, fields.text, fields.agentId, fields.projectPath, fields.model, fields.effort, fields.context)
+                }
+                // A newer edit may have been stored since; that one is still on its way.
+                if (readPending(computer, id) == fields) clearPending(computer, id)
+                if (draftId == id && pendingDraft == null && draftJob == null) draftSave = DraftSave.Saved
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (draftId == id) draftSave = DraftSave.Failed(e.friendly())
+            }
+        }
+        if (computer === current) drafts = withContext(Dispatchers.Default) { computer.client.drafts() }
+    }
+
+    /** Send what didn't reach the desktop. */
+    private fun retryPending(computer: Computer) {
+        computer.retryWanted = true
+        if (computer.retrying) return
+        computer.retrying = true
+        scope.launch {
+            try {
+                while (computer.retryWanted) {
+                    computer.retryWanted = false
+                    for (id in pendingIds(computer)) {
+                        // Being typed: the screen saves it with its next change.
+                        if (id == draftId && (pendingDraft != null || draftJob != null)) continue
+                        val fields = readPending(computer, id) ?: continue
+                        saveDraftNow(computer, id, fields)
+                    }
+                }
+            } finally {
+                computer.retrying = false
+            }
+        }
+    }
+
+    /** Delete a draft, with Undo for a few seconds. */
+    fun deleteDraft(id: String) {
+        val computer = current ?: return
+        if (id == draftId) {
+            draftJob?.cancel()
+            draftJob = null
+            pendingDraft = null
+            draftId = null
+            draftSave = DraftSave.Idle
+            showNewChat = false
+        }
+        clearPending(computer, id)
+        drafts = drafts.filter { it.id != id }
+        val c = computer.client
+        scope.launch {
+            try {
+                draftLock.withLock { withContext(Dispatchers.IO) { c.deleteDraft(id) } }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                toast = e.friendly()
+            }
+        }
+        snack = Snack("Draft deleted", "Undo") {
+            snack = null
+            scope.launch {
+                try {
+                    draftLock.withLock { withContext(Dispatchers.IO) { c.undoDeleteDraft(id) } }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    toast = e.friendly()
+                }
+                if (computer === current) drafts = withContext(Dispatchers.Default) { c.drafts() }
+            }
+        }
+    }
+
+    // Drafts not yet on the desktop, kept on the phone: an id list per computer, a key per field.
+    private fun pendingIds(computer: Computer) =
+        prefs.getString(pendingKey(computer.id), "").split(',').filter { it.isNotEmpty() }
+
+    private fun storePending(computer: Computer, id: String, f: DraftFields) {
+        val base = pendingKey(computer.id, id)
+        prefs.putString("$base.text", f.text)
+        listOf("agent" to f.agentId, "project" to f.projectPath, "model" to f.model, "effort" to f.effort, "context" to f.context)
+            .forEach { (k, v) -> if (v != null) prefs.putString("$base.$k", v) else prefs.remove("$base.$k") }
+        val ids = pendingIds(computer)
+        if (id !in ids) prefs.putString(pendingKey(computer.id), (ids + id).joinToString(","))
+    }
+
+    private fun readPending(computer: Computer, id: String): DraftFields? {
+        val base = pendingKey(computer.id, id)
+        val text = prefs.getStringOrNull("$base.text") ?: return null
+        return DraftFields(
+            text,
+            prefs.getStringOrNull("$base.agent"),
+            prefs.getStringOrNull("$base.project"),
+            prefs.getStringOrNull("$base.model"),
+            prefs.getStringOrNull("$base.effort"),
+            prefs.getStringOrNull("$base.context"),
+        )
+    }
+
+    private fun clearPending(computer: Computer, id: String) {
+        val base = pendingKey(computer.id, id)
+        listOf("text", "agent", "project", "model", "effort", "context").forEach { prefs.remove("$base.$it") }
+        val ids = pendingIds(computer)
+        if (id in ids) prefs.putString(pendingKey(computer.id), (ids - id).joinToString(","))
     }
 
     fun takeNewChatProject(): ProjectView? = newChatProject.also { newChatProject = null }
@@ -897,14 +1156,26 @@ class AppModel(private val scope: CoroutineScope) {
     ) {
         val computer = current ?: return
         if (creatingChat) return
+        // The draft is saved as it is first, so it survives if the chat can't start.
+        flushDraft()
+        val draft = draftId
         creatingChat = true
         val c = computer.client
         scope.launch {
             try {
                 val id = try {
-                    withContext(Dispatchers.IO) { c.newChat(agentId, projectPath, modeId, modelId, effort, context, prompt, design) }
+                    draftLock.withLock {
+                        withContext(Dispatchers.IO) { c.newChat(agentId, projectPath, modeId, modelId, effort, context, prompt, design, draft) }
+                    }
                 } finally {
                     creatingChat = false
+                }
+                if (draft != null) {
+                    clearPending(computer, draft)
+                    if (draftId == draft) {
+                        draftId = null
+                        draftSave = DraftSave.Idle
+                    }
                 }
                 prefs.putString(KEY_AGENT, agentId)
                 prefs.putString(KEY_MODE, modeId)
@@ -913,7 +1184,6 @@ class AppModel(private val scope: CoroutineScope) {
                 saveChoice(effortKey(agentId), effort)
                 saveChoice(contextKey(agentId), context)
                 prefs.putString(projectKey(computer.id), projectPath)
-                newChatDraft = ""
                 if (computer !== current) return@launch
                 showNewChat = false
                 stack = listOf(id)
@@ -946,6 +1216,9 @@ class AppModel(private val scope: CoroutineScope) {
 
     companion object {
         private const val MAX_IMAGES = 24
+        private const val DRAFT_DEBOUNCE_MS = 400L
+        private const val LONG_DRAFT_CHARS = 400
+        private const val LONG_DRAFT_LINES = 8
         private const val KEY_LINK = "pairing_link"
         private const val KEY_COMPUTERS = "computers"
         private const val KEY_CURRENT = "current_computer"
@@ -953,6 +1226,7 @@ class AppModel(private val scope: CoroutineScope) {
         private const val KEY_MODE = "last_mode"
         private const val KEY_BACKGROUND = "run_in_background"
         private const val KEY_THEME = "theme_mode"
+        private const val KEY_COMPACT_CHATS = "compact_chats"
         private const val KEY_ACCENT = "accent"
         private const val KEY_TONE = "tone"
         private const val KEY_AUTO_UPDATE = "auto_update"
@@ -961,6 +1235,8 @@ class AppModel(private val scope: CoroutineScope) {
         private fun nameKey(id: String) = "computer.$id.name"
         private fun hostKey(id: String) = "computer.$id.host"
         private fun projectKey(id: String) = "computer.$id.project"
+        private fun pendingKey(id: String) = "computer.$id.drafts"
+        private fun pendingKey(id: String, draft: String) = "computer.$id.draft.$draft"
         private fun modelKey(agentId: String) = "model.$agentId"
         private fun effortKey(agentId: String) = "effort.$agentId"
         private fun contextKey(agentId: String) = "context.$agentId"
