@@ -243,12 +243,22 @@ background so they're ready to install.
   labels, the message, date, author and hash; a merge is a hollow node and the checked-out
   commit has a ring, with the uncommitted changes on top. Click a commit for its message, people
   and changed files, and a file for its diff; Shift-click a second commit to compare the two.
-  Right-click for the actions: check out, create a branch or tag here, cherry-pick, revert,
-  reset (soft, mixed, hard), and per label: check out, merge, rebase onto, delete, push, pull.
-  Anything that can lose work asks first. Filter by branch, hide remote branches and tags,
-  and search by message, author, hash or label (Enter steps through the matches). It fetches
-  when it opens and has a Fetch button, both held to one fetch per 30 s per repo, and it
-  reloads by itself when the repo changes (commits, checkouts, fetches, edits). Desktop only.
+  **Double-click a branch label to switch to it** (a remote branch checks out a local branch
+  tracking it). Right-click a commit or a label for Git Graph's menus: on a commit Add Tag,
+  Create Branch, Checkout, Cherry Pick, Revert, Merge into current branch, Rebase current branch
+  on this Commit, Reset current branch to this Commit (soft, mixed, hard) and copying its hash or
+  subject; on a branch Checkout, Rename, Delete (warns when it has unmerged commits, and can
+  delete it on the remote too), Merge into current branch, Rebase current branch on it, Push
+  (or force-push with lease), Create Archive, Select/Unselect in the branches dropdown and Copy
+  Branch Name; remote branches add Delete Remote Branch and Pull into current branch, tags Delete
+  and Push. The "…" items ask first, under the toolbar. **Fetch** runs `git fetch --all --prune`;
+  **Clean up** offers to delete merged branches that never had an upstream and branches whose
+  remote branch is gone, and lists the ones with unmerged commits separately, deleting them only
+  with a second, explicit choice. Branches that still track a live remote branch, the checked-out
+  one and the remote's default are never offered. Filter by branch, hide remote branches and
+  tags, and search by message, author, hash or label (Enter steps through the matches). It
+  fetches when it opens, and fetches are held to one per 30 s per repo; it reloads by itself when
+  the repo changes (commits, checkouts, fetches, edits). Desktop only.
 - **Chats side by side.** Drag a chat from the sidebar onto the main area (or right-click →
   Open beside, or `Ctrl+\` and pick one) to open it in a pane next to the one you're in, as
   many as you like (the area scrolls sideways when they get narrow). Each pane is a full chat
@@ -475,8 +485,8 @@ The workflows' headers list the secrets they need; the `release` skill has the d
 
 - `MOTHR_HOME=<dir>`: isolated config and data.
 - `MOTHR_DEV_ACTIONS=open`: start the GitHub Actions popovers open (for screenshots).
-- `MOTHR_DEV_GRAPH=select`: the git graph selects a commit and its first file when it opens
-  (`MOTHR_OPEN=graph`, or `project:<path>:@graph` for the repo page).
+- `MOTHR_DEV_GRAPH=select|cleanup`: the git graph selects a commit and its first file, or shows
+  what Clean up would offer, when it opens (`MOTHR_OPEN=graph`, or `project:<path>:@graph`).
 - `MOTHR_OPEN=settings|remote|picker|resume|terminal|usage|latest|changes|designs|design|subagent|projects|workspaces|skills|agents|split|switcher|detach|graph`:
   open a view at startup (`MOTHR_OPEN_DELAY_MS` delays it). `resume:<agent id>:<session id>`
   resumes that past chat. `changes` opens the newest chat's Changes

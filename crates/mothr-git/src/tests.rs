@@ -158,8 +158,9 @@ fn actions_change_the_repo_and_refuse_bad_names() {
     perform(d, &Action::CreateBranch { name: "topic".into(), at: "feature".into(), checkout: true }).unwrap();
     assert_eq!(snapshot(d, &Filter::default()).unwrap().branch.as_deref(), Some("topic"));
     perform(d, &Action::Checkout("main".into())).unwrap();
-    perform(d, &Action::DeleteBranch { name: "topic".into(), force: false }).unwrap();
-    perform(d, &Action::CreateTag { name: "v2".into(), at: "main".into() }).unwrap();
+    perform(d, &Action::RenameBranch { from: "topic".into(), to: "topic2".into() }).unwrap();
+    perform(d, &Action::DeleteBranch { name: "topic2".into(), force: false, remote: None }).unwrap();
+    perform(d, &Action::CreateTag { name: "v2".into(), at: "main".into(), push: false }).unwrap();
     assert!(snapshot(d, &Filter::default()).unwrap().commits[0].refs.iter().any(|r| r.name == "v2"));
     perform(d, &Action::DeleteTag("v2".into())).unwrap();
     // Reset moves the branch; a hard reset is flagged as destructive.
@@ -172,7 +173,7 @@ fn actions_change_the_repo_and_refuse_bad_names() {
     for bad in ["--force", "-D", "a..b", "x y", "", "a^", "a:b"] {
         assert!(perform(d, &Action::Checkout(bad.into())).is_err(), "{bad}");
     }
-    assert!(perform(d, &Action::CherryPick("not-hex".into())).is_err());
+    assert!(perform(d, &Action::CherryPick { hash: "not-hex".into(), record_origin: false, mainline: None }).is_err());
 }
 
 #[test]
@@ -197,4 +198,61 @@ fn the_watcher_notices_a_commit_but_not_a_read() {
         rx.try_recv().is_ok()
     });
     assert!(got, "a commit didn't wake the watcher");
+}
+
+#[test]
+fn clean_up_offers_merged_and_gone_branches_and_says_what_is_unmerged() {
+    // origin with main; a clone with branches: merged, unmerged-but-gone, and unmerged-kept.
+    let origin = repo();
+    let t = tempfile::tempdir().unwrap();
+    let clone = t.path().join("clone");
+    git_in(t.path(), &["clone", origin.path().to_str().unwrap(), clone.to_str().unwrap()]);
+    let c = clone.as_path();
+    git_in(c, &["checkout", "-b", "done", "main"]);
+    git_in(c, &["checkout", "main"]);
+    // squashed: pushed, its commit never merged, and deleted on the remote.
+    git_in(c, &["checkout", "-b", "squashed"]);
+    commit(c, "s.txt", "s\n", "squashed work");
+    git_in(c, &["push", "-u", "origin", "squashed"]);
+    git_in(c, &["checkout", "main"]);
+    git_in(origin.path(), &["branch", "-D", "squashed"]);
+    // kept: merged, but it still tracks a live branch on the remote (a long-lived branch).
+    git_in(c, &["checkout", "-b", "kept", "main"]);
+    git_in(c, &["push", "-u", "origin", "kept"]);
+    git_in(c, &["checkout", "main"]);
+    // wip: local commits, no upstream: never offered.
+    git_in(c, &["checkout", "-b", "wip"]);
+    commit(c, "w.txt", "w\n", "wip");
+    git_in(c, &["checkout", "main"]);
+    perform(c, &Action::Fetch).unwrap();
+    let found = cleanup_candidates(c).unwrap();
+    let names: Vec<&str> = found.iter().map(|s| s.name.as_str()).collect();
+    assert!(names.contains(&"done") && names.contains(&"squashed") && !names.contains(&"wip") && !names.contains(&"main") && !names.contains(&"kept"), "{found:?}");
+    let sq = found.iter().find(|s| s.name == "squashed").unwrap();
+    assert!(sq.gone && !sq.merged && sq.unmerged == 1);
+    assert!(found.iter().find(|s| s.name == "done").unwrap().merged);
+    perform(c, &Action::DeleteBranches(vec!["done".into(), "squashed".into()])).unwrap();
+    assert!(cleanup_candidates(c).unwrap().is_empty());
+    assert!(perform(c, &Action::DeleteBranches(vec!["--all".into()])).is_err());
+}
+
+#[test]
+fn merges_cherry_picks_and_archives() {
+    let t = repo();
+    let d = t.path();
+    git_in(d, &["checkout", "-b", "side", "main~1"]);
+    commit(d, "x.txt", "x\n", "side work");
+    let side = snapshot(d, &Filter { branch: Some("side".into()), ..Default::default() }).unwrap().commits[0].hash.clone();
+    git_in(d, &["checkout", "main"]);
+    perform(d, &Action::CherryPick { hash: side.clone(), record_origin: true, mainline: None }).unwrap();
+    let head = details(d, &snapshot(d, &Filter::default()).unwrap().head.unwrap()).unwrap();
+    assert!(head.message.contains("cherry picked from commit"), "{}", head.message);
+    // The merge commit on main reverts against its first parent.
+    let merge = snapshot(d, &Filter::default()).unwrap().commits.iter().find(|c| c.parents.len() == 2).unwrap().hash.clone();
+    perform(d, &Action::Revert { hash: merge, mainline: Some(1) }).unwrap();
+    perform(d, &Action::Merge { target: "side".into(), no_ff: true }).unwrap();
+    assert_eq!(snapshot(d, &Filter::default()).unwrap().commits[0].parents.len(), 2);
+    let zip = d.join("out.zip");
+    perform(d, &Action::Archive { what: "main".into(), path: zip.clone() }).unwrap();
+    assert!(std::fs::metadata(&zip).unwrap().len() > 0);
 }

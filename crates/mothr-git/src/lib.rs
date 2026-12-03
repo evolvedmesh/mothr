@@ -358,89 +358,243 @@ pub enum ResetMode {
     Hard,
 }
 
-/// What the commit and branch menus do.
+/// What the commit, branch and tag menus do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    /// A branch, or a commit (detached HEAD).
+    /// A branch, a tag or a commit (detached HEAD). A remote branch's short name checks out a
+    /// local branch tracking it.
     Checkout(String),
     CreateBranch { name: String, at: String, checkout: bool },
-    DeleteBranch { name: String, force: bool },
-    /// Merge this branch or commit into the checked-out branch.
-    Merge(String),
+    RenameBranch { from: String, to: String },
+    /// Delete a local branch (`force`: even with commits that aren't merged), and its branch on
+    /// `remote` too when given.
+    DeleteBranch { name: String, force: bool, remote: Option<String> },
+    DeleteRemoteBranch { remote: String, name: String },
+    /// Merge this branch or commit into the checked-out branch (`no_ff`: always a merge commit).
+    Merge { target: String, no_ff: bool },
     /// Rebase the checked-out branch onto this.
     Rebase(String),
-    CherryPick(String),
-    Revert(String),
+    /// `mainline` picks the parent to diff a merge commit against.
+    CherryPick { hash: String, record_origin: bool, mainline: Option<u8> },
+    Revert { hash: String, mainline: Option<u8> },
     /// Move the checked-out branch to this commit.
     Reset { to: String, mode: ResetMode },
-    CreateTag { name: String, at: String },
+    CreateTag { name: String, at: String, push: bool },
     DeleteTag(String),
+    PushTag { name: String, remote: String },
     Fetch,
     Pull,
-    PushBranch(String),
+    /// Pull a remote's branch into the checked-out branch.
+    PullInto { remote: String, branch: String },
+    /// Push a branch (setting its upstream); `force` uses `--force-with-lease`.
+    PushBranch { branch: String, remote: String, force: bool },
+    /// A zip of the tree at this ref.
+    Archive { what: String, path: std::path::PathBuf },
+    /// Delete these local branches (the clean-up).
+    DeleteBranches(Vec<String>),
 }
 
 impl Action {
-    /// Whether it can lose work, so the UI asks first.
+    /// Whether it can lose work or rewrite history (the UI shows it in red and asks).
     pub fn destructive(&self) -> bool {
-        matches!(self, Action::DeleteBranch { .. } | Action::Reset { mode: ResetMode::Hard, .. } | Action::Rebase(_) | Action::PushBranch(_) | Action::DeleteTag(_))
+        matches!(
+            self,
+            Action::DeleteBranch { .. }
+                | Action::DeleteRemoteBranch { .. }
+                | Action::Reset { mode: ResetMode::Hard, .. }
+                | Action::Rebase(_)
+                | Action::PushBranch { force: true, .. }
+                | Action::DeleteTag(_)
+                | Action::DeleteBranches(_)
+        )
     }
 }
 
 /// Do `action` in `repo`; the message is git's own output.
 pub fn perform(repo: &Path, action: &Action) -> Result<String> {
-    let args: Vec<String> = match action {
+    let run = |args: Vec<String>| run::git_write(repo, &args.iter().map(String::as_str).collect::<Vec<_>>());
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<String>>();
+    match action {
         Action::Checkout(t) => {
             check_ref(t)?;
-            // A remote branch (origin/x) checks out as a local branch tracking it.
-            vec!["checkout".into(), t.clone()]
+            run(s(&["checkout", t]))
         }
         Action::CreateBranch { name, at, checkout } => {
             check_ref(name)?;
             check_ref(at)?;
-            if *checkout { vec!["checkout".into(), "-b".into(), name.clone(), at.clone()] } else { vec!["branch".into(), name.clone(), at.clone()] }
+            if *checkout { run(s(&["checkout", "-b", name, at])) } else { run(s(&["branch", name, at])) }
         }
-        Action::DeleteBranch { name, force } => {
+        Action::RenameBranch { from, to } => {
+            check_ref(from)?;
+            check_ref(to)?;
+            run(s(&["branch", "-m", from, to]))
+        }
+        Action::DeleteBranch { name, force, remote } => {
             check_ref(name)?;
-            vec!["branch".into(), if *force { "-D" } else { "-d" }.into(), name.clone()]
+            let out = run(s(&["branch", if *force { "-D" } else { "-d" }, name]))?;
+            match remote {
+                Some(r) => {
+                    check_ref(r)?;
+                    let more = run(s(&["push", r, "--delete", name]))?;
+                    Ok(format!("{out} · {more}"))
+                }
+                None => Ok(out),
+            }
         }
-        Action::Merge(t) => {
-            check_ref(t)?;
-            vec!["merge".into(), "--no-edit".into(), t.clone()]
+        Action::DeleteRemoteBranch { remote, name } => {
+            check_ref(remote)?;
+            check_ref(name)?;
+            run(s(&["push", remote, "--delete", name]))
+        }
+        Action::Merge { target, no_ff } => {
+            check_ref(target)?;
+            let mut a = s(&["merge", "--no-edit"]);
+            if *no_ff {
+                a.push("--no-ff".into());
+            }
+            a.push(target.clone());
+            run(a)
         }
         Action::Rebase(t) => {
             check_ref(t)?;
-            vec!["rebase".into(), t.clone()]
+            run(s(&["rebase", t]))
         }
-        Action::CherryPick(h) => {
-            check_hash(h)?;
-            vec!["cherry-pick".into(), h.clone()]
+        Action::CherryPick { hash, record_origin, mainline } => {
+            check_hash(hash)?;
+            let mut a = s(&["cherry-pick"]);
+            if *record_origin {
+                a.push("-x".into());
+            }
+            if let Some(m) = mainline {
+                a.extend(["-m".into(), m.to_string()]);
+            }
+            a.push(hash.clone());
+            run(a)
         }
-        Action::Revert(h) => {
-            check_hash(h)?;
-            vec!["revert".into(), "--no-edit".into(), h.clone()]
+        Action::Revert { hash, mainline } => {
+            check_hash(hash)?;
+            let mut a = s(&["revert", "--no-edit"]);
+            if let Some(m) = mainline {
+                a.extend(["-m".into(), m.to_string()]);
+            }
+            a.push(hash.clone());
+            run(a)
         }
         Action::Reset { to, mode } => {
             check_ref(to)?;
-            vec!["reset".into(), match mode { ResetMode::Soft => "--soft", ResetMode::Mixed => "--mixed", ResetMode::Hard => "--hard" }.into(), to.clone()]
+            run(s(&["reset", match mode { ResetMode::Soft => "--soft", ResetMode::Mixed => "--mixed", ResetMode::Hard => "--hard" }, to]))
         }
-        Action::CreateTag { name, at } => {
+        Action::CreateTag { name, at, push } => {
             check_ref(name)?;
             check_ref(at)?;
-            vec!["tag".into(), name.clone(), at.clone()]
+            let out = run(s(&["tag", name, at]))?;
+            if *push {
+                run(s(&["push", "origin", &format!("refs/tags/{name}")]))?;
+                return Ok(format!("Tagged {name} and pushed it"));
+            }
+            Ok(out)
         }
         Action::DeleteTag(t) => {
             check_ref(t)?;
-            vec!["tag".into(), "-d".into(), t.clone()]
+            run(s(&["tag", "-d", t]))
         }
-        Action::Fetch => return fetch(repo),
-        Action::Pull => vec!["pull".into(), "--ff-only".into()],
-        Action::PushBranch(b) => {
-            check_ref(b)?;
-            vec!["push".into(), "--set-upstream".into(), "origin".into(), b.clone()]
+        Action::PushTag { name, remote } => {
+            check_ref(name)?;
+            check_ref(remote)?;
+            run(s(&["push", remote, &format!("refs/tags/{name}")]))
         }
-    };
-    run::git_write(repo, &args.iter().map(String::as_str).collect::<Vec<_>>())
+        Action::Fetch => fetch(repo),
+        Action::Pull => run(s(&["pull", "--ff-only"])),
+        Action::PullInto { remote, branch } => {
+            check_ref(remote)?;
+            check_ref(branch)?;
+            run(s(&["pull", "--no-rebase", "--no-edit", remote, branch]))
+        }
+        Action::PushBranch { branch, remote, force } => {
+            check_ref(branch)?;
+            check_ref(remote)?;
+            let mut a = s(&["push", "--set-upstream"]);
+            if *force {
+                a.push("--force-with-lease".into());
+            }
+            a.extend([remote.clone(), branch.clone()]);
+            run(a)
+        }
+        Action::Archive { what, path } => {
+            check_ref(what)?;
+            let path = path.to_string_lossy().into_owned();
+            run(s(&["archive", "--format=zip", "-o", &path, what]))?;
+            Ok(format!("Saved {path}"))
+        }
+        Action::DeleteBranches(names) => {
+            if names.is_empty() {
+                bail!("no branches to delete");
+            }
+            for n in names {
+                check_ref(n)?;
+            }
+            let mut a = s(&["branch", "-D"]);
+            a.extend(names.iter().cloned());
+            run(a)?;
+            Ok(format!("Deleted {} branch{}", names.len(), if names.len() == 1 { "" } else { "es" }))
+        }
+    }
+}
+
+/// A local branch the clean-up can delete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stale {
+    pub name: String,
+    /// Everything on it is in the checked-out branch or the remote's default branch.
+    pub merged: bool,
+    /// Its upstream was deleted on the remote (gone after a `fetch --prune`).
+    pub gone: bool,
+    /// Commits on it that the checked-out branch doesn't have (0 when merged).
+    pub unmerged: usize,
+}
+
+/// What "clean up" offers to delete: local branches whose upstream was deleted on the remote
+/// (stale, merged or not), and merged local branches that never had an upstream. A branch that
+/// still tracks a live remote branch (a long-lived one like a main or develop branch, whatever
+/// it is called) is never offered, nor the checked-out branch, the remote's default branch or
+/// a branch checked out in another worktree.
+pub fn cleanup_candidates(repo: &Path) -> Result<Vec<Stale>> {
+    let current = git(repo, &["rev-parse", "--abbrev-ref", "HEAD"]).ok().map(|s| s.trim().to_string()).filter(|b| b != "HEAD");
+    // origin/HEAD names the remote's default branch, whatever it is called.
+    let default_remote = git(repo, &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let default_local = default_remote.as_deref().and_then(|r| r.split_once('/')).map(|(_, b)| b.to_string());
+    let mut keep: Vec<String> = current.iter().chain(default_local.iter()).cloned().collect();
+    for line in git(repo, &["worktree", "list", "--porcelain"]).unwrap_or_default().lines() {
+        if let Some(b) = line.strip_prefix("branch refs/heads/") {
+            keep.push(b.to_string());
+        }
+    }
+    let mut merged: Vec<String> = git(repo, &["branch", "--format=%(refname:short)", "--merged", "HEAD"]).unwrap_or_default().lines().map(str::to_string).collect();
+    if let Some(r) = &default_remote {
+        merged.extend(git(repo, &["branch", "--format=%(refname:short)", "--merged", r]).unwrap_or_default().lines().map(str::to_string));
+    }
+    let mut out = vec![];
+    for line in git(repo, &["for-each-ref", "--format=%(refname:short)%09%(upstream)%09%(upstream:track)", "refs/heads"])?.lines() {
+        let mut f = line.split('\t');
+        let (name, upstream, track) = (f.next().unwrap_or(""), f.next().unwrap_or(""), f.next().unwrap_or(""));
+        if name.is_empty() || keep.iter().any(|k| k == name) {
+            continue;
+        }
+        let is_merged = merged.iter().any(|m| m == name);
+        let gone = track.contains("gone");
+        if !(gone || (is_merged && upstream.is_empty())) {
+            continue;
+        }
+        let unmerged = if is_merged { 0 } else { unmerged_count(repo, name).unwrap_or(0) };
+        out.push(Stale { name: name.to_string(), merged: is_merged, gone, unmerged });
+    }
+    Ok(out)
+}
+
+/// Commits on `branch` that the checked-out branch doesn't have.
+pub fn unmerged_count(repo: &Path, branch: &str) -> Result<usize> {
+    check_ref(branch)?;
+    Ok(git(repo, &["rev-list", "--count", &format!("HEAD..{branch}")])?.trim().parse().unwrap_or(0))
 }
 
 /// `git fetch --all --prune`, without ever asking for a password.

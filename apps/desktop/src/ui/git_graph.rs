@@ -58,10 +58,23 @@ enum Selected {
     Commit(String),
 }
 
-/// A question asked under the toolbar before something happens.
+/// One answer to a question: what it does.
+struct Choice {
+    label: String,
+    action: Action,
+}
+
+/// What a typed name is for.
+enum NameKind {
+    Branch { at: String },
+    Tag { at: String },
+    Rename { from: String },
+}
+
+/// A question asked under the toolbar before something happens (the "…" items of the menus).
 enum Prompt {
-    Confirm { action: Action, text: String },
-    Name { branch: bool, at: String, input: Entity<InputState> },
+    Choose { text: String, choices: Vec<Choice> },
+    Name { kind: NameKind, input: Entity<InputState> },
 }
 
 /// The files of the selected commit (or of a comparison), and the diff of one of them.
@@ -100,6 +113,8 @@ pub struct GitGraph {
     prompt: Option<Prompt>,
     busy: Option<String>,
     fetching: bool,
+    /// A developer hook ran already.
+    dev_done: bool,
     search: Entity<InputState>,
     query: String,
     matches: Vec<usize>,
@@ -140,6 +155,7 @@ impl GitGraph {
             prompt: None,
             busy: None,
             fetching: false,
+            dev_done: false,
             search,
             query: String::new(),
             matches: vec![],
@@ -198,6 +214,11 @@ impl GitGraph {
                 // Developer hook (MOTHR_DEV_GRAPH=select): the newest commit and its first file, for screenshots.
                 if this.selected.is_none() && std::env::var("MOTHR_DEV_GRAPH").is_ok_and(|v| v == "select") && let Some(c) = this.snap.commits.get(3) {
                     this.select(Selected::Commit(c.hash.clone()), false, cx);
+                }
+                // MOTHR_DEV_GRAPH=cleanup: what the clean-up would offer, for screenshots.
+                if std::env::var("MOTHR_DEV_GRAPH").is_ok_and(|v| v == "cleanup") && this.prompt.is_none() && this.busy.is_none() && !this.dev_done {
+                    this.dev_done = true;
+                    this.start_cleanup(cx);
                 }
                 cx.notify();
                 if std::mem::take(&mut this.stale) {
@@ -424,19 +445,20 @@ impl GitGraph {
 
     // ------------------------------------------------------------------ actions
 
-    /// Run an action (after asking, if it can lose work).
+    /// Run an action now (the menus ask first where it matters).
     fn act(&mut self, action: Action, cx: &mut Context<Self>) {
-        if action.destructive() {
-            let text = describe(&action, &self.snap);
-            self.prompt = Some(Prompt::Confirm { action, text });
-            cx.notify();
-        } else {
-            self.perform(action, cx);
-        }
+        self.perform(action, cx);
+    }
+
+    /// Ask before doing one of `choices`.
+    fn ask(&mut self, text: String, choices: Vec<Choice>, cx: &mut Context<Self>) {
+        self.prompt = Some(Prompt::Choose { text, choices });
+        cx.notify();
     }
 
     fn perform(&mut self, action: Action, cx: &mut Context<Self>) {
         if matches!(action, Action::Fetch) {
+            self.prompt = None;
             return self.fetch(true, cx);
         }
         self.prompt = None;
@@ -459,32 +481,148 @@ impl GitGraph {
         cx.notify();
     }
 
-    fn ask_name(&mut self, branch: bool, at: String, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(if branch { "New branch name" } else { "New tag name" }));
+    /// The remote pushes go to: origin when there is one.
+    fn remote(&self) -> Option<String> {
+        self.snap.remotes.iter().find(|r| *r == "origin").or(self.snap.remotes.first()).cloned()
+    }
+
+    fn here(&self) -> String {
+        self.snap.branch.clone().unwrap_or_else(|| "the checked-out commit".into())
+    }
+
+    fn ask_name(&mut self, kind: NameKind, prefill: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = match kind {
+            NameKind::Branch { .. } | NameKind::Rename { .. } => "Branch name",
+            NameKind::Tag { .. } => "Tag name",
+        };
+        let prefill = prefill.to_string();
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(prefill));
         self._subs.push(cx.subscribe(&input, |this, _, ev: &InputEvent, cx| {
             if let InputEvent::PressEnter { .. } = ev {
-                this.confirm_prompt(cx);
+                this.confirm_name(0, cx);
             }
         }));
         input.update(cx, |i, cx| i.focus(window, cx));
-        self.prompt = Some(Prompt::Name { branch, at, input });
+        self.prompt = Some(Prompt::Name { kind, input });
         cx.notify();
     }
 
-    fn confirm_prompt(&mut self, cx: &mut Context<Self>) {
-        match self.prompt.take() {
-            Some(Prompt::Confirm { action, .. }) => self.perform(action, cx),
-            Some(Prompt::Name { branch, at, input }) => {
-                let name = input.read(cx).value().trim().to_string();
-                if name.is_empty() {
-                    self.prompt = Some(Prompt::Name { branch, at, input });
-                    return;
-                }
-                self.perform(if branch { Action::CreateBranch { name, at, checkout: true } } else { Action::CreateTag { name, at } }, cx)
-            }
-            None => {}
+    /// The typed name with the `n`th button of its prompt.
+    fn confirm_name(&mut self, n: usize, cx: &mut Context<Self>) {
+        let Some(Prompt::Name { kind, input }) = self.prompt.take() else { return };
+        let name = input.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            self.prompt = Some(Prompt::Name { kind, input });
+            return;
         }
+        let action = match kind {
+            NameKind::Branch { at } => Action::CreateBranch { name, at, checkout: n == 1 },
+            NameKind::Tag { at } => Action::CreateTag { name, at, push: n == 1 },
+            NameKind::Rename { from } => Action::RenameBranch { from, to: name },
+        };
+        self.perform(action, cx);
+    }
+
+    /// Delete a local branch: plain when it's merged; otherwise say what would be lost.
+    fn ask_delete_branch(&mut self, name: String, cx: &mut Context<Self>) {
+        let repo = self.repo.clone();
+        let remote = self.remote().filter(|r| self.snap.branches.contains(&format!("{r}/{name}")));
+        let here = self.here();
+        let task = cx.spawn(async move |this, cx| {
+            let n = name.clone();
+            let unmerged = cx.background_executor().spawn(async move { mothr_git::unmerged_count(&repo, &n) }).await.unwrap_or(0);
+            let _ = this.update(cx, |this, cx| {
+                let force = unmerged > 0;
+                let text = if force {
+                    format!("{name} has {unmerged} commit{} that {here} doesn't have. Delete it anyway? They can be lost.", if unmerged == 1 { "" } else { "s" })
+                } else {
+                    format!("Delete branch {name}?")
+                };
+                let mut choices = vec![Choice { label: if force { "Delete anyway".into() } else { "Delete".into() }, action: Action::DeleteBranch { name: name.clone(), force, remote: None } }];
+                if let Some(r) = remote {
+                    choices.push(Choice { label: format!("Delete here and on {r}"), action: Action::DeleteBranch { name: name.clone(), force, remote: Some(r) } });
+                }
+                this.ask(text, choices, cx);
+            });
+        });
+        self._tasks.push(task);
+    }
+
+    /// Offer to delete the merged branches and those whose remote branch is gone; unmerged ones
+    /// only with a second, explicit choice.
+    fn start_cleanup(&mut self, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.busy = Some("Looking for merged and stale branches…".into());
+        let repo = self.repo.clone();
+        let here = self.here();
+        let task = cx.spawn(async move |this, cx| {
+            let found = cx.background_executor().spawn(async move { mothr_git::cleanup_candidates(&repo) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = None;
+                let found = match found {
+                    Ok(f) => f,
+                    Err(e) => return this.toast(NoticeLevel::Error, e.to_string(), cx),
+                };
+                if found.is_empty() {
+                    return this.toast(NoticeLevel::Info, "No merged or stale branches to clean up".into(), cx);
+                }
+                let safe: Vec<String> = found.iter().filter(|s| s.unmerged == 0).map(|s| s.name.clone()).collect();
+                let risky: Vec<&mothr_git::Stale> = found.iter().filter(|s| s.unmerged > 0).collect();
+                let list = |v: &[String]| v.join(", ");
+                let mut text = String::new();
+                if !safe.is_empty() {
+                    text.push_str(&format!("Merged or stale: {}.", list(&safe)));
+                }
+                if !risky.is_empty() {
+                    let names: Vec<String> = risky.iter().map(|s| format!("{} ({} commit{})", s.name, s.unmerged, if s.unmerged == 1 { "" } else { "s" })).collect();
+                    text.push_str(&format!(
+                        "{}Their remote branch is gone, but these have commits {here} doesn't have: {}. Deleting them can lose that work.",
+                        if text.is_empty() { "" } else { " " },
+                        names.join(", ")
+                    ));
+                }
+                let mut choices = vec![];
+                if !safe.is_empty() {
+                    choices.push(Choice { label: format!("Delete {} merged", safe.len()), action: Action::DeleteBranches(safe.clone()) });
+                }
+                if !risky.is_empty() {
+                    let all: Vec<String> = found.iter().map(|s| s.name.clone()).collect();
+                    choices.push(Choice { label: format!("Delete all {}, unmerged too", all.len()), action: Action::DeleteBranches(all) });
+                }
+                this.ask(text, choices, cx);
+            });
+        });
+        self._tasks.push(task);
         cx.notify();
+    }
+
+    /// Save a zip of the tree at `what`.
+    fn archive(&mut self, what: String, cx: &mut Context<Self>) {
+        let dir = mothr_core::home_dir().join("Downloads");
+        let dir = if dir.is_dir() { dir } else { mothr_core::home_dir() };
+        let name = format!("{}-{}.zip", self.name, what.replace('/', "-"));
+        let rx = cx.prompt_for_new_path(&dir, Some(&name));
+        let task = cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = rx.await {
+                let _ = this.update(cx, |this, cx| this.perform(Action::Archive { what, path }, cx));
+            }
+        });
+        self._tasks.push(task);
+    }
+
+    /// Double-click on a branch label: switch to it.
+    fn checkout_label(&mut self, r: &mothr_git::RefLabel, cx: &mut Context<Self>) {
+        match r.kind {
+            RefKind::Branch => self.perform(Action::Checkout(r.name.clone()), cx),
+            // A local branch that tracks it.
+            RefKind::Remote => {
+                let local = r.name.split_once('/').map(|(_, b)| b.to_string()).unwrap_or_else(|| r.name.clone());
+                self.perform(Action::Checkout(local), cx)
+            }
+            RefKind::Head | RefKind::Tag => {}
+        }
     }
 }
 
@@ -492,24 +630,30 @@ fn short(hash: &str) -> String {
     hash.chars().take(7).collect()
 }
 
-/// A sentence for an action, for the confirmation and the busy line.
+/// What is running, for the busy line.
 fn describe(action: &Action, snap: &Snapshot) -> String {
     let here = snap.branch.clone().unwrap_or_else(|| "the checked-out commit".into());
+    let label = |t: &str| if t.len() >= 40 && t.chars().all(|c| c.is_ascii_hexdigit()) { short(t) } else { t.to_string() };
     match action {
-        Action::Checkout(t) => format!("Checking out {}…", short(t)),
+        Action::Checkout(t) => format!("Checking out {}…", label(t)),
         Action::CreateBranch { name, .. } => format!("Creating branch {name}…"),
-        Action::DeleteBranch { name, force } => format!("Delete branch {name}{}? Commits only on it can be lost.", if *force { " (forced)" } else { "" }),
-        Action::Merge(t) => format!("Merging {t} into {here}…"),
-        Action::Rebase(t) => format!("Rebase {here} onto {t}? It rewrites {here}'s commits."),
-        Action::CherryPick(h) => format!("Cherry-picking {}…", short(h)),
-        Action::Revert(h) => format!("Reverting {}…", short(h)),
-        Action::Reset { to, mode: ResetMode::Hard } => format!("Hard reset {here} to {}? Uncommitted changes and later commits are discarded.", short(to)),
-        Action::Reset { to, .. } => format!("Resetting {here} to {}…", short(to)),
-        Action::CreateTag { name, .. } => format!("Creating tag {name}…"),
-        Action::DeleteTag(t) => format!("Delete tag {t}?"),
+        Action::RenameBranch { from, to } => format!("Renaming {from} to {to}…"),
+        Action::DeleteBranch { name, .. } => format!("Deleting {name}…"),
+        Action::DeleteRemoteBranch { remote, name } => format!("Deleting {remote}/{name}…"),
+        Action::Merge { target, .. } => format!("Merging {} into {here}…", label(target)),
+        Action::Rebase(t) => format!("Rebasing {here} onto {}…", label(t)),
+        Action::CherryPick { hash, .. } => format!("Cherry-picking {}…", short(hash)),
+        Action::Revert { hash, .. } => format!("Reverting {}…", short(hash)),
+        Action::Reset { to, .. } => format!("Resetting {here} to {}…", label(to)),
+        Action::CreateTag { name, .. } => format!("Tagging {name}…"),
+        Action::DeleteTag(t) => format!("Deleting tag {t}…"),
+        Action::PushTag { name, remote } => format!("Pushing {name} to {remote}…"),
         Action::Fetch => "Fetching…".into(),
         Action::Pull => "Pulling…".into(),
-        Action::PushBranch(b) => format!("Push {b} to origin?"),
+        Action::PullInto { remote, branch } => format!("Pulling {remote}/{branch} into {here}…"),
+        Action::PushBranch { branch, remote, .. } => format!("Pushing {branch} to {remote}…"),
+        Action::Archive { what, .. } => format!("Archiving {}…", label(what)),
+        Action::DeleteBranches(n) => format!("Deleting {} branches…", n.len()),
     }
 }
 
@@ -640,7 +784,7 @@ impl GitGraph {
         } else if let Some(w) = wait {
             format!("Fetched a moment ago. Again in {}s", w.as_secs() + 1)
         } else {
-            "Fetch from the remotes".to_string()
+            "Fetch from the remotes and prune deleted branches (git fetch --all --prune)".to_string()
         };
         let (remotes, tags) = (self.filter.remotes, self.filter.tags);
         let (m1, m2, m3, m4, m5) = (me.clone(), me.clone(), me.clone(), me.clone(), me.clone());
@@ -709,10 +853,21 @@ impl GitGraph {
                     .loading(self.fetching)
                     .disabled(!can_fetch)
                     .icon(icon("cloud-download"))
+                    .label("Fetch")
                     .tooltip(fetch_tip)
                     .on_click(move |_, _, cx| {
                         m4.update(cx, |t, cx| t.fetch(true, cx)).ok();
                     }),
+            )
+            .child(
+                Button::new("gg-cleanup")
+                    .ghost()
+                    .small()
+                    .disabled(self.busy.is_some())
+                    .icon(icon("brush-cleaning"))
+                    .label("Clean up")
+                    .tooltip("Delete merged branches and those whose remote branch is gone")
+                    .on_click(cx.listener(|this, _, _, cx| this.start_cleanup(cx))),
             )
             .child(Button::new("gg-refresh").ghost().small().icon(icon("refresh-cw")).tooltip("Reload").on_click(move |_, _, cx| {
                 m5.update(cx, |t, cx| t.reload(cx)).ok();
@@ -731,30 +886,39 @@ impl GitGraph {
             })
     }
 
-    /// A confirmation or a name to type, or what is running.
+    /// A question or a name to type, or what is running.
     fn render_prompt(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pal = tokens::p(cx);
-        let bar = |child: AnyElement| h_flex().flex_none().px(sz(12.)).py(sz(8.)).gap(sz(10.)).items_center().bg(pal.surface).border_b_1().border_color(pal.border).child(child);
+        let bar = |child: AnyElement| h_flex().flex_none().px(sz(12.)).py(sz(8.)).gap(sz(10.)).items_center().flex_wrap().bg(pal.surface).border_b_1().border_color(pal.border).child(child);
+        let cancel = Button::new("gg-cancel").small().ghost().label("Cancel").on_click(cx.listener(|this, _, _, cx| {
+            this.prompt = None;
+            cx.notify();
+        }));
         match (&self.prompt, &self.busy) {
-            (Some(Prompt::Confirm { text, .. }), _) => Some(
-                bar(div().flex_1().text_size(sz(tokens::text::SM)).child(text.clone()).into_any_element())
-                    .child(Button::new("gg-yes").small().danger().label("Do it").on_click(cx.listener(|this, _, _, cx| this.confirm_prompt(cx))))
-                    .child(Button::new("gg-no").small().ghost().label("Cancel").on_click(cx.listener(|this, _, _, cx| {
-                        this.prompt = None;
-                        cx.notify();
-                    })))
-                    .into_any_element(),
-            ),
-            (Some(Prompt::Name { branch, at, input }), _) => Some(
-                bar(div().text_size(sz(tokens::text::SM)).child(format!("{} at {}", if *branch { "New branch" } else { "New tag" }, short(at))).into_any_element())
-                    .child(div().flex_1().child(Input::new(input).small()))
-                    .child(Button::new("gg-make").small().primary().label("Create").on_click(cx.listener(|this, _, _, cx| this.confirm_prompt(cx))))
-                    .child(Button::new("gg-nomake").small().ghost().label("Cancel").on_click(cx.listener(|this, _, _, cx| {
-                        this.prompt = None;
-                        cx.notify();
-                    })))
-                    .into_any_element(),
-            ),
+            (Some(Prompt::Choose { text, choices }), _) => {
+                let mut row = bar(div().flex_1().min_w(sz(240.)).text_size(sz(tokens::text::SM)).child(text.clone()).into_any_element());
+                for (i, c) in choices.iter().enumerate() {
+                    let action = c.action.clone();
+                    let b = Button::new(ElementId::Name(format!("gg-choice-{i}").into())).small().label(c.label.clone());
+                    let b = if action.destructive() { b.danger() } else if i == 0 { b.primary() } else { b.outline() };
+                    row = row.child(b.on_click(cx.listener(move |this, _, _, cx| this.perform(action.clone(), cx))));
+                }
+                Some(row.child(cancel).into_any_element())
+            }
+            (Some(Prompt::Name { kind, input }), _) => {
+                let (label, buttons): (String, Vec<&str>) = match kind {
+                    NameKind::Branch { at } => (format!("New branch at {}", short(at)), vec!["Create", "Create and check out"]),
+                    NameKind::Tag { at } => (format!("New tag at {}", short(at)), vec!["Add tag", "Add and push"]),
+                    NameKind::Rename { from } => (format!("Rename {from} to"), vec!["Rename"]),
+                };
+                let mut row = bar(div().text_size(sz(tokens::text::SM)).child(label).into_any_element()).child(div().flex_1().min_w(sz(180.)).child(Input::new(input).small()));
+                for (i, l) in buttons.into_iter().enumerate() {
+                    let b = Button::new(ElementId::Name(format!("gg-name-{i}").into())).small().label(l);
+                    let b = if i == 0 { b.primary() } else { b.outline() };
+                    row = row.child(b.on_click(cx.listener(move |this, _, _, cx| this.confirm_name(i, cx))));
+                }
+                Some(row.child(cancel).into_any_element())
+            }
             (None, Some(b)) => Some(bar(h_flex().gap(sz(8.)).items_center().child(Spinner::new().small()).child(div().text_size(sz(tokens::text::SM)).text_color(pal.text_muted).child(b.clone())).into_any_element()).into_any_element()),
             (None, None) => None,
         }
@@ -818,7 +982,7 @@ impl GitGraph {
                     .overflow_hidden()
                     .gap(sz(6.))
                     .items_center()
-                    .children(c.refs.iter().map(|r| ref_chip(r, &pal)))
+                    .children(c.refs.iter().map(|r| self.ref_chip(r, &c.hash, cx)))
                     .child(div().min_w_0().truncate().child(c.subject.clone())),
             )
             .child(div().w(sz(130.)).flex_none().text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child(format_time(c.time)))
@@ -973,101 +1137,225 @@ impl GitGraph {
     }
 }
 
-/// The branch, tag and HEAD labels on a commit.
-fn ref_chip(r: &mothr_git::RefLabel, pal: &tokens::Palette) -> impl IntoElement + use<> {
-    let (tint, icon_name) = match r.kind {
-        RefKind::Head => (pal.brand, "git-branch"),
-        RefKind::Branch => (pal.success, "git-branch"),
-        RefKind::Remote => (pal.info, "cloud"),
-        RefKind::Tag => (pal.warning, "tag"),
-    };
-    h_flex()
-        .flex_none()
-        .gap(sz(3.))
-        .items_center()
-        .px(sz(5.))
-        .h(sz(18.))
-        .rounded(sz(tokens::radius::XS))
-        .bg(tint.opacity(if r.kind == RefKind::Head { 0.22 } else { 0.13 }))
-        .text_size(sz(tokens::text::XS))
-        .text_color(tint)
-        .when(r.kind == RefKind::Head, |d| d.font_weight(FontWeight::SEMIBOLD))
-        .child(icon(icon_name).size(sz(10.)))
-        .child(r.name.clone())
+impl GitGraph {
+    /// A branch, tag or HEAD label on a commit. Double-click a branch to switch to it; right-click
+    /// for its menu.
+    fn ref_chip(&self, r: &mothr_git::RefLabel, hash: &str, cx: &mut Context<Self>) -> AnyElement {
+        let pal = tokens::p(cx);
+        let (tint, icon_name) = match r.kind {
+            RefKind::Head => (pal.brand, "git-branch"),
+            RefKind::Branch => (pal.success, "git-branch"),
+            RefKind::Remote => (pal.info, "cloud"),
+            RefKind::Tag => (pal.warning, "tag"),
+        };
+        let label = r.clone();
+        let menu_label = r.clone();
+        let me = cx.entity().downgrade();
+        let ctx = RefMenu {
+            current: self.snap.branch.clone(),
+            selected: self.filter.branch.clone(),
+            remote: self.remote(),
+        };
+        h_flex()
+            .id(ElementId::Name(format!("gg-ref-{hash}-{}", r.name).into()))
+            .flex_none()
+            .gap(sz(3.))
+            .items_center()
+            .px(sz(5.))
+            .h(sz(18.))
+            .rounded(sz(tokens::radius::XS))
+            .bg(tint.opacity(if r.kind == RefKind::Head { 0.22 } else { 0.13 }))
+            .text_size(sz(tokens::text::XS))
+            .text_color(tint)
+            .when(r.kind == RefKind::Head, |d| d.font_weight(FontWeight::SEMIBOLD))
+            .when(matches!(r.kind, RefKind::Branch | RefKind::Remote), |d| {
+                d.tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Double-click to check out").build(window, cx))
+            })
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                if ev.click_count() == 2 {
+                    cx.stop_propagation();
+                    this.checkout_label(&label, cx);
+                }
+            }))
+            .context_menu(move |menu, _, _| ref_menu(menu, &menu_label, &ctx, me.clone()))
+            .child(icon(icon_name).size(sz(10.)))
+            .child(r.name.clone())
+            .into_any_element()
+    }
 }
 
-/// The right-click menu of a commit: its own actions, then those of each branch and tag on it.
-fn commit_menu(
-    mut menu: gpui_kit::component::menu::PopupMenu,
-    c: &Commit,
+/// What a label's menu needs to know.
+#[derive(Clone)]
+struct RefMenu {
     current: Option<String>,
-    me: WeakEntity<GitGraph>,
-    window: &mut Window,
-    cx: &mut Context<gpui_kit::component::menu::PopupMenu>,
-) -> gpui_kit::component::menu::PopupMenu {
-    let item = |menu: gpui_kit::component::menu::PopupMenu, label: String, icon_name: &'static str, action: Action, me: &WeakEntity<GitGraph>| {
-        let me = me.clone();
-        menu.item(PopupMenuItem::new(label).icon(icon(icon_name)).on_click(move |_, _, cx| {
-            let a = action.clone();
-            me.update(cx, |t, cx| t.act(a, cx)).ok();
-        }))
+    /// The branch the dropdown shows only, if any.
+    selected: Option<String>,
+    remote: Option<String>,
+}
+
+type Menu = gpui_kit::component::menu::PopupMenu;
+
+/// A menu item that calls `f` on the graph.
+fn entry(menu: Menu, label: impl Into<SharedString>, me: &WeakEntity<GitGraph>, f: impl Fn(&mut GitGraph, &mut Window, &mut Context<GitGraph>) + 'static) -> Menu {
+    let me = me.clone();
+    menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+        me.update(cx, |t, cx| f(t, window, cx)).ok();
+    }))
+}
+
+fn copy_entry(menu: Menu, label: &'static str, text: String) -> Menu {
+    menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))))
+}
+
+/// The right-click menu of a branch, remote branch or tag label (VS Code Git Graph's).
+fn ref_menu(mut menu: Menu, r: &mothr_git::RefLabel, m: &RefMenu, me: WeakEntity<GitGraph>) -> Menu {
+    let name = r.name.clone();
+    let here = m.current.clone().unwrap_or_else(|| "the checked-out commit".into());
+    let dropdown = |menu: Menu| {
+        let shown = m.selected.as_deref() == Some(name.as_str());
+        let n = name.clone();
+        entry(menu, if shown { "Unselect in Branches Dropdown" } else { "Select in Branches Dropdown" }, &me, move |t, _, cx| t.set_branch(if shown { None } else { Some(n.clone()) }, cx))
     };
-    let hash = c.hash.clone();
-    let (m1, m2) = (me.clone(), me.clone());
-    menu = item(menu, "Check out this commit".into(), "log-in", Action::Checkout(hash.clone()), &me);
-    let h2 = hash.clone();
-    menu = menu.item(PopupMenuItem::new("Create branch here…").icon(icon("git-branch-plus")).on_click(move |_, window, cx| {
-        let at = h2.clone();
-        m1.update(cx, |t, cx| t.ask_name(true, at, window, cx)).ok();
-    }));
-    let h3 = hash.clone();
-    menu = menu.item(PopupMenuItem::new("Create tag here…").icon(icon("tag")).on_click(move |_, window, cx| {
-        let at = h3.clone();
-        m2.update(cx, |t, cx| t.ask_name(false, at, window, cx)).ok();
-    }));
-    menu = menu.separator();
-    menu = item(menu, "Cherry-pick".into(), "git-commit-horizontal", Action::CherryPick(hash.clone()), &me);
-    menu = item(menu, "Revert".into(), "undo-2", Action::Revert(hash.clone()), &me);
-    let hs = hash.clone();
-    let me2 = me.clone();
-    menu = menu.submenu_with_icon(Some(icon("rotate-ccw")), "Reset the branch to here", window, cx, move |mut sub, _, _| {
-        for (label, mode) in [("Soft (keep changes staged)", ResetMode::Soft), ("Mixed (keep changes)", ResetMode::Mixed), ("Hard (discard changes)", ResetMode::Hard)] {
-            let (me, to) = (me2.clone(), hs.clone());
-            sub = sub.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                let a = Action::Reset { to: to.clone(), mode };
-                me.update(cx, |t, cx| t.act(a, cx)).ok();
-            }));
+    match r.kind {
+        RefKind::Head | RefKind::Branch => {
+            let current = r.kind == RefKind::Head || m.current.as_deref() == Some(name.as_str());
+            if !current {
+                let n = name.clone();
+                menu = entry(menu, "Checkout Branch", &me, move |t, _, cx| t.act(Action::Checkout(n.clone()), cx));
+            }
+            let n = name.clone();
+            menu = entry(menu, "Rename Branch…", &me, move |t, window, cx| t.ask_name(NameKind::Rename { from: n.clone() }, &n, window, cx));
+            if !current {
+                let n = name.clone();
+                menu = entry(menu, "Delete Branch…", &me, move |t, _, cx| t.ask_delete_branch(n.clone(), cx));
+                let (n, h) = (name.clone(), here.clone());
+                menu = entry(menu, "Merge into current branch…", &me, move |t, _, cx| {
+                    let choices = vec![
+                        Choice { label: "Merge".into(), action: Action::Merge { target: n.clone(), no_ff: false } },
+                        Choice { label: "Always a merge commit".into(), action: Action::Merge { target: n.clone(), no_ff: true } },
+                    ];
+                    t.ask(format!("Merge {n} into {h}?"), choices, cx)
+                });
+                let (n, h) = (name.clone(), here.clone());
+                menu = entry(menu, "Rebase current branch on Branch…", &me, move |t, _, cx| {
+                    t.ask(format!("Rebase {h} onto {n}? It rewrites {h}'s commits."), vec![Choice { label: "Rebase".into(), action: Action::Rebase(n.clone()) }], cx)
+                });
+            }
+            if let Some(remote) = m.remote.clone() {
+                let n = name.clone();
+                menu = entry(menu, "Push Branch…", &me, move |t, _, cx| {
+                    let choices = vec![
+                        Choice { label: format!("Push to {remote}"), action: Action::PushBranch { branch: n.clone(), remote: remote.clone(), force: false } },
+                        Choice { label: "Force push (with lease)".into(), action: Action::PushBranch { branch: n.clone(), remote: remote.clone(), force: true } },
+                    ];
+                    t.ask(format!("Push {n} to {remote} (and track it there)?"), choices, cx)
+                });
+            }
+            menu = menu.separator();
+            let n = name.clone();
+            menu = entry(menu, "Create Archive", &me, move |t, _, cx| t.archive(n.clone(), cx));
+            menu = dropdown(menu);
+            menu = menu.separator();
+            copy_entry(menu, "Copy Branch Name to Clipboard", name)
         }
-        sub
-    });
-    for r in &c.refs {
-        menu = menu.separator();
-        match r.kind {
-            RefKind::Head | RefKind::Branch => {
-                if r.kind == RefKind::Branch {
-                    menu = item(menu, format!("Check out {}", r.name), "log-in", Action::Checkout(r.name.clone()), &me);
-                    menu = item(menu, format!("Merge {} into the current branch", r.name), "git-merge", Action::Merge(r.name.clone()), &me);
-                    menu = item(menu, format!("Rebase the current branch onto {}", r.name), "git-pull-request-arrow", Action::Rebase(r.name.clone()), &me);
-                    menu = item(menu, format!("Delete {}", r.name), "trash-2", Action::DeleteBranch { name: r.name.clone(), force: false }, &me);
-                }
-                if current.as_deref() == Some(r.name.as_str()) || r.kind == RefKind::Head {
-                    menu = item(menu, format!("Push {} to origin", r.name), "cloud-upload", Action::PushBranch(r.name.clone()), &me);
-                    menu = item(menu, "Pull (fast-forward)".into(), "cloud-download", Action::Pull, &me);
-                }
+        RefKind::Remote => {
+            let (remote, branch) = name.split_once('/').map(|(r, b)| (r.to_string(), b.to_string())).unwrap_or_else(|| ("origin".into(), name.clone()));
+            let b = branch.clone();
+            menu = entry(menu, "Checkout Branch…", &me, move |t, _, cx| {
+                t.ask(format!("Check out {b} as a local branch tracking {}?", format_args!("{remote}/{b}")), vec![Choice { label: "Check out".into(), action: Action::Checkout(b.clone()) }], cx)
+            });
+            let (r2, b2, full) = (name.split_once('/').map(|(r, _)| r.to_string()).unwrap_or_default(), branch.clone(), name.clone());
+            menu = entry(menu, "Delete Remote Branch…", &me, move |t, _, cx| {
+                t.ask(format!("Delete {full} on the remote? Anyone using it loses it."), vec![Choice { label: "Delete on the remote".into(), action: Action::DeleteRemoteBranch { remote: r2.clone(), name: b2.clone() } }], cx)
+            });
+            let (n, h) = (name.clone(), here.clone());
+            menu = entry(menu, "Merge into current branch…", &me, move |t, _, cx| {
+                let choices = vec![
+                    Choice { label: "Merge".into(), action: Action::Merge { target: n.clone(), no_ff: false } },
+                    Choice { label: "Always a merge commit".into(), action: Action::Merge { target: n.clone(), no_ff: true } },
+                ];
+                t.ask(format!("Merge {n} into {h}?"), choices, cx)
+            });
+            let (r3, b3, h) = (name.split_once('/').map(|(r, _)| r.to_string()).unwrap_or_default(), branch, here);
+            menu = entry(menu, "Pull into current branch…", &me, move |t, _, cx| {
+                t.ask(format!("Pull {r3}/{b3} into {h}?"), vec![Choice { label: "Pull".into(), action: Action::PullInto { remote: r3.clone(), branch: b3.clone() } }], cx)
+            });
+            menu = menu.separator();
+            let n = name.clone();
+            menu = entry(menu, "Create Archive", &me, move |t, _, cx| t.archive(n.clone(), cx));
+            menu = dropdown(menu);
+            menu = menu.separator();
+            copy_entry(menu, "Copy Branch Name to Clipboard", name)
+        }
+        RefKind::Tag => {
+            let n = name.clone();
+            menu = entry(menu, "Delete Tag…", &me, move |t, _, cx| t.ask(format!("Delete tag {n}?"), vec![Choice { label: "Delete".into(), action: Action::DeleteTag(n.clone()) }], cx));
+            if let Some(remote) = m.remote.clone() {
+                let n = name.clone();
+                menu = entry(menu, "Push Tag…", &me, move |t, _, cx| {
+                    t.ask(format!("Push tag {n} to {remote}?"), vec![Choice { label: "Push".into(), action: Action::PushTag { name: n.clone(), remote: remote.clone() } }], cx)
+                });
             }
-            RefKind::Remote => {
-                let local = r.name.split_once('/').map(|(_, b)| b.to_string()).unwrap_or_else(|| r.name.clone());
-                menu = item(menu, format!("Check out {local} (tracking {})", r.name), "log-in", Action::Checkout(local), &me);
-                menu = item(menu, format!("Merge {} into the current branch", r.name), "git-merge", Action::Merge(r.name.clone()), &me);
-            }
-            RefKind::Tag => {
-                menu = item(menu, format!("Check out tag {}", r.name), "log-in", Action::Checkout(r.name.clone()), &me);
-                menu = item(menu, format!("Delete tag {}", r.name), "trash-2", Action::DeleteTag(r.name.clone()), &me);
-            }
+            menu = menu.separator();
+            let n = name.clone();
+            menu = entry(menu, "Create Archive", &me, move |t, _, cx| t.archive(n.clone(), cx));
+            menu = menu.separator();
+            copy_entry(menu, "Copy Tag Name to Clipboard", name)
         }
     }
+}
+
+/// The right-click menu of a commit (VS Code Git Graph's).
+fn commit_menu(mut menu: Menu, c: &Commit, current: Option<String>, me: WeakEntity<GitGraph>, _window: &mut Window, _cx: &mut Context<Menu>) -> Menu {
+    let hash = c.hash.clone();
+    let short_hash = short(&hash);
+    let here = current.unwrap_or_else(|| "the checked-out commit".into());
+    let mainline = (c.parents.len() > 1).then_some(1u8);
+    let h = hash.clone();
+    menu = entry(menu, "Add Tag…", &me, move |t, window, cx| t.ask_name(NameKind::Tag { at: h.clone() }, "", window, cx));
+    let h = hash.clone();
+    menu = entry(menu, "Create Branch…", &me, move |t, window, cx| t.ask_name(NameKind::Branch { at: h.clone() }, "", window, cx));
     menu = menu.separator();
-    let (hh, subj) = (c.hash.clone(), c.subject.clone());
-    menu = menu.item(PopupMenuItem::new("Copy the commit hash").icon(icon("copy")).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(hh.clone()))));
-    menu.item(PopupMenuItem::new("Copy the message").icon(icon("copy")).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(subj.clone()))))
+    let (h, s) = (hash.clone(), short_hash.clone());
+    menu = entry(menu, "Checkout…", &me, move |t, _, cx| {
+        t.ask(format!("Check out commit {s}? You'll be in a detached HEAD (not on a branch)."), vec![Choice { label: "Check out".into(), action: Action::Checkout(h.clone()) }], cx)
+    });
+    let (h, s) = (hash.clone(), short_hash.clone());
+    menu = entry(menu, "Cherry Pick…", &me, move |t, _, cx| {
+        let text = if mainline.is_some() { format!("Cherry-pick merge commit {s} (its changes against its first parent)?") } else { format!("Cherry-pick {s} onto the current branch?") };
+        let choices = vec![
+            Choice { label: "Cherry pick".into(), action: Action::CherryPick { hash: h.clone(), record_origin: false, mainline } },
+            Choice { label: "Cherry pick, noting the origin (-x)".into(), action: Action::CherryPick { hash: h.clone(), record_origin: true, mainline } },
+        ];
+        t.ask(text, choices, cx)
+    });
+    let (h, s) = (hash.clone(), short_hash.clone());
+    menu = entry(menu, "Revert…", &me, move |t, _, cx| {
+        t.ask(format!("Revert {s} with a new commit?"), vec![Choice { label: "Revert".into(), action: Action::Revert { hash: h.clone(), mainline } }], cx)
+    });
+    menu = menu.separator();
+    let (h, s, hr) = (hash.clone(), short_hash.clone(), here.clone());
+    menu = entry(menu, "Merge into current branch…", &me, move |t, _, cx| {
+        let choices = vec![
+            Choice { label: "Merge".into(), action: Action::Merge { target: h.clone(), no_ff: false } },
+            Choice { label: "Always a merge commit".into(), action: Action::Merge { target: h.clone(), no_ff: true } },
+        ];
+        t.ask(format!("Merge {s} into {hr}?"), choices, cx)
+    });
+    let (h, s, hr) = (hash.clone(), short_hash.clone(), here.clone());
+    menu = entry(menu, "Rebase current branch on this Commit…", &me, move |t, _, cx| {
+        t.ask(format!("Rebase {hr} onto {s}? It rewrites {hr}'s commits."), vec![Choice { label: "Rebase".into(), action: Action::Rebase(h.clone()) }], cx)
+    });
+    let (h, s, hr) = (hash.clone(), short_hash, here);
+    menu = entry(menu, "Reset current branch to this Commit…", &me, move |t, _, cx| {
+        let choices = vec![
+            Choice { label: "Soft (keep changes staged)".into(), action: Action::Reset { to: h.clone(), mode: ResetMode::Soft } },
+            Choice { label: "Mixed (keep changes)".into(), action: Action::Reset { to: h.clone(), mode: ResetMode::Mixed } },
+            Choice { label: "Hard (discard changes)".into(), action: Action::Reset { to: h.clone(), mode: ResetMode::Hard } },
+        ];
+        t.ask(format!("Reset {hr} to {s}? Commits after it leave the branch."), choices, cx)
+    });
+    menu = menu.separator();
+    menu = copy_entry(menu, "Copy Commit Hash to Clipboard", c.hash.clone());
+    copy_entry(menu, "Copy Commit Subject to Clipboard", c.subject.clone())
 }
