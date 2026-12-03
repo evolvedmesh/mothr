@@ -1,5 +1,6 @@
 package dev.mothr.mobile
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
@@ -41,7 +43,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -50,10 +57,13 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import org.jetbrains.compose.resources.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -62,15 +72,21 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.mothr.client.TermLineView
 import dev.mothr.client.TermSpanView
 import dev.mothr.client.TerminalView
 import dev.mothr.mobile.resources.Res
 import dev.mothr.mobile.resources.ic_arrow_left
 import dev.mothr.mobile.resources.ic_circle_alert
 import dev.mothr.mobile.resources.ic_refresh_cw
+import dev.mothr.mobile.resources.geist_mono
+import dev.mothr.mobile.resources.geist_mono_semibold
+import dev.mothr.mobile.resources.jetbrains_mono_regular
+import dev.mothr.mobile.resources.symbols_nerd_font_mono
 import kotlinx.coroutines.delay
 
 /**
@@ -166,8 +182,21 @@ private fun ExitedBanner(reason: String, onRestart: () -> Unit) {
 private fun TerminalGrid(term: TerminalView?, modifier: Modifier, onTap: () -> Unit, onFit: (Int, Int) -> Unit) {
     val p = pal
     val screenBg = p.codeBg
-    val style = type.mono.copy(fontSize = 12.sp, lineHeight = 16.sp, color = p.text)
-    val measurer = rememberTextMeasurer()
+    // Set like the desktop terminal: Geist Mono (bold is its semibold), 12sp on a 1.35 line.
+    // What Geist Mono lacks comes from JetBrains Mono (box drawing, blocks, arrows) and the Nerd
+    // Fonts symbols (prompt icons); the rest from the system fonts (emoji, braille, CJK).
+    val regular = Font(Res.font.geist_mono, FontWeight.Normal)
+    val semibold = Font(Res.font.geist_mono_semibold, FontWeight.Bold)
+    val jetbrains = Font(Res.font.jetbrains_mono_regular, FontWeight.Normal)
+    val symbols = Font(Res.font.symbols_nerd_font_mono, FontWeight.Normal)
+    val fonts = remember(regular, semibold, jetbrains, symbols) {
+        TermFonts(FontFamily(regular, semibold), FontFamily(jetbrains), FontFamily(symbols))
+    }
+    // No ligatures: a cell is a cell.
+    val style = remember(fonts, p) {
+        TextStyle(fontFamily = fonts.text, fontSize = 12.sp, lineHeight = 16.2.sp, color = p.text, fontFeatureSettings = "calt 0, liga 0")
+    }
+    val measurer = rememberTextMeasurer(cacheSize = 256)
     // One cell: the advance of a monospace char and the distance between rows.
     val cell = remember(style, measurer) {
         val ten = measurer.measure("MMMMMMMMMM", style, softWrap = false)
@@ -198,7 +227,6 @@ private fun TerminalGrid(term: TerminalView?, modifier: Modifier, onTap: () -> U
             Text("Starting shell…", style = type.body.copy(color = p.textMuted), modifier = Modifier.align(Alignment.Center))
             return@BoxWithConstraints
         }
-        val text = remember(term, p) { screenText(term, p, alive) }
         val h = rememberScrollState()
         val v = rememberScrollState()
         // A screen bigger than the phone (sized by the desktop): keep the cursor in view.
@@ -208,11 +236,20 @@ private fun TerminalGrid(term: TerminalView?, modifier: Modifier, onTap: () -> U
             keepInView(v, term.cursorRow?.toInt(), cellH, viewH)
             keepInView(h, term.cursorCol?.toInt(), cellW, viewW)
         }
+        val screenRows = maxOf(term.rows.toInt(), term.lines.size)
+        val screenCols = term.cols.toInt()
+        // Rows are laid out once and replayed while they stay the same: a screen update that
+        // changes a line or two costs a line or two, not the whole screen.
+        val painter = remember(style, fonts, p, cellW, cellH) { ScreenPainter(measurer, style, fonts, p, cellW, cellH, density) }
         Box(Modifier.fillMaxSize().verticalScroll(v).horizontalScroll(h).padding(horizontal = padX, vertical = padY)) {
-            Text(text, style = style, softWrap = false)
+            Canvas(Modifier.size(with(density) { (cellW * screenCols).toDp() }, with(density) { (cellH * screenRows).toDp() })) {
+                painter.draw(this, term, alive, screenRows)
+            }
         }
     }
 }
+
+private class TermFonts(val text: FontFamily, val box: FontFamily, val symbols: FontFamily)
 
 private suspend fun keepInView(scroll: ScrollState, index: Int?, size: Float, view: Float) {
     if (index == null || scroll.maxValue == 0) return
@@ -367,14 +404,14 @@ internal fun withCtrl(data: String): String {
 // ---------------------------------------------------------------------------------------------
 // Rendering
 
-/** The 16 theme colors (black, red, green, yellow, blue, magenta, cyan, white, then bright). */
+/** The 16 theme colors, the desktop terminal's (black, red, green, yellow, blue, magenta, cyan, white, then bright). */
 private val AnsiDark = longArrayOf(
-    0x2B2C35, 0xF2555A, 0x3DD68C, 0xF5B544, 0x5B9DFF, 0x8B7CF6, 0x2DD4BF, 0xC9CBD6,
-    0x60626E, 0xFF7A7E, 0x6EE7A8, 0xFFD07A, 0x8AB8FF, 0xB0A5FA, 0x5EEAD4, 0xECECF1,
+    0x2B2C35, 0xF2555A, 0x3DD68C, 0xF5B544, 0x5AA9FF, 0xB48CF6, 0x4CC9D8, 0xC9CAD3,
+    0x60626E, 0xFF7A7E, 0x6BE6A9, 0xFFCB6B, 0x84C0FF, 0xC9A8FF, 0x7ADDE8, 0xECECF1,
 )
 private val AnsiLight = longArrayOf(
-    0x2A2B33, 0xDC3B40, 0x14A363, 0xC7860A, 0x2F6FE0, 0x6D5BEF, 0x0E9384, 0x9698A4,
-    0x5F6170, 0xE5484D, 0x18B871, 0xB57A08, 0x3B7BF0, 0x7C6CF2, 0x0FA697, 0xC2C3CC,
+    0x15161A, 0xC8323A, 0x0E8A52, 0xA36D00, 0x2364C7, 0x7C4DDB, 0x0B8494, 0xB9BAC4,
+    0x5F6170, 0xDC3B40, 0x14A363, 0xC7860A, 0x2F7FE0, 0x9466F0, 0x1499AB, 0x9698A4,
 )
 
 /** A terminal color: 0–255 from the xterm table, or 0xRRGGBB with bit 24 set. */
@@ -398,7 +435,10 @@ internal fun termColor(value: UInt, dark: Boolean): Color {
 
 private fun rgb(hex: Long) = Color(0xFF000000 or hex)
 
-private fun spanStyle(s: TermSpanView, p: Palette): SpanStyle {
+/** One styled piece of a row, in cells from the row's start. */
+private class Piece(val text: String, val fg: Color, val bg: Color?, val bold: Boolean, val italic: Boolean, val underline: Boolean)
+
+private fun pieceOf(s: TermSpanView, p: Palette, text: String = s.text): Piece {
     var fg = s.fg?.let { termColor(it, p.dark) } ?: p.text
     var bg = s.bg?.let { termColor(it, p.dark) }
     if (s.inverse) {
@@ -406,44 +446,165 @@ private fun spanStyle(s: TermSpanView, p: Palette): SpanStyle {
         fg = bg ?: p.codeBg
         bg = f
     }
-    if (s.dim) fg = fg.copy(alpha = fg.alpha * 0.6f)
-    return SpanStyle(
-        color = fg,
-        background = bg ?: Color.Unspecified,
-        fontWeight = if (s.bold) FontWeight.Bold else null,
-        fontStyle = if (s.italic) FontStyle.Italic else null,
-        textDecoration = if (s.underline) TextDecoration.Underline else null,
-    )
+    if (s.dim) fg = fg.copy(alpha = fg.alpha * 0.66f)
+    return Piece(text, fg, bg, s.bold, s.italic, s.underline)
 }
 
-/** The whole screen as one string, a line per row, with the cursor cell drawn in. */
-private fun screenText(term: TerminalView, p: Palette, showCursor: Boolean): AnnotatedString = buildAnnotatedString {
-    val cursor = SpanStyle(color = p.onBrand, background = p.brand)
-    val rows = maxOf(term.rows.toInt(), term.lines.size)
-    val cursorRow = term.cursorRow?.toInt()
-    for (r in 0 until rows) {
-        if (r > 0) append('\n')
-        val cursorCol = if (showCursor && r == cursorRow) term.cursorCol?.toInt() else null
-        var drawn = cursorCol == null
-        var col = 0
-        for (s in term.lines.getOrNull(r)?.spans.orEmpty()) {
-            val style = spanStyle(s, p)
-            val at = if (drawn) null else charAtCell(s.text, cursorCol!! - col)
-            if (at != null) {
-                withStyle(style) { append(s.text.substring(0, at.first)) }
-                withStyle(cursor) { append(s.text.substring(at.first, at.last + 1)) }
-                withStyle(style) { append(s.text.substring(at.last + 1)) }
-                drawn = true
-            } else {
-                withStyle(style) { append(s.text) }
+/** A row as pieces, with the cursor cell cut out of it and drawn in the cursor's colors. */
+private fun rowPieces(line: TermLineView?, p: Palette, cursorCol: Int?): List<Piece> {
+    val cursor = { text: String -> Piece(text, p.onBrand, p.brand, false, false, false) }
+    val out = ArrayList<Piece>()
+    var drawn = cursorCol == null
+    var col = 0
+    for (s in line?.spans.orEmpty()) {
+        val at = if (drawn) null else charAtCell(s.text, cursorCol!! - col)
+        if (at != null) {
+            if (at.first > 0) out.add(pieceOf(s, p, s.text.substring(0, at.first)))
+            out.add(cursor(s.text.substring(at.first, at.last + 1)))
+            if (at.last + 1 < s.text.length) out.add(pieceOf(s, p, s.text.substring(at.last + 1)))
+            drawn = true
+        } else {
+            out.add(pieceOf(s, p))
+        }
+        col += cells(s.text)
+    }
+    // The cursor past the end of the line (trailing blanks are left out).
+    if (!drawn && cursorCol != null) {
+        val gap = (cursorCol - col).coerceAtLeast(0)
+        if (gap > 0) out.add(Piece(" ".repeat(gap), p.text, null, false, false, false))
+        out.add(cursor(" "))
+    }
+    return out
+}
+
+/** Which font a char is drawn in. */
+private enum class Face { Text, Box, Icon, Powerline, Other }
+
+private fun faceOf(cp: Int): Face = when {
+    cp in 0xE0B0..0xE0D7 -> Face.Powerline
+    cp in 0xE000..0xF8FF || cp in 0xF0000..0xFFFFD -> Face.Icon
+    inGeistMono(cp) -> Face.Text
+    inTerminalFont(cp) -> Face.Box
+    else -> Face.Other
+}
+
+/** A laid-out piece of text; the Powerline separators are stretched over their cell. */
+private class TextOp(val layout: TextLayoutResult, val at: Offset, val scaleX: Float = 1f)
+
+/** One row ready to paint: its backgrounds and text, and what it was made from. */
+private class RowOps(val key: Any, val rects: List<Pair<Rect, Color>>, val texts: List<TextOp>)
+
+/**
+ * Paints the screen cell by cell. Chars Geist Mono and JetBrains Mono have are laid out in
+ * runs; the rest (icons, emoji, braille, symbols) one at a time, centered in their cells, so a
+ * glyph from a fallback font with another width can't push the rest of the row out of its
+ * columns. A row is laid out when it changes and replayed until then.
+ */
+private class ScreenPainter(
+    private val measurer: TextMeasurer,
+    private val style: TextStyle,
+    private val fonts: TermFonts,
+    private val p: Palette,
+    private val cellW: Float,
+    private val cellH: Float,
+    density: Density,
+) {
+    // Nerd Font icons are as wide as they are tall: one em per cell. Powerline separators are
+    // an em tall (a row) and stretched to a cell's width.
+    private val icon = style.copy(fontFamily = fonts.symbols, fontSize = with(density) { cellW.toSp() }, lineHeight = TextUnit.Unspecified)
+    private val separator = style.copy(fontFamily = fonts.symbols, fontSize = with(density) { cellH.toSp() }, lineHeight = TextUnit.Unspecified)
+    private val rows = ArrayList<RowOps?>()
+
+    fun draw(scope: DrawScope, term: TerminalView, showCursor: Boolean, screenRows: Int) {
+        val cursorRow = term.cursorRow?.toInt()
+        while (rows.size < screenRows) rows.add(null)
+        for (r in 0 until screenRows) {
+            val line = term.lines.getOrNull(r)
+            val cursorCol = if (showCursor && r == cursorRow) term.cursorCol?.toInt() else null
+            val key = Pair(line, cursorCol)
+            val ops = rows[r]?.takeIf { it.key == key } ?: layout(r, line, cursorCol, key).also { rows[r] = it }
+            for ((rect, color) in ops.rects) scope.drawRect(color, rect.topLeft, rect.size)
+            for (t in ops.texts) {
+                if (t.scaleX == 1f) scope.drawText(t.layout, topLeft = t.at)
+                else scope.withTransform({ scale(t.scaleX, 1f, pivot = t.at) }) { drawText(t.layout, topLeft = t.at) }
             }
-            col += cells(s.text)
         }
-        // The cursor past the end of the line (trailing blanks are left out).
-        if (!drawn && cursorCol != null) {
-            append(" ".repeat((cursorCol - col).coerceAtLeast(0)))
-            withStyle(cursor) { append(' ') }
+    }
+
+    private fun layout(r: Int, line: TermLineView?, cursorCol: Int?, key: Any): RowOps {
+        val y = r * cellH
+        val rects = ArrayList<Pair<Rect, Color>>()
+        val texts = ArrayList<TextOp>()
+        var col = 0
+        for (piece in rowPieces(line, p, cursorCol)) {
+            val width = cells(piece.text)
+            piece.bg?.let { rects.add(Rect(Offset(col * cellW, y), Size(width * cellW, cellH)) to it) }
+            val base = style.copy(
+                color = piece.fg,
+                fontWeight = if (piece.bold) FontWeight.Bold else null,
+                fontStyle = if (piece.italic) FontStyle.Italic else null,
+                textDecoration = if (piece.underline) TextDecoration.Underline else null,
+            )
+            val run = StringBuilder()
+            var runCol = col
+            var runFace = Face.Text
+            var c = col
+            // Drawn where it started; a run ends where the font changes or a special char begins.
+            fun flush() {
+                val text = run.toString()
+                run.setLength(0)
+                if (text.isBlank() && !piece.underline) return
+                val st = if (runFace == Face.Box) base.copy(fontFamily = fonts.box) else base
+                texts.add(TextOp(measurer.measure(text, st, softWrap = false), Offset(runCol * cellW, y)))
+            }
+            var i = 0
+            while (i < piece.text.length) {
+                val (cp, len) = codePointAt(piece.text, i)
+                val w = cellWidth(cp)
+                val chars = piece.text.substring(i, i + len)
+                val face = if (cp == ' '.code) null else faceOf(cp)
+                when {
+                    // A mark rides on the char before it.
+                    w == 0 -> if (run.isNotEmpty()) run.append(chars) else if (c > col) glyph(texts, chars, base.copy(lineHeight = TextUnit.Unspecified), (c - 1) * cellW, y, 1)
+                    face == null -> {
+                        if (run.isEmpty()) runCol = c
+                        run.append(chars)
+                    }
+                    face == Face.Text || face == Face.Box -> {
+                        if (run.isNotEmpty() && face != runFace && run.isNotBlank()) flush()
+                        if (run.isEmpty()) runCol = c
+                        runFace = face
+                        run.append(chars)
+                    }
+                    else -> {
+                        flush()
+                        when (face) {
+                            Face.Powerline -> separator(texts, chars, base, c * cellW, y)
+                            Face.Icon -> glyph(texts, chars, base.copy(fontFamily = icon.fontFamily, fontSize = icon.fontSize, lineHeight = TextUnit.Unspecified), c * cellW, y, w)
+                            else -> glyph(texts, chars, base.copy(fontFamily = FontFamily.Default, lineHeight = TextUnit.Unspecified), c * cellW, y, w)
+                        }
+                    }
+                }
+                c += w
+                i += len
+            }
+            flush()
+            col += width
         }
+        return RowOps(key, rects, texts)
+    }
+
+    /** One char (and its marks) centered in [cells] cells, and vertically in the row. */
+    private fun glyph(out: MutableList<TextOp>, text: String, st: TextStyle, x: Float, y: Float, cells: Int) {
+        val layout = measurer.measure(text, st, softWrap = false)
+        out.add(TextOp(layout, Offset(x + (cells * cellW - layout.size.width) / 2f, y + (cellH - layout.size.height) / 2f)))
+    }
+
+    /** A Powerline separator: a row tall, stretched to one cell wide so it joins its neighbors. */
+    private fun separator(out: MutableList<TextOp>, text: String, st: TextStyle, x: Float, y: Float) {
+        val layout = measurer.measure(text, st.copy(fontFamily = separator.fontFamily, fontSize = separator.fontSize, lineHeight = TextUnit.Unspecified), softWrap = false)
+        val w = layout.size.width.toFloat().coerceAtLeast(1f)
+        out.add(TextOp(layout, Offset(x, y + (cellH - layout.size.height) / 2f), scaleX = cellW / w))
     }
 }
 
@@ -455,9 +616,16 @@ private fun charAtCell(text: String, cell: Int): IntRange? {
     while (i < text.length) {
         val (cp, len) = codePointAt(text, i)
         val w = cellWidth(cp)
-        if (cell < col + w) return i until i + len
+        // A mark belongs to the char before it.
+        if (w == 0) {
+            i += len
+            continue
+        }
+        var end = i + len
+        while (end < text.length && cellWidth(codePointAt(text, end).first) == 0) end += codePointAt(text, end).second
+        if (cell < col + w) return i until end
         col += w
-        i += len
+        i = end
     }
     return null
 }
@@ -481,10 +649,18 @@ private fun codePointAt(s: String, i: Int): Pair<Int, Int> {
     return Pair(c.code, 1)
 }
 
-/** Wide (two-cell) chars: CJK, Hangul, fullwidth forms and most emoji. */
-private fun cellWidth(cp: Int): Int = when (cp) {
-    in 0x1100..0x115F, in 0x2E80..0x303E, in 0x3041..0x33FF, in 0x3400..0x4DBF, in 0x4E00..0x9FFF,
+/** Cells a char takes: 0 for combining marks, 2 for CJK, Hangul, fullwidth forms and emoji. */
+internal fun cellWidth(cp: Int): Int = when (cp) {
+    in 0x0300..0x036F, in 0x1AB0..0x1AFF, in 0x1DC0..0x1DFF, in 0x200B..0x200F, in 0x20D0..0x20FF,
+    in 0xFE00..0xFE0F, in 0xFE20..0xFE2F, in 0xE0100..0xE01EF -> 0
+    in 0x1100..0x115F, in 0x231A..0x231B, in 0x23E9..0x23EC, 0x23F0, 0x23F3, in 0x25FD..0x25FE,
+    in 0x2614..0x2615, in 0x2648..0x2653, 0x267F, 0x2693, 0x26A1, in 0x26AA..0x26AB, in 0x26BD..0x26BE,
+    in 0x26C4..0x26C5, 0x26CE, 0x26D4, 0x26EA, in 0x26F2..0x26F3, 0x26F5, 0x26FA, 0x26FD, 0x2705,
+    in 0x270A..0x270B, 0x2728, 0x274C, 0x274E, in 0x2753..0x2755, 0x2757, in 0x2795..0x2797, 0x27B0, 0x27BF,
+    in 0x2B1B..0x2B1C, 0x2B50, 0x2B55,
+    in 0x2E80..0x303E, in 0x3041..0x33FF, in 0x3400..0x4DBF, in 0x4E00..0x9FFF,
     in 0xA000..0xA4CF, in 0xAC00..0xD7A3, in 0xF900..0xFAFF, in 0xFE30..0xFE4F, in 0xFF00..0xFF60,
-    in 0xFFE0..0xFFE6, in 0x1F300..0x1F64F, in 0x1F900..0x1F9FF, in 0x20000..0x3FFFD -> 2
+    in 0xFFE0..0xFFE6, in 0x1F300..0x1F64F, in 0x1F680..0x1F6FF, in 0x1F900..0x1F9FF, in 0x1FA70..0x1FAFF,
+    in 0x20000..0x3FFFD -> 2
     else -> 1
 }

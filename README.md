@@ -161,7 +161,12 @@ background so they're ready to install.
 - **Orchestrator chats and subagents.** When an agent spawns subagents (Claude Code's
   Agent/Task tool), the chat is marked as an orchestrator:
   - the sidebar shows a running/total pill, with each subagent nested beneath it
-  - the chat header shows a live subagent strip
+  - the chat header shows one chip with how many subagents run, finished and wait for you;
+    clicking it replaces the transcript with a map: the orchestrator on the left, its
+    subagents as cards on a canvas you drag around (or scroll). Waiting agents come first,
+    then running ones, then finished ones, folded to a title until you unfold them. A card
+    shows the agent's type, its task, its latest message, what it is waiting for, its tools
+    and tokens, and has Stop and Open chat
   - every subagent opens as a normal chat with its own transcript; there you can approve its
     tool requests, answer its questions, or stop it
 - **Working with messages**:
@@ -171,16 +176,20 @@ background so they're ready to install.
     truncating resume, and sends the new text.
   - **Queue:** messages sent while the agent is busy wait in a visible queue and send
     themselves when the turn ends. Each queued item has "Send now" and remove.
-  - **Keys:** Enter steers a running turn (Claude Code; other agents queue), Alt+Enter stops the
+  - **Keys:** Enter steers a running turn, Alt+Enter stops the
     turn and sends now, Ctrl+Shift+Enter queues, Shift+Enter inserts a newline.
   - **Drafts:** text typed in a new-chat box shows up under *Drafts* in the sidebar, so you can
     start another chat without losing it.
-  - **Steer** (Claude Code): inject a message into the running turn; the agent reads it at its
-    next step.
+  - **Steer:** Claude Code takes the message into the running turn and reads it at its next
+    step. ACP agents (Copilot, Codex, OpenCode, Hermes) have no mid-turn input, so Mothr waits
+    until no tool call is running, pauses the turn and sends the message in the same breath: the
+    chat shows no stop, and the agent is told to carry on with what it was doing.
   - **Send now:** stops the current turn and sends immediately.
 - **Slash commands.** Type `/` to list the agent's own commands, with descriptions and argument
   hints: Claude Code's commands and skills, and ACP agents' `available_commands`, plus every
-  skill in Mothr's library (tagged *skill*).
+  skill in Mothr's library (tagged *skill*). The menu of a new chat has the agent's own commands
+  too: Mothr remembers them (`<data>/commands.json`), learning them from the chats you run and
+  from a brief start of each agent at launch (like its model list).
 - **Skills for every agent.** Mothr keeps one skill library (folders with a `SKILL.md`, in
   `<data>/skills`) and gives it to every agent, including ones without skill support of their
   own:
@@ -240,6 +249,19 @@ background so they're ready to install.
   and search by message, author, hash or label (Enter steps through the matches). It fetches
   when it opens and has a Fetch button, both held to one fetch per 30 s per repo, and it
   reloads by itself when the repo changes (commits, checkouts, fetches, edits). Desktop only.
+- **Chats side by side.** Drag a chat from the sidebar onto the main area (or right-click →
+  Open beside, or `Ctrl+\` and pick one) to open it in a pane next to the one you're in, as
+  many as you like (the area scrolls sideways when they get narrow). Each pane is a full chat
+  with its own composer; its X closes it, the chat stays in the sidebar. A chat's menu (or
+  `Ctrl+Alt+O`) moves it to a window of its own that shows only the chat. Panes aren't
+  remembered across restarts, and the web client and phone don't have them.
+- **GitHub Actions.** Through the `gh` CLI (nothing else to install or configure), a repo's
+  header (in a chat and on the Repos page) gets a workflow button: the newest runs, which
+  are running, and a link to each. When a run passes or fails, the chats running in that
+  repo get a note and a toast says so. If `gh` isn't installed, signed in or allowed to
+  read runs, the button walks you through it: Mothr shows the one-time code of
+  `gh auth login --web` / `gh auth refresh` and opens GitHub. Settings → GitHub Actions
+  turns it off.
 - **Make it yours.** Pick an accent (eight presets or any hex color) and a surface tone
   (Graphite, Slate, Warm, or pure Black), and put the sidebar on either side. The phone app has
   its own theme, accent and tone.
@@ -337,6 +359,10 @@ background so they're ready to install.
 | `Ctrl+B`                | Toggle sidebar          |
 | `Ctrl+L`                | Focus composer          |
 | `Ctrl+,`                | Settings                |
+| `Ctrl+\`                | Open a chat beside this one (chat switcher) |
+| `Ctrl+]` / `Ctrl+[`     | Next / previous pane (`⌘⌥]` / `⌘⌥[` on macOS) |
+| `Ctrl+Alt+W`            | Close the focused pane  |
+| `Ctrl+Alt+O`            | Move the focused chat to its own window |
 | `Enter` / `Shift+Enter` | Send / newline          |
 
 ## Repository layout
@@ -356,6 +382,7 @@ crates/
   mothr-projects   project discovery, fuzzy search, pins/recents
   mothr-usage      account limits for Claude / Codex / Copilot / Hermes
   mothr-git        the git graph: history and its lanes, commit details, git actions, a repo watcher
+  mothr-github     GitHub through the gh CLI: sign-in state, auth helpers, workflow runs
   mothr-design     Design-mode document model, loader, file watcher, exporters, agent instructions
   mothr-skills     skill library: installs from GitHub, git, links and folders; skills.sh search
   mothr-terminal   terminals beside chats: the user's shell on a pty (alacritty_terminal), shared
@@ -447,9 +474,10 @@ The workflows' headers list the secrets they need; the `release` skill has the d
 ### Developer hooks
 
 - `MOTHR_HOME=<dir>`: isolated config and data.
+- `MOTHR_DEV_ACTIONS=open`: start the GitHub Actions popovers open (for screenshots).
 - `MOTHR_DEV_GRAPH=select`: the git graph selects a commit and its first file when it opens
   (`MOTHR_OPEN=graph`, or `project:<path>:@graph` for the repo page).
-- `MOTHR_OPEN=settings|remote|picker|resume|terminal|usage|latest|changes|designs|design|subagent|projects|workspaces|skills|graph`:
+- `MOTHR_OPEN=settings|remote|picker|resume|terminal|usage|latest|changes|designs|design|subagent|projects|workspaces|skills|agents|split|switcher|detach|graph`:
   open a view at startup (`MOTHR_OPEN_DELAY_MS` delays it). `resume:<agent id>:<session id>`
   resumes that past chat. `changes` opens the newest chat's Changes
   panel; `design` opens the newest design. `project:<path>[:<file>[:full]]` opens a repo, a
@@ -486,8 +514,8 @@ The workflows' headers list the secrets they need; the `release` skill has the d
 - Windows: the app, its updater and the installer's install layout were tried under Wine on
   Linux, not on real Windows, and no agent has been run on Windows yet. The installer and the
   app aren't code-signed.
-- Edit & resend and Steer need Claude Code. Other agents can queue messages or interrupt and
-  send, but they can't rewind or take input mid-turn.
+- Edit & resend needs Claude Code. The ACP agents can't rewind, and take steering messages
+  only between tool calls (they pause the turn and answer it, rather than reading it mid-turn).
 - Subagent tracking needs Claude Code. The ACP agents don't expose subagents in a form Mothr
   reads yet.
 - The ACP driver doesn't offer client-side terminals (`terminal: false`). Agents run commands
@@ -498,5 +526,5 @@ The workflows' headers list the secrets they need; the `release` skill has the d
 ## License
 
 Mothr is released under the [MIT License](LICENSE). Bundled third-party assets keep their own
-licenses: the Geist fonts (SIL OFL), Lucide icons (ISC) and the agent logos from Lobe Icons
+licenses: the Geist and JetBrains Mono fonts (SIL OFL), the Nerd Fonts symbols (MIT), Lucide icons (ISC) and the agent logos from Lobe Icons
 (MIT; the marks are their owners' trademarks); see the notices next to each.

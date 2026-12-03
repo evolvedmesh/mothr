@@ -548,6 +548,7 @@ impl ProjectBrowser {
                             })),
                     ),
             )
+            .children(crate::ui::github::actions_button("proj-actions", p.path.clone(), self.store.clone(), Anchor::BottomRight, cx))
             .child(
                 Button::new("proj-pin")
                     .ghost()

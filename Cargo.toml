@@ -15,6 +15,7 @@ mothr-agents = { path = "crates/mothr-agents" }
 mothr-projects = { path = "crates/mothr-projects" }
 mothr-usage = { path = "crates/mothr-usage" }
 mothr-git = { path = "crates/mothr-git" }
+mothr-github = { path = "crates/mothr-github" }
 mothr-design = { path = "crates/mothr-design" }
 mothr-remote = { path = "crates/mothr-remote" }
 mothr-hub = { path = "crates/mothr-hub" }
