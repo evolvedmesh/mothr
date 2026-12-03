@@ -341,7 +341,7 @@ fun UsageSheet(model: AppModel) {
                             Column(Modifier.weight(1f)) {
                                 Text(chat.summary.title, style = type.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    chat.models.firstOrNull { it.id == chat.model }?.name ?: chat.model ?: chat.summary.agent.name,
+                                    chat.modelName ?: chat.summary.agent.name,
                                     style = type.caption.copy(color = pal.textFaint),
                                 )
                             }

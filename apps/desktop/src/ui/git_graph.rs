@@ -426,21 +426,21 @@ impl GitGraph {
             let patch = cx
                 .background_executor()
                 .spawn(async move {
-                    match &what {
+                    let patch = match &what {
                         (None, _) => mothr_git::file_patch(&repo, PatchOf::WorkingTree, &c),
                         (Some(h), None) => mothr_git::file_patch(&repo, PatchOf::Commit(h), &c),
                         (Some(a), Some(b)) => mothr_git::file_patch(&repo, PatchOf::Between(a, b), &c),
-                    }
+                    };
+                    // Parsing a big patch takes a while too; keep it off the UI thread.
+                    patch.map(|p| if p.trim().is_empty() { None } else { Some(DiffFile::parse(&p)) })
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let Some(open) = this.detail.as_mut().and_then(|p| p.open.as_mut()).filter(|o| o.change == change) else { return };
                 match patch {
-                    Ok(p) if p.trim().is_empty() => open.error = Some(if change.binary { "Binary file".into() } else { "No textual changes".into() }),
-                    Ok(p) => match DiffFile::parse(&p) {
-                        Ok(files) => open.state = Some(cx.new(|cx| DiffState::new(files, cx))),
-                        Err(e) => open.error = Some(format!("Can't show this diff: {e}")),
-                    },
+                    Ok(None) => open.error = Some(if change.binary { "Binary file".into() } else { "No textual changes".into() }),
+                    Ok(Some(Ok(files))) => open.state = Some(cx.new(|cx| DiffState::new(files, cx))),
+                    Ok(Some(Err(e))) => open.error = Some(format!("Can't show this diff: {e}")),
                     Err(e) => open.error = Some(e.to_string()),
                 }
                 cx.notify();

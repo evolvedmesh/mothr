@@ -508,6 +508,7 @@ impl Store {
             // Only what the chat's model can run (Claude's auto mode needs a model with it).
             modes: permission_modes(m.agent, models, m.model.as_deref()).into_iter().map(mode_option).collect(),
             model: m.model.clone(),
+            model_name: m.model.as_deref().map(|id| mothr_core::model_name(models, id)),
             models: model_options(models),
             efforts: effort_options(&efforts),
             contexts: context_options(&contexts),

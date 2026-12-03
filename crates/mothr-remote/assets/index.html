@@ -796,7 +796,7 @@ function showUsage() {
   if (s) {
     const c = s.meta.context || {}, f = c.window_tokens ? c.used_tokens / c.window_tokens : 0;
     const ctx = c.window_tokens ? `${fmtTok(c.used_tokens)} / ${fmtTok(c.window_tokens)}` : c.used_tokens ? `${fmtTok(c.used_tokens)} tokens` : '—';
-    mine = `<div class="uprov"><div class="rowx">${badge(s.meta.agent, 's')}<div><b>This chat</b> <span style="color:var(--dim)">${esc(s.meta.model || '')}</span></div></div>
+    mine = `<div class="uprov"><div class="rowx">${badge(s.meta.agent, 's')}<div><b>This chat</b> <span style="color:var(--dim)">${esc(modelName(s.models, s.meta.model))}</span></div></div>
       <div class="uwin"><span>Context</span><b>${ctx}</b><div class="meter ${level(f)}"><i style="width:${Math.min(100, pct(f))}%"></i></div></div>
       ${c.credits != null ? `<div class="uwin"><span>AI credits used</span><b>${fmtCredits(c.credits)}</b></div>` : ''}
       ${c.cost_usd != null ? `<div class="uwin"><span>Session cost</span><b>$${c.cost_usd.toFixed(2)}</b></div>` : ''}</div>`;
@@ -856,7 +856,7 @@ function renderList() {
 }
 function rowHTML(s, showProject) {
   const m = s.meta, st = m.status.state;
-  const sub = [showProject ? projectName(m.project) : null, st === 'idle' ? null : STATUS[st] || st, m.model].filter(Boolean).join(' · ') || projectName(m.project);
+  const sub = [showProject ? projectName(m.project) : null, st === 'idle' ? null : STATUS[st] || st, modelName(s.models, m.model)].filter(Boolean).join(' · ') || projectName(m.project);
   return `<div class="row${m.unread ? ' unread' : ''}${S.current === m.id ? ' active' : ''}" data-act="open" data-sid="${m.id}">
     ${badge(m.agent, '', st)}
     <div class="row-main"><div class="row-title">${esc(m.title)}</div><div class="row-sub">${esc(sub)}</div></div>
@@ -913,6 +913,47 @@ function route() {
 }
 window.addEventListener('hashchange', route);
 function cur() { return S.current ? S.sessions.get(S.current) : null; }
+/** What to call a chat's model: its listed name, else a clean id (mirrors `model_name` in session.rs). */
+function modelName(models, id) {
+  if (!id) return '';
+  const bare = id.split('[')[0], m = (models || []).find((x) => x.id === id) || (models || []).find((x) => x.id === bare);
+  return m && m.name && m.name.trim() && m.name !== m.id ? m.name : prettyModelId(id);
+}
+/** "claude-sonnet-5-5" → "Sonnet 5.5", "gpt-5.1-codex" → "GPT-5.1-Codex" (mirrors `pretty_model_id`). */
+function prettyModelId(raw) {
+  const EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'none'];
+  let id = raw.split('[')[0].trim();
+  const parts = id.split('/').filter(Boolean);
+  if (parts.length > 1 && EFFORTS.includes(parts[parts.length - 1])) parts.pop();
+  id = parts.length ? parts[parts.length - 1] : id;
+  const a = id.indexOf('anthropic.');
+  if (a >= 0) id = id.slice(a + 'anthropic.'.length);
+  id = id.split(/[@:]/)[0];
+  const t = id.split(/[-_ ]/).filter(Boolean);
+  for (;;) {
+    const n = t.length, last = t[n - 1];
+    if (n > 1 && (/^\d{8}$/.test(last) || last === 'latest' || /^v\d+$/.test(last))) t.pop();
+    else if (n > 3 && /^\d{4}$/.test(t[n - 3]) && /^\d{2}$/.test(t[n - 2]) && /^\d{2}$/.test(last)) t.length = n - 3;
+    else break;
+  }
+  if (!t.length) return id;
+  const version = (x) => x.length <= 4 && /^[\d.]+$/.test(x), cap = (x) => x.charAt(0).toUpperCase() + x.slice(1);
+  const head = t[0].toLowerCase();
+  if (head === 'claude') {
+    const nums = t.slice(1).filter(version), words = t.slice(1).filter((x) => !version(x)).map(cap);
+    return (words.length ? words.join(' ') : 'Claude') + (nums.length ? ' ' + nums.join('.') : '');
+  }
+  if (head === 'gpt') return ['GPT'].concat(t.slice(1).map(cap)).join('-');
+  const out = [];
+  let prevNumber = false;
+  for (const x of t) {
+    const lower = x.toLowerCase();
+    if (version(x) && !x.includes('.') && x.length <= 2 && prevNumber && out.length) { out[out.length - 1] += '.' + x; continue; }
+    prevNumber = version(x) && !x.includes('.');
+    out.push(['glm', 'gpt', 'llm'].includes(lower) ? lower.toUpperCase() : /^o\d+$/.test(lower) ? lower : cap(x));
+  }
+  return out.join(' ');
+}
 /** The agent's modes less those the chat's model can't run (mirrors `permission_modes` in session.rs). */
 function chatModes(s) {
   const ms = s.models || [], info = ms.find((x) => x.id === s.meta.model) || ms.find((x) => x.id === 'default');
@@ -925,7 +966,7 @@ function renderChrome() {
   const m = s.meta, st = m.status.state, a = agentOf(m.agent);
   const statusTxt = st === 'error' ? `Error${m.status.message ? ': ' + m.status.message : ''}` : STATUS[st] || st;
   $('#shead').innerHTML = `<button class="iconbtn back" data-act="back" aria-label="Back">${ic('back')}</button>${badge(m.agent, 's', st)}
-    <div class="t" data-act="m-rename" data-sid="${m.id}"><div class="t1">${esc(m.title)}</div><div class="t2">${esc(projectName(m.project))}${m.model ? ' · ' + esc(m.model) : ''} · <span class="st-label ${st}">${esc(statusTxt)}</span></div></div>
+    <div class="t" data-act="m-rename" data-sid="${m.id}"><div class="t1">${esc(m.title)}</div><div class="t2">${esc(projectName(m.project))}${m.model ? ' · ' + esc(modelName(s.models, m.model)) : ''} · <span class="st-label ${st}">${esc(statusTxt)}</span></div></div>
     ${termButton(m.id)}<button class="iconbtn" data-act="menu" data-sid="${m.id}" aria-label="Actions">${ic('more')}</button>`;
   const sel = $('#mode'), offered = chatModes(s), modes = offered.includes(m.permission_mode) ? offered : offered.concat([m.permission_mode]);
   const opts = modes.map((x) => `<option value="${x}"${x === m.permission_mode ? ' selected' : ''}>${esc(MODES[x] || x)}</option>`).join('');

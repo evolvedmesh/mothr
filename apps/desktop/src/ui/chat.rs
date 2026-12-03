@@ -363,7 +363,8 @@ impl ChatView {
         let fingerprint = sessions.iter().fold(0u64, |acc, s| acc.rotate_left(7) ^ s.changes_fingerprint());
         if self.change_summary.0 != fingerprint {
             let changes: Vec<FileChange> = sessions.iter().flat_map(|s| s.file_changes()).collect();
-            self.change_summary = (fingerprint, ChangeSummary::of(&changes));
+            let summary = ChangeSummary::with_stats(&changes, |c| self.diffs.stats(&c.diffs));
+            self.change_summary = (fingerprint, summary);
         }
         self.change_summary.1
     }
@@ -1287,8 +1288,7 @@ impl ChatView {
             ToolStatus::Completed => icon("check").size(sz(14.)).text_color(theme.success).into_any_element(),
             ToolStatus::Failed => icon("x").size(sz(14.)).text_color(theme.danger).into_any_element(),
         };
-        let mut stats = DiffStats::default();
-        t.diffs.iter().for_each(|f| stats.add(f.stats()));
+        let stats = self.diffs.stats(&t.diffs);
         let inline_diff = (open && !t.diffs.is_empty()).then(|| self.diffs.element(&t.id, &t.diffs, cx));
         let pal = tokens::p(cx);
         let has_body = t.output.as_ref().is_some_and(|o| !o.trim().is_empty()) || !t.diffs.is_empty();
@@ -1370,8 +1370,7 @@ impl ChatView {
     /// A proposed edit: the diff, with the decision right under it.
     fn render_edit_review(&mut self, p: &PermissionRequest, cx: &mut Context<Self>) -> AnyElement {
         let pal = tokens::p(cx);
-        let mut stats = DiffStats::default();
-        p.diffs.iter().for_each(|d| stats.add(d.stats()));
+        let stats = self.diffs.stats(&p.diffs);
         let diff = self.diffs.element(&p.id, &p.diffs, cx);
         let first = &p.diffs[0];
         let name = first.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
