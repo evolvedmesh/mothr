@@ -125,6 +125,11 @@ fn greeting() -> &'static str {
 }
 
 impl Home {
+    /// Developer hook: put text in the box (MOTHR_PREFILL on the new-chat page).
+    pub fn prefill(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |i, cx| i.set_value(text.to_string(), window, cx));
+    }
+
     pub fn new(id: u64, store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)

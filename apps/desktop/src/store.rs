@@ -18,6 +18,8 @@ pub struct Store {
     pub project_count: Option<usize>,
     /// Hub's cached model lists per agent.
     pub agent_models: BTreeMap<AgentKind, Vec<ModelInfo>>,
+    /// Hub's remembered slash commands per agent (its own, not Mothr's skills).
+    pub agent_commands: BTreeMap<AgentKind, Vec<CommandInfo>>,
     /// In order; never empty once the hub has started.
     pub workspaces: Vec<Workspace>,
     /// The workspace on screen.
@@ -74,6 +76,7 @@ impl Store {
             project_count: None,
             warned: HashSet::new(),
             agent_models: BTreeMap::new(),
+            agent_commands: BTreeMap::new(),
             workspaces: vec![],
             active_workspace: None,
             skills: vec![],
@@ -98,6 +101,7 @@ impl Store {
         self.pinned = snap.pinned_projects;
         self.recent = snap.recent_projects;
         self.agent_models = snap.agent_models;
+        self.agent_commands = snap.agent_commands;
         self.workspaces = snap.workspaces;
         self.active_workspace = snap.active_workspace;
         self.skills = snap.skills;
@@ -167,6 +171,11 @@ impl Store {
             }
             HubEvent::AgentModels { agent, models } => {
                 self.agent_models.insert(agent, models);
+                cx.emit(StoreEvent::Changed);
+                cx.notify();
+            }
+            HubEvent::AgentCommands { agent, commands } => {
+                self.agent_commands.insert(agent, commands);
                 cx.emit(StoreEvent::Changed);
                 cx.notify();
             }
@@ -255,14 +264,17 @@ impl Store {
             .unwrap_or_default()
     }
 
-    /// Slash commands an agent reported in its most recent chat, with the skill library's.
+    /// Slash commands of an agent, with the skill library's: from its most recent chat that
+    /// reported any, else what the hub remembers (learned from earlier runs and a startup
+    /// probe), so a new chat's `/` menu has them before the agent has run.
     pub fn known_commands(&self, agent: AgentKind) -> Vec<CommandInfo> {
         let own = self
             .sessions
             .iter()
             .rev()
             .find(|s| s.meta.agent == agent && s.commands.iter().any(|c| !c.skill))
-            .map(|s| s.commands.clone())
+            .map(|s| s.commands.iter().filter(|c| !c.skill).cloned().collect())
+            .or_else(|| self.agent_commands.get(&agent).cloned())
             .unwrap_or_default();
         merge_skill_commands(&own, &self.skills)
     }
