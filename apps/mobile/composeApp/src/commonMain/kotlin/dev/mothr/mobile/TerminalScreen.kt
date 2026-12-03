@@ -1,5 +1,6 @@
 package dev.mothr.mobile
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
@@ -41,7 +43,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -50,10 +55,12 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import org.jetbrains.compose.resources.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -62,7 +69,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.mothr.client.TermSpanView
@@ -71,6 +78,9 @@ import dev.mothr.mobile.resources.Res
 import dev.mothr.mobile.resources.ic_arrow_left
 import dev.mothr.mobile.resources.ic_circle_alert
 import dev.mothr.mobile.resources.ic_refresh_cw
+import dev.mothr.mobile.resources.jetbrains_mono_bold
+import dev.mothr.mobile.resources.jetbrains_mono_regular
+import dev.mothr.mobile.resources.symbols_nerd_font_mono
 import kotlinx.coroutines.delay
 
 /**
@@ -166,8 +176,15 @@ private fun ExitedBanner(reason: String, onRestart: () -> Unit) {
 private fun TerminalGrid(term: TerminalView?, modifier: Modifier, onTap: () -> Unit, onFit: (Int, Int) -> Unit) {
     val p = pal
     val screenBg = p.codeBg
-    val style = type.mono.copy(fontSize = 12.sp, lineHeight = 16.sp, color = p.text)
-    val measurer = rememberTextMeasurer()
+    // JetBrains Mono has the box drawing, block and arrow glyphs full-screen programs use; the
+    // Nerd Font symbols cover prompt icons. Geist Mono has neither.
+    val regular = Font(Res.font.jetbrains_mono_regular, FontWeight.Normal)
+    val bold = Font(Res.font.jetbrains_mono_bold, FontWeight.Bold)
+    val symbols = Font(Res.font.symbols_nerd_font_mono, FontWeight.Normal)
+    val fonts = remember(regular, bold, symbols) { TermFonts(FontFamily(regular, bold), FontFamily(symbols)) }
+    // No ligatures: a cell is a cell.
+    val style = TextStyle(fontFamily = fonts.text, fontSize = 12.sp, lineHeight = 16.sp, color = p.text, fontFeatureSettings = "calt 0, liga 0")
+    val measurer = rememberTextMeasurer(cacheSize = 1024)
     // One cell: the advance of a monospace char and the distance between rows.
     val cell = remember(style, measurer) {
         val ten = measurer.measure("MMMMMMMMMM", style, softWrap = false)
@@ -198,7 +215,6 @@ private fun TerminalGrid(term: TerminalView?, modifier: Modifier, onTap: () -> U
             Text("Starting shell…", style = type.body.copy(color = p.textMuted), modifier = Modifier.align(Alignment.Center))
             return@BoxWithConstraints
         }
-        val text = remember(term, p) { screenText(term, p, alive) }
         val h = rememberScrollState()
         val v = rememberScrollState()
         // A screen bigger than the phone (sized by the desktop): keep the cursor in view.
@@ -208,11 +224,17 @@ private fun TerminalGrid(term: TerminalView?, modifier: Modifier, onTap: () -> U
             keepInView(v, term.cursorRow?.toInt(), cellH, viewH)
             keepInView(h, term.cursorCol?.toInt(), cellW, viewW)
         }
+        val screenRows = maxOf(term.rows.toInt(), term.lines.size)
+        val screenCols = term.cols.toInt()
         Box(Modifier.fillMaxSize().verticalScroll(v).horizontalScroll(h).padding(horizontal = padX, vertical = padY)) {
-            Text(text, style = style, softWrap = false)
+            Canvas(Modifier.size(with(density) { (cellW * screenCols).toDp() }, with(density) { (cellH * screenRows).toDp() })) {
+                drawScreen(term, p, alive, measurer, style, fonts, cellW, cellH, screenRows)
+            }
         }
     }
 }
+
+private class TermFonts(val text: FontFamily, val symbols: FontFamily)
 
 private suspend fun keepInView(scroll: ScrollState, index: Int?, size: Float, view: Float) {
     if (index == null || scroll.maxValue == 0) return
@@ -398,7 +420,10 @@ internal fun termColor(value: UInt, dark: Boolean): Color {
 
 private fun rgb(hex: Long) = Color(0xFF000000 or hex)
 
-private fun spanStyle(s: TermSpanView, p: Palette): SpanStyle {
+/** One styled piece of a row, in cells from the row's start. */
+private class Piece(val text: String, val fg: Color, val bg: Color?, val bold: Boolean, val italic: Boolean, val underline: Boolean)
+
+private fun pieceOf(s: TermSpanView, p: Palette, text: String = s.text): Piece {
     var fg = s.fg?.let { termColor(it, p.dark) } ?: p.text
     var bg = s.bg?.let { termColor(it, p.dark) }
     if (s.inverse) {
@@ -407,45 +432,120 @@ private fun spanStyle(s: TermSpanView, p: Palette): SpanStyle {
         bg = f
     }
     if (s.dim) fg = fg.copy(alpha = fg.alpha * 0.6f)
-    return SpanStyle(
-        color = fg,
-        background = bg ?: Color.Unspecified,
-        fontWeight = if (s.bold) FontWeight.Bold else null,
-        fontStyle = if (s.italic) FontStyle.Italic else null,
-        textDecoration = if (s.underline) TextDecoration.Underline else null,
-    )
+    return Piece(text, fg, bg, s.bold, s.italic, s.underline)
 }
 
-/** The whole screen as one string, a line per row, with the cursor cell drawn in. */
-private fun screenText(term: TerminalView, p: Palette, showCursor: Boolean): AnnotatedString = buildAnnotatedString {
-    val cursor = SpanStyle(color = p.onBrand, background = p.brand)
-    val rows = maxOf(term.rows.toInt(), term.lines.size)
-    val cursorRow = term.cursorRow?.toInt()
-    for (r in 0 until rows) {
-        if (r > 0) append('\n')
-        val cursorCol = if (showCursor && r == cursorRow) term.cursorCol?.toInt() else null
-        var drawn = cursorCol == null
-        var col = 0
-        for (s in term.lines.getOrNull(r)?.spans.orEmpty()) {
-            val style = spanStyle(s, p)
-            val at = if (drawn) null else charAtCell(s.text, cursorCol!! - col)
-            if (at != null) {
-                withStyle(style) { append(s.text.substring(0, at.first)) }
-                withStyle(cursor) { append(s.text.substring(at.first, at.last + 1)) }
-                withStyle(style) { append(s.text.substring(at.last + 1)) }
-                drawn = true
-            } else {
-                withStyle(style) { append(s.text) }
-            }
-            col += cells(s.text)
+/** A row as pieces, with the cursor cell cut out of it and drawn in the cursor's colors. */
+private fun rowPieces(term: TerminalView, r: Int, p: Palette, showCursor: Boolean): List<Piece> {
+    val cursorCol = if (showCursor && r == term.cursorRow?.toInt()) term.cursorCol?.toInt() else null
+    val cursor = { text: String -> Piece(text, p.onBrand, p.brand, false, false, false) }
+    val out = ArrayList<Piece>()
+    var drawn = cursorCol == null
+    var col = 0
+    for (s in term.lines.getOrNull(r)?.spans.orEmpty()) {
+        val at = if (drawn) null else charAtCell(s.text, cursorCol!! - col)
+        if (at != null) {
+            if (at.first > 0) out.add(pieceOf(s, p, s.text.substring(0, at.first)))
+            out.add(cursor(s.text.substring(at.first, at.last + 1)))
+            if (at.last + 1 < s.text.length) out.add(pieceOf(s, p, s.text.substring(at.last + 1)))
+            drawn = true
+        } else {
+            out.add(pieceOf(s, p))
         }
-        // The cursor past the end of the line (trailing blanks are left out).
-        if (!drawn && cursorCol != null) {
-            append(" ".repeat((cursorCol - col).coerceAtLeast(0)))
-            withStyle(cursor) { append(' ') }
+        col += cells(s.text)
+    }
+    // The cursor past the end of the line (trailing blanks are left out).
+    if (!drawn && cursorCol != null) {
+        val gap = (cursorCol - col).coerceAtLeast(0)
+        if (gap > 0) out.add(Piece(" ".repeat(gap), p.text, null, false, false, false))
+        out.add(cursor(" "))
+    }
+    return out
+}
+
+/**
+ * The whole screen, cell by cell. Chars the terminal font has are drawn in runs; the rest (icons,
+ * emoji, braille, symbols) one at a time, centered in their cells, so a glyph from a fallback
+ * font with another width can't push the rest of the row out of its columns.
+ */
+private fun DrawScope.drawScreen(
+    term: TerminalView,
+    p: Palette,
+    showCursor: Boolean,
+    measurer: TextMeasurer,
+    style: TextStyle,
+    fonts: TermFonts,
+    cellW: Float,
+    cellH: Float,
+    rows: Int,
+) {
+    // The Nerd Font's icons are as wide as they are tall: one em per cell.
+    val icon = style.copy(fontFamily = fonts.symbols, fontSize = cellW.toSp(), lineHeight = TextUnit.Unspecified)
+    for (r in 0 until rows) {
+        val y = r * cellH
+        var col = 0
+        for (piece in rowPieces(term, r, p, showCursor)) {
+            val width = cells(piece.text)
+            piece.bg?.let { drawRect(it, Offset(col * cellW, y), Size(width * cellW, cellH)) }
+            val base = style.copy(
+                color = piece.fg,
+                fontWeight = if (piece.bold) FontWeight.Bold else null,
+                fontStyle = if (piece.italic) FontStyle.Italic else null,
+                textDecoration = if (piece.underline) TextDecoration.Underline else null,
+            )
+            val run = StringBuilder()
+            var runCol = col
+            var c = col
+            // Drawn where it started; a run ends where a special char begins.
+            fun flush() {
+                if (run.isNotEmpty()) drawText(measurer, run.toString(), Offset(runCol * cellW, y), base, softWrap = false)
+                run.setLength(0)
+            }
+            var i = 0
+            while (i < piece.text.length) {
+                val (cp, len) = codePointAt(piece.text, i)
+                val w = cellWidth(cp)
+                val chars = piece.text.substring(i, i + len)
+                when {
+                    w == 0 -> if (run.isNotEmpty()) run.append(chars) else if (c > col) {
+                        // A combining mark after a special char: drawn on top of it.
+                        drawGlyph(measurer, chars, base, Offset((c - 1) * cellW, y), cellW, cellH, 1)
+                    }
+                    cp == ' '.code -> {
+                        if (run.isEmpty()) runCol = c
+                        run.append(chars)
+                    }
+                    isIcon(cp) -> {
+                        flush()
+                        drawGlyph(measurer, chars, base.copy(fontFamily = icon.fontFamily, fontSize = icon.fontSize, lineHeight = TextUnit.Unspecified), Offset(c * cellW, y), cellW, cellH, w)
+                    }
+                    inTerminalFont(cp) -> {
+                        if (run.isEmpty()) runCol = c
+                        run.append(chars)
+                    }
+                    else -> {
+                        flush()
+                        drawGlyph(measurer, chars, base.copy(lineHeight = TextUnit.Unspecified), Offset(c * cellW, y), cellW, cellH, w)
+                    }
+                }
+                c += w
+                i += len
+            }
+            flush()
+            col += width
         }
     }
 }
+
+/** One char (and its marks) centered in [cells] cells, and vertically in the row. */
+private fun DrawScope.drawGlyph(measurer: TextMeasurer, text: String, style: TextStyle, at: Offset, cellW: Float, cellH: Float, cells: Int) {
+    val layout = measurer.measure(text, style, softWrap = false)
+    val x = at.x + (cells * cellW - layout.size.width) / 2f
+    drawText(layout, topLeft = Offset(x, at.y + (cellH - layout.size.height) / 2f))
+}
+
+/** The Nerd Font's private-use icons. */
+private fun isIcon(cp: Int) = cp in 0xE000..0xF8FF || cp in 0xF0000..0xFFFFD
 
 /** The char range (start..end index) covering terminal cell [cell] of [text], or null if past it. */
 private fun charAtCell(text: String, cell: Int): IntRange? {
@@ -455,9 +555,16 @@ private fun charAtCell(text: String, cell: Int): IntRange? {
     while (i < text.length) {
         val (cp, len) = codePointAt(text, i)
         val w = cellWidth(cp)
-        if (cell < col + w) return i until i + len
+        // A mark belongs to the char before it.
+        if (w == 0) {
+            i += len
+            continue
+        }
+        var end = i + len
+        while (end < text.length && cellWidth(codePointAt(text, end).first) == 0) end += codePointAt(text, end).second
+        if (cell < col + w) return i until end
         col += w
-        i += len
+        i = end
     }
     return null
 }
@@ -481,10 +588,18 @@ private fun codePointAt(s: String, i: Int): Pair<Int, Int> {
     return Pair(c.code, 1)
 }
 
-/** Wide (two-cell) chars: CJK, Hangul, fullwidth forms and most emoji. */
-private fun cellWidth(cp: Int): Int = when (cp) {
-    in 0x1100..0x115F, in 0x2E80..0x303E, in 0x3041..0x33FF, in 0x3400..0x4DBF, in 0x4E00..0x9FFF,
+/** Cells a char takes: 0 for combining marks, 2 for CJK, Hangul, fullwidth forms and emoji. */
+internal fun cellWidth(cp: Int): Int = when (cp) {
+    in 0x0300..0x036F, in 0x1AB0..0x1AFF, in 0x1DC0..0x1DFF, in 0x200B..0x200F, in 0x20D0..0x20FF,
+    in 0xFE00..0xFE0F, in 0xFE20..0xFE2F, in 0xE0100..0xE01EF -> 0
+    in 0x1100..0x115F, in 0x231A..0x231B, in 0x23E9..0x23EC, 0x23F0, 0x23F3, in 0x25FD..0x25FE,
+    in 0x2614..0x2615, in 0x2648..0x2653, 0x267F, 0x2693, 0x26A1, in 0x26AA..0x26AB, in 0x26BD..0x26BE,
+    in 0x26C4..0x26C5, 0x26CE, 0x26D4, 0x26EA, in 0x26F2..0x26F3, 0x26F5, 0x26FA, 0x26FD, 0x2705,
+    in 0x270A..0x270B, 0x2728, 0x274C, 0x274E, in 0x2753..0x2755, 0x2757, in 0x2795..0x2797, 0x27B0, 0x27BF,
+    in 0x2B1B..0x2B1C, 0x2B50, 0x2B55,
+    in 0x2E80..0x303E, in 0x3041..0x33FF, in 0x3400..0x4DBF, in 0x4E00..0x9FFF,
     in 0xA000..0xA4CF, in 0xAC00..0xD7A3, in 0xF900..0xFAFF, in 0xFE30..0xFE4F, in 0xFF00..0xFF60,
-    in 0xFFE0..0xFFE6, in 0x1F300..0x1F64F, in 0x1F900..0x1F9FF, in 0x20000..0x3FFFD -> 2
+    in 0xFFE0..0xFFE6, in 0x1F300..0x1F64F, in 0x1F680..0x1F6FF, in 0x1F900..0x1F9FF, in 0x1FA70..0x1FAFF,
+    in 0x20000..0x3FFFD -> 2
     else -> 1
 }

@@ -483,5 +483,5 @@ The workflows' headers list the secrets they need; the `release` skill has the d
 ## License
 
 Mothr is released under the [MIT License](LICENSE). Bundled third-party assets keep their own
-licenses: the Geist fonts (SIL OFL), Lucide icons (ISC) and the agent logos from Lobe Icons
+licenses: the Geist and JetBrains Mono fonts (SIL OFL), the Nerd Fonts symbols (MIT), Lucide icons (ISC) and the agent logos from Lobe Icons
 (MIT; the marks are their owners' trademarks); see the notices next to each.
