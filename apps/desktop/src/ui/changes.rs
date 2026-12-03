@@ -50,12 +50,24 @@ impl Section {
     }
 }
 
+/// What the panel shows, built off the UI thread: line diffs of big edits take a while.
+struct Built {
+    sections: Vec<Section>,
+    files: Vec<DiffFile>,
+    summary: ChangeSummary,
+}
+
 pub struct ChangesPanel {
     id: SessionId,
     store: Entity<Store>,
     diff: Entity<DiffState>,
     sections: Rc<Vec<Section>>,
+    summary: ChangeSummary,
+    /// The changes the panel shows, or is building.
     fingerprint: Option<u64>,
+    /// Whether the first build has landed; until then the panel shows nothing rather than "No changes".
+    built: bool,
+    _build: Task<()>,
     /// Developer hook `MOTHR_DEV_REVIEW=accept|reject`: answer the first waiting edits.
     dev_review: Option<bool>,
     _subs: Vec<Subscription>,
@@ -70,7 +82,18 @@ impl ChangesPanel {
             cx.notify();
         })];
         let dev_review = std::env::var("MOTHR_DEV_REVIEW").ok().map(|v| v == "accept");
-        let mut this = Self { id, store, diff, sections: Rc::new(vec![]), fingerprint: None, dev_review, _subs: subs };
+        let mut this = Self {
+            id,
+            store,
+            diff,
+            sections: Rc::new(vec![]),
+            summary: ChangeSummary::default(),
+            fingerprint: None,
+            built: false,
+            _build: Task::ready(()),
+            dev_review,
+            _subs: subs,
+        };
         this.sync(cx);
         this
     }
@@ -95,37 +118,26 @@ impl ChangesPanel {
         for s in &sessions {
             changes.extend(s.file_changes().into_iter().map(|c| (s.meta.id, c)));
         }
-        // What needs a decision comes first, then the most recent work.
-        changes.reverse();
-        changes.sort_by_key(|(_, c)| !c.is_pending());
-        let mut sections = vec![];
-        let mut files = vec![];
-        for (session, change) in &changes {
-            let option = |o: Option<(&str, &PermissionOption)>| o.map(|(p, o)| (p.to_string(), o.id.clone()));
-            for (path, diffs) in change.files() {
-                let label = section_label(sections.len(), path);
-                let Some(file) = parse_section(&label, &diffs) else { continue };
-                let mut stats = DiffStats::default();
-                diffs.iter().for_each(|d| stats.add(d.stats()));
-                files.push(file);
-                sections.push(Section {
-                    label: label.into(),
-                    session: *session,
-                    path: path.to_path_buf(),
-                    stats,
-                    state: change.state.clone(),
-                    accept: option(change.accept_option()),
-                    reject: option(change.reject_option()),
-                });
-            }
-        }
+        self.fingerprint = Some(fingerprint);
+        // Replacing the task drops a build that a newer change made stale.
+        self._build = cx.spawn(async move |this, cx| {
+            let built = cx.background_executor().spawn(async move { build(changes) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.apply(built, cx);
+                cx.notify();
+            });
+        });
+    }
+
+    fn apply(&mut self, built: Built, cx: &mut Context<Self>) {
         // Edits that never reached the disk stay out of the way until asked for.
         let dropped: Vec<SharedString> =
-            sections.iter().filter(|s: &&Section| matches!(s.state, ChangeState::Rejected | ChangeState::Failed)).map(|s| s.label.clone()).collect();
-        self.sections = Rc::new(sections);
-        self.fingerprint = Some(fingerprint);
+            built.sections.iter().filter(|s| matches!(s.state, ChangeState::Rejected | ChangeState::Failed)).map(|s| s.label.clone()).collect();
+        self.sections = Rc::new(built.sections);
+        self.summary = built.summary;
+        self.built = true;
         self.diff.update(cx, |d, cx| {
-            d.set_files(files, cx);
+            d.set_files(built.files, cx);
             for label in &dropped {
                 d.set_file_collapsed(label, true, cx);
             }
@@ -309,6 +321,40 @@ impl ChangesPanel {
     }
 }
 
+/// Sections, parsed diffs and totals for `changes`: what needs a decision first, then the most
+/// recent work.
+fn build(mut changes: Vec<(SessionId, FileChange)>) -> Built {
+    changes.reverse();
+    changes.sort_by_key(|(_, c)| !c.is_pending());
+    let mut sections = vec![];
+    let mut files = vec![];
+    let mut change_stats: HashMap<&str, DiffStats> = HashMap::new();
+    for (session, change) in &changes {
+        let option = |o: Option<(&str, &PermissionOption)>| o.map(|(p, o)| (p.to_string(), o.id.clone()));
+        let mut total = DiffStats::default();
+        for (path, diffs) in change.files() {
+            let mut stats = DiffStats::default();
+            diffs.iter().for_each(|d| stats.add(d.stats()));
+            total.add(stats);
+            let label = section_label(sections.len(), path);
+            let Some(file) = parse_section(&label, &diffs) else { continue };
+            files.push(file);
+            sections.push(Section {
+                label: label.into(),
+                session: *session,
+                path: path.to_path_buf(),
+                stats,
+                state: change.state.clone(),
+                accept: option(change.accept_option()),
+                reject: option(change.reject_option()),
+            });
+        }
+        change_stats.insert(change.id.as_str(), total);
+    }
+    let summary = ChangeSummary::with_stats(changes.iter().map(|(_, c)| c), |c| change_stats.get(c.id.as_str()).copied().unwrap_or_else(|| c.stats()));
+    Built { sections, files, summary }
+}
+
 /// Icon and color for a change's state.
 fn state_mark(state: &ChangeState, pal: &tokens::Palette) -> (&'static str, Hsla) {
     match state {
@@ -337,8 +383,7 @@ impl Render for ChangesPanel {
         let Some(session) = store.session(self.id) else { return div().into_any_element() };
         let project = session.meta.project.clone();
         let mode = session.meta.permission_mode;
-        let changes: Vec<FileChange> = self.sessions(store).iter().flat_map(|s| s.file_changes()).collect();
-        let summary = ChangeSummary::of(&changes);
+        let summary = self.summary;
         if let Some(accept) = self.dev_review.take_if(|_| summary.pending > 0) {
             cx.defer_in(window, move |this, window, cx| this.respond_all(accept, window, cx));
         }
@@ -346,7 +391,9 @@ impl Render for ChangesPanel {
         let weak = cx.entity().downgrade();
         let header_project = project.clone();
 
-        let body = if self.sections.is_empty() {
+        let body = if !self.built {
+            div().flex_1().into_any_element()
+        } else if self.sections.is_empty() {
             div().flex_1().flex().items_center().justify_center().child(empty_state("file-diff", "No file changes yet", "Edits the agent makes in this chat will appear here.", cx)).into_any_element()
         } else {
             let diff = styled(Diff::new(&self.diff)).border_0().render_header(move |file: &DiffFile, _, cx: &mut App| {

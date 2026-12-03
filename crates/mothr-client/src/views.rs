@@ -188,6 +188,8 @@ pub struct ChatDetail {
     pub mode: ModeOption,
     pub modes: Vec<ModeOption>,
     pub model: Option<String>,
+    /// What to call [`Self::model`]: its listed name, else a clean version of its id.
+    pub model_name: Option<String>,
     pub models: Vec<ModelOption>,
     /// Reasoning levels the chat's model accepts (its listed entry, else the agent's default).
     pub efforts: Vec<ChoiceOption>,

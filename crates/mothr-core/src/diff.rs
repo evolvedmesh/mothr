@@ -11,9 +11,18 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Unchanged lines kept around each change in a patch.
 const CONTEXT_LINES: usize = 3;
+
+/// How long one line diff may refine its result. Past it the diff settles for a coarser but
+/// still correct answer, so rewriting a huge file can't stall the UI for seconds.
+const DIFF_TIMEOUT: Duration = Duration::from_millis(150);
+
+fn line_diff<'a>(old: &'a str, new: &'a str) -> TextDiff<'a, 'a, 'a, str> {
+    TextDiff::configure().timeout(DIFF_TIMEOUT).diff_lines(old, new)
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DiffStats {
@@ -37,7 +46,7 @@ impl FileDiff {
     pub fn stats(&self) -> DiffStats {
         let old = terminated(self.old_text.as_deref().unwrap_or(""));
         let new = terminated(&self.new_text);
-        let diff = TextDiff::from_lines(old.as_ref(), new.as_ref());
+        let diff = line_diff(old.as_ref(), new.as_ref());
         let mut stats = DiffStats::default();
         for change in diff.iter_all_changes() {
             match change.tag() {
@@ -48,6 +57,31 @@ impl FileDiff {
         }
         stats
     }
+
+    /// Hashes what tells versions of an edit apart without reading all of its text: path,
+    /// position, sizes and both ends of each side. Cheap enough to call on every render.
+    pub fn hash_shape<H: Hasher>(&self, h: &mut H) {
+        const EDGE: usize = 64;
+        let ends = |s: &str, h: &mut H| {
+            let b = s.as_bytes();
+            b.len().hash(h);
+            b[..b.len().min(EDGE)].hash(h);
+            b[b.len().saturating_sub(EDGE)..].hash(h);
+        };
+        self.path.hash(h);
+        self.start_line.hash(h);
+        self.old_text.is_some().hash(h);
+        ends(self.old_text.as_deref().unwrap_or(""), h);
+        ends(&self.new_text, h);
+    }
+}
+
+/// [`FileDiff::hash_shape`] over a list of edits.
+pub fn diffs_fingerprint(diffs: &[FileDiff]) -> u64 {
+    let mut h = DefaultHasher::new();
+    diffs.len().hash(&mut h);
+    diffs.iter().for_each(|d| d.hash_shape(&mut h));
+    h.finish()
 }
 
 /// A unified patch for edits to one file, labelled `label`.
@@ -67,7 +101,7 @@ pub fn unified_patch(label: &str, diffs: &[&FileDiff]) -> String {
     for d in ordered {
         let old = terminated(d.old_text.as_deref().unwrap_or(""));
         let new = terminated(&d.new_text);
-        let diff = TextDiff::from_lines(old.as_ref(), new.as_ref());
+        let diff = line_diff(old.as_ref(), new.as_ref());
         let mut base = d.start_line.map_or(next_old, |l| l.max(1) as usize);
         for group in diff.grouped_ops(CONTEXT_LINES) {
             let (Some(first), Some(last)) = (group.first(), group.last()) else { continue };
@@ -181,6 +215,11 @@ pub struct ChangeSummary {
 
 impl ChangeSummary {
     pub fn of<'a>(changes: impl IntoIterator<Item = &'a FileChange>) -> Self {
+        Self::with_stats(changes, FileChange::stats)
+    }
+
+    /// Like [`Self::of`], with each change's line counts from `stats` (a cache, say).
+    pub fn with_stats<'a>(changes: impl IntoIterator<Item = &'a FileChange>, mut stats: impl FnMut(&FileChange) -> DiffStats) -> Self {
         let mut files: HashSet<&PathBuf> = HashSet::new();
         let mut summary = ChangeSummary::default();
         for c in changes {
@@ -190,7 +229,7 @@ impl ChangeSummary {
             }
             summary.pending += usize::from(c.is_pending());
             files.extend(c.diffs.iter().map(|d| &d.path));
-            summary.stats.add(c.stats());
+            summary.stats.add(stats(c));
         }
         summary.files = files.len();
         summary
@@ -273,14 +312,7 @@ impl SessionState {
     /// Changes whenever [`Self::file_changes`] would, without comparing file contents.
     pub fn changes_fingerprint(&self) -> u64 {
         let mut h = DefaultHasher::new();
-        let hash_diffs = |diffs: &[FileDiff], h: &mut DefaultHasher| {
-            for d in diffs {
-                d.path.hash(h);
-                d.start_line.hash(h);
-                d.old_text.as_ref().map(String::len).hash(h);
-                d.new_text.len().hash(h);
-            }
-        };
+        let hash_diffs = |diffs: &[FileDiff], h: &mut DefaultHasher| diffs.iter().for_each(|d| d.hash_shape(h));
         for e in &self.entries {
             match e {
                 Entry::Tool(t) if !t.diffs.is_empty() => {

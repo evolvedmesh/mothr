@@ -166,7 +166,7 @@ private fun TopBar(model: AppModel, chat: ChatDetail?) {
                 } else {
                     StatusDot(s.status, 6.dp)
                     Text(
-                        listOf(s.statusLabel, s.projectName, chat.models.firstOrNull { it.id == chat.model }?.name ?: chat.model ?: s.agent.shortName).joinToString(" · "),
+                        listOf(s.statusLabel, s.projectName, chat.modelName ?: s.agent.shortName).joinToString(" · "),
                         style = type.caption.copy(color = pal.textFaint),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -893,7 +893,7 @@ private fun ChatSettings(model: AppModel, chat: ChatDetail) {
     if (chat.models.isEmpty()) return
     var open by remember { mutableStateOf(false) }
     val id = chat.summary.id
-    val name = chat.models.firstOrNull { it.id == chat.model }?.name ?: chat.model ?: "Default model"
+    val name = chat.modelName ?: "Default model"
     val label = listOfNotNull(
         name,
         chat.efforts.firstOrNull { it.id == chat.effort }?.label,

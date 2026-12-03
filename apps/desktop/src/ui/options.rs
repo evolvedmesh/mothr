@@ -12,7 +12,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use mothr_core::{AgentInstall, AgentKind, ChoiceInfo, ModelInfo, effort_label};
+use mothr_core::{AgentInstall, AgentKind, ChoiceInfo, ModelInfo, effort_label, model_name};
 use std::rc::Rc;
 
 /// What `model` can be set to; shared with the phone app through mothr-client.
@@ -50,8 +50,7 @@ pub enum Pick {
 
 impl RunSettings {
     fn model_name(&self) -> Option<String> {
-        let m = self.model.as_ref()?;
-        Some(self.models.iter().find(|x| &x.id == m).map(|x| x.name.clone()).unwrap_or_else(|| m.clone()))
+        Some(model_name(&self.models, self.model.as_ref()?))
     }
 
     fn context_label(&self) -> Option<String> {
@@ -148,7 +147,7 @@ fn panel(s: &RunSettings, pick: &OnPick, cx: &App) -> AnyElement {
         let id = m.id.clone();
         let tip = m.description.clone();
         models = models.child(
-            row(SharedString::from(format!("rs-model-{}", m.id)), None, m.name.clone(), s.model.as_deref() == Some(m.id.as_str()), &pal)
+            row(SharedString::from(format!("rs-model-{}", m.id)), None, model_name(&s.models, &m.id), s.model.as_deref() == Some(m.id.as_str()), &pal)
                 .when_some(tip, |r, tip| r.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)))
                 .on_click(move |_, window, cx| p(Pick::Model(Some(id.clone())), window, cx)),
         );
