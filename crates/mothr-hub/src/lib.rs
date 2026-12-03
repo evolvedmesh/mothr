@@ -16,6 +16,7 @@ use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc};
 
+mod github;
 mod skills;
 
 pub use mothr_skills::{POPULAR as POPULAR_SKILLS, SkillCatalog};
@@ -47,6 +48,7 @@ struct State {
     skills: Vec<Skill>,
     /// Skill installs running now.
     skills_installing: Vec<SkillSource>,
+    github: github::GithubState,
 }
 
 impl State {
@@ -77,6 +79,8 @@ pub struct Hub {
     terminals: Arc<mothr_terminal::Terminals>,
     /// Terminals with a new screen to send, and the wake-up for the task that sends them.
     terminals_dirty: Arc<(parking_lot::Mutex<HashSet<TerminalId>>, tokio::sync::Notify)>,
+    /// Wakes the GitHub poller early.
+    github_wake: tokio::sync::Notify,
 }
 
 impl Hub {
@@ -102,6 +106,7 @@ impl Hub {
             skills: mothr_skills::Library::default(),
             terminals,
             terminals_dirty,
+            github_wake: tokio::sync::Notify::new(),
         });
         hub.load_sessions();
         hub.load_models();
@@ -116,6 +121,8 @@ impl Hub {
         rt.spawn(async move { h.usage_loop().await });
         let h = hub.clone();
         rt.spawn(async move { h.terminal_loop().await });
+        let h = hub.clone();
+        rt.spawn(async move { h.github_loop().await });
         hub.rescan_agents();
         hub.rescan_projects();
         hub
@@ -1256,6 +1263,7 @@ impl Hub {
             skills: st.skills.clone(),
             skills_installing: st.skills_installing.clone(),
             terminals: self.terminals.screens(),
+            github: st.github.snapshot(),
         }
     }
 }
@@ -1476,6 +1484,10 @@ impl HubApi for Hub {
                 self.reload_skills();
             }
             AppCommand::RescanSkills => self.reload_skills(),
+            AppCommand::GithubRefresh { project } => self.github_refresh(project),
+            AppCommand::GithubSignIn => self.github_auth(mothr_github::AuthKind::SignIn)?,
+            AppCommand::GithubGrantAccess => self.github_auth(mothr_github::AuthKind::GrantAccess)?,
+            AppCommand::GithubCancelAuth => self.github_cancel_auth(),
         }
         Ok(None)
     }

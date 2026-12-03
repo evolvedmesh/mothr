@@ -163,6 +163,19 @@ pub enum AppCommand {
     TerminalRestart { id: crate::TerminalId },
     /// End the shell and forget the terminal.
     TerminalClose { id: crate::TerminalId },
+    /// Look at GitHub Actions now instead of at the next poll (and re-check the `gh` sign-in).
+    /// With `project`, also start watching that repo, as a view showing it does.
+    GithubRefresh {
+        #[serde(default)]
+        project: Option<PathBuf>,
+    },
+    /// Sign in to GitHub with `gh auth login --web`. The one-time code comes as
+    /// [`HubEvent::GithubAuth`].
+    GithubSignIn,
+    /// Ask GitHub for the access Mothr is missing (`gh auth refresh`); same flow as sign-in.
+    GithubGrantAccess,
+    /// Stop waiting for a sign-in.
+    GithubCancelAuth,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -192,6 +205,12 @@ pub enum HubEvent {
     Terminal { screen: Box<crate::TerminalScreen> },
     /// A terminal was closed.
     TerminalClosed { id: crate::TerminalId },
+    /// The `gh` CLI's state changed. Anything but ready also empties the runs of every repo.
+    GithubStatus { status: crate::GithubStatus },
+    /// The workflow runs of a repo (replaces what was shown for `repo.project`).
+    Github { repo: crate::RepoRuns },
+    /// A sign-in is waiting for the user in the browser, or finished (`None`).
+    GithubAuth { flow: Option<crate::GithubAuthFlow> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -222,6 +241,9 @@ pub struct HubSnapshot {
     /// The terminals open now.
     #[serde(default)]
     pub terminals: Vec<crate::TerminalScreen>,
+    /// `gh` state and the workflow runs of the repos Mothr watches.
+    #[serde(default)]
+    pub github: crate::GithubSnapshot,
 }
 
 /// Everything queued on `rx` now, or `None` if it fell behind and lost events.
