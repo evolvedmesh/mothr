@@ -919,6 +919,23 @@ impl Render for SettingsView {
                             h_flex()
                                 .gap_3()
                                 .items_center()
+                                .child(div().w(sz(220.)).flex_none().text_sm().child("Chat detail"))
+                                .children(ChatDetail::ALL.map(|d| {
+                                    Button::new(ElementId::Name(format!("detail-{}", d.label()).into()))
+                                        .small()
+                                        .label(d.label())
+                                        .map(|b| if s.chat_detail == d { b.primary() } else { b.outline() })
+                                        .on_click(cx.listener(move |this, _, _, cx| this.update(cx, |s| s.chat_detail = d)))
+                                }))
+                                .child(div().min_w_0().text_xs().text_color(tokens::p(cx).text_faint).child(match s.chat_detail {
+                                    ChatDetail::Compact => "Finished tool calls fold into one line; click it to see them",
+                                    ChatDetail::Full => "Every tool call and command on its own line",
+                                })),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_3()
+                                .items_center()
                                 .child(div().w(sz(220.)).text_sm().child("Warn at limit usage"))
                                 .children([0.7f32, 0.8, 0.9].map(|t| {
                                     let sel = (s.warn_threshold - t).abs() < 0.01;

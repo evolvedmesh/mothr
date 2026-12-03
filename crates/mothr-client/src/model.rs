@@ -502,6 +502,8 @@ impl Store {
             subs.sort_by_key(|c| c.meta.created_at);
             subs.into_iter().map(|c| self.summary(c)).collect()
         };
+        let entries: Vec<EntryView> = transcript.map(|t| t.entries.iter().map(entry_view).collect()).unwrap_or_default();
+        let steps = transcript.map(|t| steps_views(&t.entries, &entries)).unwrap_or_default();
         Some(ChatDetail {
             summary: self.summary(s),
             mode: mode_option(m.permission_mode),
@@ -521,7 +523,8 @@ impl Store {
                 .map(|c| CommandView { name: c.name.clone(), description: c.description.clone(), hint: c.hint.clone() })
                 .collect(),
             queue: m.queue.iter().map(|q| QueuedView { id: q.id.clone(), text: q.text.clone() }).collect(),
-            entries: transcript.map(|t| t.entries.iter().map(entry_view).collect()).unwrap_or_default(),
+            entries,
+            steps,
             loading: transcript.is_none(),
             has_earlier: matches!(self.shown.get(&id), Some(Some(_))),
             context_fraction: ctx.fraction(),
@@ -857,6 +860,27 @@ fn tool_kind(k: ToolKind) -> &'static str {
         ToolKind::Task => "task",
         ToolKind::Other => "other",
     }
+}
+
+/// The runs of finished tool calls in `entries` (whose views are `views`) that fold.
+pub fn steps_views(entries: &[Entry], views: &[EntryView]) -> Vec<StepsView> {
+    mothr_core::fold_steps(entries)
+        .into_iter()
+        .filter_map(|f| match f {
+            mothr_core::Fold::Steps(s) => Some(s),
+            mothr_core::Fold::Entry(_) => None,
+        })
+        .map(|s| {
+            let (mut added, mut removed) = (0, 0);
+            for v in &views[s.entries.clone()] {
+                if let EntryView::Tool { added: a, removed: r, .. } = v {
+                    added += a;
+                    removed += r;
+                }
+            }
+            StepsView { id: s.id, first: s.entries.start as u32, count: s.entries.len() as u32, label: s.counts.label(), added, removed }
+        })
+        .collect()
 }
 
 pub fn entry_view(e: &Entry) -> EntryView {

@@ -579,6 +579,9 @@ fn demo_sessions() -> Vec<SessionState> {
             PlanItem { content: "Write the server".into(), status: PlanStatus::InProgress },
             PlanItem { content: "Write the web client".into(), status: PlanStatus::Pending },
         ] },
+        // Finished calls in a row: compact chats fold them into one line.
+        Entry::Tool(ToolCall { id: "r1".into(), name: "Read".into(), title: "Read src/hub.rs".into(), kind: ToolKind::Read, status: ToolStatus::Completed, input: Some("src/hub.rs".into()), output: None, diffs: vec![], locations: vec!["src/hub.rs".into()] }),
+        Entry::Tool(ToolCall { id: "r2".into(), name: "Bash".into(), title: "cargo tree".into(), kind: ToolKind::Execute, status: ToolStatus::Completed, input: Some("cargo tree -p axum --depth 1".into()), output: Some("axum v0.8.4".into()), diffs: vec![], locations: vec![] }),
         Entry::Tool(ToolCall { id: "t1".into(), name: "Edit".into(), title: "Edit src/lib.rs".into(), kind: ToolKind::Edit, status: ToolStatus::Completed, input: Some("src/lib.rs".into()), output: None,
             diffs: vec![FileDiff { path: "src/lib.rs".into(), old_text: Some("fn a() {}\nfn b() {}\nfn c() {}".into()), new_text: "fn a() {}\nfn b() -> u8 { 1 }\nfn c() {}\nfn d() {}".into(), start_line: None }], locations: vec![] }),
         Entry::Tool(ToolCall { id: "t2".into(), name: "Bash".into(), title: "cargo test".into(), kind: ToolKind::Execute, status: ToolStatus::Failed, input: Some("cargo test -p mothr-remote".into()), output: Some("error[E0308]: mismatched types\n  --> src/lib.rs:2:20".into()), diffs: vec![], locations: vec![] }),
