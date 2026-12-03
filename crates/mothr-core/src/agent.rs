@@ -110,6 +110,12 @@ impl AgentKind {
         true
     }
 
+    /// The agent titles its chats itself, so Mothr doesn't generate a title. (Every agent's own
+    /// title replaces Mothr's; this only saves generating one that would be replaced.)
+    pub fn titles_chats(self) -> bool {
+        matches!(self, AgentKind::ClaudeCode)
+    }
+
     /// Sent messages can be edited: the conversation (and files) rewind and the edit is resent.
     pub fn supports_edit(self) -> bool {
         matches!(self, AgentKind::ClaudeCode)

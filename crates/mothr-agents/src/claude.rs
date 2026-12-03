@@ -97,6 +97,11 @@ struct Driver {
     working: bool,
     /// The CLI's own commands and skills; a library skill of the same name gives way to them.
     native: HashSet<String>,
+    /// Claude Code's own session id (it changes when a resume forks the conversation).
+    session_id: Option<String>,
+    /// The title Claude Code gave the chat, as last reported, and when to look for it next.
+    title: Option<String>,
+    title_due: Option<tokio::time::Instant>,
 }
 
 pub async fn run(program: PathBuf, spec: SessionSpec, mut commands: mpsc::UnboundedReceiver<SessionCommand>, out: OutputTx) {
@@ -213,12 +218,22 @@ pub async fn run(program: PathBuf, spec: SessionSpec, mut commands: mpsc::Unboun
         usage: ContextUsage::default(),
         working: false,
         native: HashSet::new(),
+        session_id: None,
+        title: None,
+        title_due: None,
     };
     d.control(json!({"subtype": "initialize", "hooks": null}), Pending::Init);
 
     let mut lines = BufReader::new(stdout).lines();
     loop {
+        let title_due = d.title_due;
         tokio::select! {
+            _ = async {
+                match title_due {
+                    Some(t) => tokio::time::sleep_until(t).await,
+                    None => std::future::pending().await,
+                }
+            } => d.title_tick(),
             line = lines.next_line() => match line {
                 Ok(Some(l)) if !l.trim().is_empty() => match parse_traced(&l) {
                     Ok(v) => d.on_message(v),
@@ -293,7 +308,31 @@ impl Driver {
         self.send(json!({"type": "control_response", "response": {"subtype": "error", "request_id": request_id, "error": error}}));
     }
 
+    /// Report the title Claude Code gave the chat when it's new. Claude Code only writes the
+    /// titles it generates into its transcript, so read them from there.
+    fn look_for_title(&mut self) {
+        self.title_due = None;
+        let Some(sid) = &self.session_id else { return };
+        let title = crate::history::claude_title(sid, &self.spec.cwd);
+        if let Some(t) = title
+            && self.title.as_ref() != Some(&t) {
+                self.title = Some(t.clone());
+                self.em.emit(SessionEvent::Title { title: t });
+            }
+    }
+
+    /// The title is written a few seconds into the first turn: look again while there's none.
+    fn title_tick(&mut self) {
+        self.look_for_title();
+        if self.title.is_none() && self.working {
+            self.title_due = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(3));
+        }
+    }
+
     fn set_working(&mut self, w: bool) {
+        if w && self.title.is_none() && self.title_due.is_none() {
+            self.title_due = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(3));
+        }
         if self.working != w {
             self.working = w;
             self.em.emit(SessionEvent::Status { status: if w { SessionStatus::Working } else { SessionStatus::Idle } });
@@ -694,8 +733,15 @@ impl Driver {
                     self.mode = m;
                     self.em.emit(SessionEvent::Mode { mode: m });
                 }
+                let sid = v["session_id"].as_str().map(str::to_string);
+                if sid.is_some() && sid != self.session_id {
+                    self.session_id = sid.clone();
+                    // A resumed chat already has the title its transcript holds; only a new one
+                    // is news.
+                    self.title = self.session_id.as_deref().and_then(|s| crate::history::claude_title(s, &self.spec.cwd));
+                }
                 self.em.emit(SessionEvent::Ready {
-                    agent_session_id: v["session_id"].as_str().map(str::to_string),
+                    agent_session_id: sid,
                     model: self.model.clone(),
                     models: vec![],
                     modes: vec![],
@@ -748,6 +794,7 @@ impl Driver {
             "compact_boundary" => self.em.notice(NoticeLevel::Info, "Conversation compacted to free up context"),
             "session_title_changed" => {
                 if let Some(t) = v["title"].as_str() {
+                    self.title = Some(t.to_string());
                     self.em.emit(SessionEvent::Title { title: t.to_string() });
                 }
             }
@@ -1003,6 +1050,11 @@ impl Driver {
         });
         self.blocks.clear();
         self.set_working(false);
+        self.look_for_title();
+        // A short first turn can end before its title is written.
+        if self.title.is_none() {
+            self.title_due = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(5));
+        }
     }
 }
 
