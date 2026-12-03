@@ -475,7 +475,7 @@ function applyPartial(st, ev, unloaded) {
   if (ev.event === 'append_text' && changing.includes(ev.entry_id)) return [];
   if (ev.event === 'title' && unloaded.first_prompt != null) {
     st.meta.updated_at = new Date().toISOString();
-    if (!st.meta.titled && !echoes(unloaded.first_prompt, ev.title)) st.meta.title = ev.title;
+    if (!st.meta.renamed && !echoes(unloaded.first_prompt, ev.title)) { st.meta.title = ev.title; st.meta.titled = true; }
     return [];
   }
   if (ev.event === 'truncate' && findPos(st, ev.from_entry_id) <= 0) { st.entries = []; return null; }
@@ -535,8 +535,9 @@ function applyEvent(st, ev) {
     case 'model': m.model = ev.model; return [];
     case 'options': m.effort = ev.effort != null ? ev.effort : null; m.context_limit = ev.context != null ? ev.context : null; return [];
     case 'title': {
-      // Mothr's own title wins, and so does anything better than echoing the prompt.
-      if (!m.titled && !echoes(firstPrompt(st), ev.title)) m.title = ev.title;
+      // The agent's title wins over Mothr's, unless the user named the chat or the agent only
+      // echoes the prompt.
+      if (!m.renamed && !echoes(firstPrompt(st), ev.title)) { m.title = ev.title; m.titled = true; }
       return [];
     }
     case 'remote_control': m.remote_control = ev.state; return [];

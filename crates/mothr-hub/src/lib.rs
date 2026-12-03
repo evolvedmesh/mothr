@@ -752,10 +752,14 @@ impl Hub {
             _ => None,
         };
         let title = s.meta.title.clone();
-        // The first message of a chat gets a generated title.
+        // The first message of a chat gets a generated title, until the agent gives its own.
         let titling = match &event {
             SessionEvent::Upsert { entry: Entry::User { text, .. } }
-                if !s.meta.titled && s.meta.parent.is_none() && s.meta.kind == SessionKind::Chat && s.entries.iter().filter(|e| matches!(e, Entry::User { .. })).count() == 1 =>
+                if !s.meta.titled
+                    && !s.meta.agent.titles_chats()
+                    && s.meta.parent.is_none()
+                    && s.meta.kind == SessionKind::Chat
+                    && s.entries.iter().filter(|e| matches!(e, Entry::User { .. })).count() == 1 =>
             {
                 Some(text.clone())
             }
@@ -1444,6 +1448,7 @@ impl HubApi for Hub {
             AppCommand::Rename { id, title } => self.update_meta(id, |m| {
                 m.title = title;
                 m.titled = true;
+                m.renamed = true;
             })?,
             AppCommand::SetExtraProjects { id, projects } => self.set_extra_projects(id, projects)?,
             AppCommand::PinSession { id, pinned } => self.update_meta(id, |m| m.pinned = pinned)?,

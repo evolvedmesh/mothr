@@ -155,23 +155,45 @@ fn claude_chat(path: &Path) -> Option<PastChat> {
     let (head, tail) = head_tail(path, 96 * 1024)?;
     let mut cwd = None;
     let mut prompt = None;
-    let mut title = None;
     for line in head.lines().chain(tail.lines()) {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         if cwd.is_none() {
             cwd = v["cwd"].as_str().map(PathBuf::from);
         }
+        if prompt.is_none() && v["type"] == "user" && v["isSidechain"] != true && v["isMeta"] != true {
+            prompt = user_text(&v["message"]["content"]);
+        }
+    }
+    let title = claude_title_in(&head, &tail).or(prompt)?;
+    Some(PastChat { agent: AgentKind::ClaudeCode, id, cwd: cwd?, title: clean_title(&title), updated_at: mtime(path), chat: None })
+}
+
+/// The title Claude Code gave a transcript: the last one written, one the user set beating a
+/// generated one.
+fn claude_title_in(head: &str, tail: &str) -> Option<String> {
+    let mut title: Option<(u8, String)> = None;
+    for line in head.lines().chain(tail.lines()) {
+        // Skip parsing the (many, long) message lines.
+        if !line.contains("title\"") && !line.contains("\"summary\"") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         match v["type"].as_str().unwrap_or("") {
-            // The last title written wins; one the user set beats a generated one.
             "custom-title" => title = v["customTitle"].as_str().map(|t| (2, t.to_string())).or(title),
             "ai-title" if title.as_ref().is_none_or(|t| t.0 <= 1) => title = v["aiTitle"].as_str().map(|t| (1, t.to_string())).or(title),
             "summary" if title.is_none() => title = v["summary"].as_str().map(|t| (0, t.to_string())),
-            "user" if prompt.is_none() && v["isSidechain"] != true && v["isMeta"] != true => prompt = user_text(&v["message"]["content"]),
             _ => {}
         }
     }
-    let title = title.map(|t| t.1).or(prompt)?;
-    Some(PastChat { agent: AgentKind::ClaudeCode, id, cwd: cwd?, title: clean_title(&title), updated_at: mtime(path), chat: None })
+    title.map(|t| t.1).filter(|t| !t.trim().is_empty())
+}
+
+/// The title Claude Code gave a session, read from its transcript (Claude Code doesn't report
+/// the titles it generates over stream-json).
+pub fn claude_title(session_id: &str, cwd: &Path) -> Option<String> {
+    let path = claude_transcript_path(session_id, cwd)?;
+    let (head, tail) = head_tail(&path, 96 * 1024)?;
+    claude_title_in(&head, &tail).map(|t| clean_title(&t))
 }
 
 /// The text the user typed in a transcript message, if it's a typed message at all (not a
@@ -524,6 +546,17 @@ mod tests {
         assert_eq!(clean_title("  fix the build\nand more"), "fix the build");
         assert_eq!(clean_title("[Mothr] Skills: …"), "Untitled chat");
         assert_eq!(clean_title(""), "Untitled chat");
+    }
+
+    #[test]
+    fn claude_titles_prefer_the_users_then_the_latest() {
+        let ai = |t: &str| format!(r#"{{"type":"ai-title","aiTitle":"{t}","sessionId":"s"}}"#);
+        let user = r#"{"type":"user","message":{"role":"user","content":"title\" summary"}}"#;
+        assert_eq!(claude_title_in(&format!("{user}\n{}", ai("Binary search tree")), ""), Some("Binary search tree".into()));
+        assert_eq!(claude_title_in(&ai("Old"), &ai("New")), Some("New".into()));
+        let custom = r#"{"type":"custom-title","customTitle":"Mine","sessionId":"s"}"#;
+        assert_eq!(claude_title_in(custom, &ai("Generated")), Some("Mine".into()));
+        assert_eq!(claude_title_in(user, ""), None);
     }
 
     #[test]

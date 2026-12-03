@@ -271,9 +271,14 @@ pub struct SessionMeta {
     /// Context window choice, a [`ChoiceInfo::id`] (None = the agent's default).
     #[serde(default)]
     pub context_limit: Option<String>,
-    /// The title was written by Mothr (generated or renamed), so agent titles don't replace it.
+    /// The chat has a title of its own (the agent's, Mothr's generated one or the user's), so
+    /// Mothr doesn't generate one.
     #[serde(default)]
     pub titled: bool,
+    /// The user named the chat: nothing retitles it. Otherwise the agent's own title replaces
+    /// whatever the chat was called.
+    #[serde(default)]
+    pub renamed: bool,
     /// The agent's own session id (for resume / load).
     pub agent_session_id: Option<String>,
     pub pinned: bool,
@@ -364,6 +369,7 @@ impl SessionMeta {
             effort: None,
             context_limit: None,
             titled: false,
+            renamed: false,
             agent_session_id: None,
             pinned: false,
             group: None,
@@ -933,8 +939,9 @@ impl SessionState {
             // The first message is up there too.
             SessionEvent::Title { title } if unloaded.first_prompt.is_some() => {
                 self.meta.updated_at = Utc::now();
-                if !self.meta.titled && !unloaded.first_prompt.as_deref().is_some_and(|p| echoes(p, title)) {
+                if !self.meta.renamed && !unloaded.first_prompt.as_deref().is_some_and(|p| echoes(p, title)) {
                     self.meta.title = title.clone();
+                    self.meta.titled = true;
                 }
             }
             // Cut at or above the oldest entry held: nothing to continue from is left.
@@ -1080,9 +1087,11 @@ impl SessionState {
                 false
             }
             SessionEvent::Title { title } => {
-                // Mothr's own title wins, and so does anything better than echoing the prompt.
-                if !self.meta.titled && !self.echoes_first_prompt(title) {
+                // The agent's title wins over Mothr's, unless the user named the chat or the agent
+                // only echoes the prompt.
+                if !self.meta.renamed && !self.echoes_first_prompt(title) {
                     self.meta.title = title.clone();
+                    self.meta.titled = true;
                 }
                 false
             }
@@ -1330,16 +1339,33 @@ mod tests {
         s.apply(&SessionEvent::Upsert {
             entry: Entry::User { id: "u".into(), text: "Fix the login bug please".into(), attachments: vec![], at: chrono::Utc::now(), agent_ref: None, prev_ref: None },
         });
+        // Mothr's generated title stays when the agent only echoes the prompt…
         s.meta.title = "Login redirect loop".into();
         s.meta.titled = true;
         s.apply(&SessionEvent::Title { title: "Fix the login bug please".into() });
-        assert_eq!(s.meta.title, "Login redirect loop");
-        // Without a generated title, a real agent title is taken but an echo isn't.
-        s.meta.titled = false;
         s.apply(&SessionEvent::Title { title: "Fix the login…".into() });
         assert_eq!(s.meta.title, "Login redirect loop");
+        // …and gives way to a title the agent chose.
         s.apply(&SessionEvent::Title { title: "Auth redirect fix".into() });
         assert_eq!(s.meta.title, "Auth redirect fix");
+    }
+
+    #[test]
+    fn a_renamed_chat_keeps_its_name() {
+        let mut s = state();
+        s.meta.title = "My login work".into();
+        s.meta.titled = true;
+        s.meta.renamed = true;
+        s.apply(&SessionEvent::Title { title: "Auth redirect fix".into() });
+        assert_eq!(s.meta.title, "My login work");
+    }
+
+    #[test]
+    fn an_agent_title_stops_mothr_titling_the_chat() {
+        let mut s = state();
+        s.apply(&SessionEvent::Title { title: "Auth redirect fix".into() });
+        assert_eq!(s.meta.title, "Auth redirect fix");
+        assert!(s.meta.titled && !s.meta.renamed);
     }
 
     #[test]
