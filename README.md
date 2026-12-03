@@ -161,7 +161,12 @@ background so they're ready to install.
 - **Orchestrator chats and subagents.** When an agent spawns subagents (Claude Code's
   Agent/Task tool), the chat is marked as an orchestrator:
   - the sidebar shows a running/total pill, with each subagent nested beneath it
-  - the chat header shows a live subagent strip
+  - the chat header shows one chip with how many subagents run, finished and wait for you;
+    clicking it replaces the transcript with a map: the orchestrator on the left, its
+    subagents as cards on a canvas you drag around (or scroll). Waiting agents come first,
+    then running ones, then finished ones, folded to a title until you unfold them. A card
+    shows the agent's type, its task, its latest message, what it is waiting for, its tools
+    and tokens, and has Stop and Open chat
   - every subagent opens as a normal chat with its own transcript; there you can approve its
     tool requests, answer its questions, or stop it
 - **Working with messages**:
@@ -434,7 +439,7 @@ The workflows' headers list the secrets they need; the `release` skill has the d
 ### Developer hooks
 
 - `MOTHR_HOME=<dir>`: isolated config and data.
-- `MOTHR_OPEN=settings|remote|picker|resume|terminal|usage|latest|changes|designs|design|subagent|projects|workspaces|skills`:
+- `MOTHR_OPEN=settings|remote|picker|resume|terminal|usage|latest|changes|designs|design|subagent|projects|workspaces|skills|agents`:
   open a view at startup (`MOTHR_OPEN_DELAY_MS` delays it). `resume:<agent id>:<session id>`
   resumes that past chat. `changes` opens the newest chat's Changes
   panel; `design` opens the newest design. `project:<path>[:<file>[:full]]` opens a repo, a
