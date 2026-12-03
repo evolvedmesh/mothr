@@ -39,6 +39,10 @@ pub enum ChatEvent {
     Open(SessionId),
     /// Pick another project for this chat to work across.
     AddProject(SessionId),
+    /// Close this chat's side pane.
+    ClosePane(SessionId),
+    /// Move this chat to a window of its own.
+    Detach(SessionId),
 }
 
 impl EventEmitter<ChatEvent> for ChatView {}
@@ -90,6 +94,8 @@ pub struct ChatView {
     /// Created the first time the Changes panel opens.
     changes: Option<Entity<ChangesPanel>>,
     changes_open: bool,
+    /// Shown beside another chat, in a side pane.
+    pane: bool,
     /// The subagent map, created the first time it opens; it takes the transcript's place.
     agent_map: Option<Entity<AgentMap>>,
     agents_open: bool,
@@ -182,6 +188,7 @@ impl ChatView {
             diffs: InlineDiffs::default(),
             changes: None,
             changes_open: false,
+            pane: false,
             agent_map: None,
             agents_open: false,
             terminal: None,
@@ -224,7 +231,19 @@ impl ChatView {
         self.input.update(cx, |i, cx| i.focus(window, cx));
     }
 
-    /// Show or hide the terminal (its shell keeps running while hidden).
+    /// Whether the composer (or anything in the chat's input) has the keyboard.
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.input.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    /// This chat is shown in a side pane, with a button to close it.
+    pub fn set_pane(&mut self, pane: bool, cx: &mut Context<Self>) {
+        if self.pane != pane {
+            self.pane = pane;
+            cx.notify();
+        }
+    }
+
     /// Show the subagent map in place of the transcript, or go back to the transcript.
     pub fn set_agents_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.agents_open = open;
@@ -239,6 +258,7 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Show or hide the terminal (its shell keeps running while hidden).
     pub fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_terminal_open(!self.terminal_open, window, cx);
     }
@@ -653,6 +673,8 @@ impl ChatView {
         let changes_open = self.changes_open;
         let terminal_open = self.terminal_open;
         let tool = |id: &'static str| Button::new(id).ghost().small().h(sz(26.)).min_w(sz(28.));
+        let pane = self.pane;
+        let me = cx.entity().downgrade();
 
         h_flex()
             .flex_none()
@@ -663,6 +685,9 @@ impl ChatView {
             .border_1()
             .border_color(pal.border)
             .bg(pal.surface_hover.opacity(0.35))
+            .when(pane, |el| {
+                el.child(tool("close-pane").icon(icon("x")).tooltip("Close this pane  (Ctrl+Alt+W)").on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::ClosePane(id)))))
+            })
             .when_some(changes, |el, c| {
                 let waiting = c.pending > 0;
                 el.child(
@@ -712,10 +737,14 @@ impl ChatView {
             .child(tool("more").icon(icon("ellipsis")).tooltip("Chat options").dropdown_menu(move |menu, _, _| {
                 let (s1, s2, s3) = (store.clone(), store.clone(), store.clone());
                 let project = project.clone();
+                let me = me.clone();
                 menu.item(PopupMenuItem::new(if pinned { "Unpin chat" } else { "Pin chat" }).icon(icon("pin")).on_click(move |_, w, cx| {
                     s1.update(cx, |s, cx| {
                         s.dispatch(AppCommand::PinSession { id, pinned: !pinned }, w, cx);
                     });
+                }))
+                .item(PopupMenuItem::new("Open in a new window").icon(icon("square-arrow-out-up-right")).on_click(move |_, _, cx| {
+                    me.update(cx, |_, cx| cx.emit(ChatEvent::Detach(id))).ok();
                 }))
                 .item(PopupMenuItem::new("Open repo folder").icon(icon("folder-open")).on_click(move |_, _, cx| {
                     cx.open_url(&format!("file://{}", project.display()));

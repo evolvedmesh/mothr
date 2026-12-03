@@ -196,7 +196,7 @@ impl DesignViewer {
         self._subs.push(cx.subscribe(&view, |_, _, ev: &ChatEvent, cx| match ev {
             ChatEvent::Open(id) => cx.emit(ViewerEvent::OpenChat(*id)),
             // Design chats work in their design's folder only.
-            ChatEvent::AddProject(_) => {}
+            ChatEvent::AddProject(_) | ChatEvent::ClosePane(_) | ChatEvent::Detach(_) => {}
         }));
         self.chat = Some((id, view));
     }

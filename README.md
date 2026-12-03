@@ -237,6 +237,12 @@ background so they're ready to install.
   anywhere on the system, such as editing a config file. They run from your home directory.
   Start one with the globe button, the "General" chip, the first row of the repo finder, or
   `Ctrl+Shift+G`.
+- **Chats side by side.** Drag a chat from the sidebar onto the main area (or right-click →
+  Open beside, or `Ctrl+\` and pick one) to open it in a pane next to the one you're in, as
+  many as you like (the area scrolls sideways when they get narrow). Each pane is a full chat
+  with its own composer; its X closes it, the chat stays in the sidebar. A chat's menu (or
+  `Ctrl+Alt+O`) moves it to a window of its own that shows only the chat. Panes aren't
+  remembered across restarts, and the web client and phone don't have them.
 - **GitHub Actions.** Through the `gh` CLI (nothing else to install or configure), a repo's
   header (in a chat and on the Repos page) gets a workflow button: the newest runs, which
   are running, and a link to each. When a run passes or fails, the chats running in that
@@ -341,6 +347,10 @@ background so they're ready to install.
 | `Ctrl+B`                | Toggle sidebar          |
 | `Ctrl+L`                | Focus composer          |
 | `Ctrl+,`                | Settings                |
+| `Ctrl+\`                | Open a chat beside this one (chat switcher) |
+| `Ctrl+]` / `Ctrl+[`     | Next / previous pane (`⌘⌥]` / `⌘⌥[` on macOS) |
+| `Ctrl+Alt+W`            | Close the focused pane  |
+| `Ctrl+Alt+O`            | Move the focused chat to its own window |
 | `Enter` / `Shift+Enter` | Send / newline          |
 
 ## Repository layout
@@ -452,7 +462,7 @@ The workflows' headers list the secrets they need; the `release` skill has the d
 
 - `MOTHR_HOME=<dir>`: isolated config and data.
 - `MOTHR_DEV_ACTIONS=open`: start the GitHub Actions popovers open (for screenshots).
-- `MOTHR_OPEN=settings|remote|picker|resume|terminal|usage|latest|changes|designs|design|subagent|projects|workspaces|skills|agents`:
+- `MOTHR_OPEN=settings|remote|picker|resume|terminal|usage|latest|changes|designs|design|subagent|projects|workspaces|skills|agents|split|switcher|detach`:
   open a view at startup (`MOTHR_OPEN_DELAY_MS` delays it). `resume:<agent id>:<session id>`
   resumes that past chat. `changes` opens the newest chat's Changes
   panel; `design` opens the newest design. `project:<path>[:<file>[:full]]` opens a repo, a
