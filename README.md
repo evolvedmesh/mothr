@@ -180,7 +180,9 @@ background so they're ready to install.
   - **Send now:** stops the current turn and sends immediately.
 - **Slash commands.** Type `/` to list the agent's own commands, with descriptions and argument
   hints: Claude Code's commands and skills, and ACP agents' `available_commands`, plus every
-  skill in Mothr's library (tagged *skill*).
+  skill in Mothr's library (tagged *skill*). The menu of a new chat has the agent's own commands
+  too: Mothr remembers them (`<data>/commands.json`), learning them from the chats you run and
+  from a brief start of each agent at launch (like its model list).
 - **Skills for every agent.** Mothr keeps one skill library (folders with a `SKILL.md`, in
   `<data>/skills`) and gives it to every agent, including ones without skill support of their
   own:

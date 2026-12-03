@@ -243,6 +243,7 @@ impl Store {
                 self.recent_projects = recent;
                 None
             }
+            HubEvent::AgentCommands { .. } => None,
             HubEvent::AgentModels { agent, models } => {
                 self.agent_models.insert(agent, models);
                 None

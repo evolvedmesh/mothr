@@ -34,6 +34,8 @@ struct State {
     rewound: HashSet<SessionId>,
     /// Last known model list per agent (persisted to `models.json`).
     models: BTreeMap<AgentKind, Vec<ModelInfo>>,
+    /// Last known slash commands per agent, without Mothr's skills (persisted to `commands.json`).
+    commands: BTreeMap<AgentKind, Vec<CommandInfo>>,
     /// In order, never empty (persisted to `workspaces.json`).
     workspaces: Vec<Workspace>,
     /// The workspace the desktop shows; new chats without one go there.
@@ -100,6 +102,7 @@ impl Hub {
         });
         hub.load_sessions();
         hub.load_models();
+        hub.load_commands();
         hub.load_workspaces();
         hub.state.write().skills = hub.skills.load();
         let h = hub.clone();
@@ -243,6 +246,34 @@ impl Hub {
         self.state.write().models = loaded;
     }
 
+    fn load_commands(&self) {
+        let loaded: BTreeMap<AgentKind, Vec<CommandInfo>> = std::fs::read_to_string(commands_path())
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        self.state.write().commands = loaded;
+    }
+
+    /// Remember an agent's own slash commands (persisted, broadcast) when they changed, so the
+    /// `/` menu of a new chat has them before the agent has run.
+    fn cache_commands(&self, st: &mut State, agent: AgentKind, commands: &[CommandInfo]) {
+        let Some(learned) = learned_commands(st.commands.get(&agent), commands) else { return };
+        st.commands.insert(agent, learned.clone());
+        let path = commands_path();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        match serde_json::to_vec_pretty(&st.commands) {
+            Ok(bytes) => {
+                if let Err(e) = write_atomic(&path, &bytes) {
+                    tracing::warn!("saving {}: {e}", path.display());
+                }
+            }
+            Err(e) => tracing::warn!("encoding commands: {e}"),
+        }
+        self.broadcast(HubEvent::AgentCommands { agent, commands: learned });
+    }
+
     /// Remember an agent's model list (persisted, broadcast) when it changed.
     fn cache_models(&self, st: &mut State, agent: AgentKind, models: Vec<ModelInfo>) {
         if st.models.get(&agent) == Some(&models) {
@@ -274,7 +305,8 @@ impl Hub {
                 // Lists cached before reasoning/context options existed are learned again.
                 !matches!(agent, AgentKind::ClaudeCode | AgentKind::Copilot) || ms.iter().any(|m| !m.efforts.is_empty() || !m.contexts.is_empty())
             });
-            if cached_ok {
+            // A first run also learns the slash commands.
+            if cached_ok && self.state.read().commands.contains_key(&agent) {
                 continue;
             }
             let h = self.clone();
@@ -300,23 +332,33 @@ impl Hub {
                 };
                 let (tx, mut rx) = mpsc::unbounded_channel();
                 let Ok(cmd) = mothr_agents::spawn(&transport, spec, tx) else { return };
-                let found = tokio::time::timeout(Duration::from_secs(45), async {
-                    while let Some(out) = rx.recv().await {
-                        match out {
-                            DriverOutput::Event(_, SessionEvent::Ready { models, .. }) if !models.is_empty() => return Some(models),
-                            DriverOutput::Exited(..) => return None,
-                            _ => {}
+                // The models come with the session, the commands a moment before or after.
+                let mut models: Vec<ModelInfo> = vec![];
+                let mut commands: Vec<CommandInfo> = vec![];
+                let overall = tokio::time::Instant::now() + Duration::from_secs(45);
+                let mut deadline = overall;
+                loop {
+                    match tokio::time::timeout_at(deadline, rx.recv()).await {
+                        Ok(Some(DriverOutput::Event(_, SessionEvent::Ready { models: m, .. }))) if !m.is_empty() => {
+                            models = m;
+                            // Don't wait long for commands an agent doesn't announce.
+                            deadline = deadline.min(tokio::time::Instant::now() + Duration::from_secs(5));
                         }
+                        Ok(Some(DriverOutput::Event(_, SessionEvent::Commands { commands: c }))) if c.iter().any(|c| !c.skill) => commands = c,
+                        Ok(Some(DriverOutput::Exited(..))) | Ok(None) | Err(_) => break,
+                        Ok(Some(_)) => {}
                     }
-                    None
-                })
-                .await
-                .ok()
-                .flatten();
+                    if !models.is_empty() && !commands.is_empty() {
+                        break;
+                    }
+                }
                 let _ = cmd.send(SessionCommand::Shutdown);
-                if let Some(models) = found {
-                    let mut st = h.state.write();
+                let mut st = h.state.write();
+                if !models.is_empty() {
                     h.cache_models(&mut st, agent, models);
+                }
+                if !commands.is_empty() {
+                    h.cache_commands(&mut st, agent, &commands);
                 }
             });
         }
@@ -614,6 +656,11 @@ impl Hub {
     fn on_session_event(&self, id: SessionId, event: SessionEvent) {
         let mut st = self.state.write();
         // The library's skills join every agent's own commands in the `/` menu.
+        if let SessionEvent::Commands { commands } = &event
+            && let Some(agent) = st.session(id).filter(|s| !s.meta.is_subagent()).map(|s| s.meta.agent)
+        {
+            self.cache_commands(&mut st, agent, commands);
+        }
         let event = match event {
             SessionEvent::Commands { commands } => SessionEvent::Commands { commands: merge_skill_commands(&commands, &st.skills) },
             e => e,
@@ -1191,6 +1238,7 @@ impl Hub {
             pinned_projects: self.projects.pinned(),
             recent_projects: self.projects.recent(12),
             agent_models: st.models.clone(),
+            agent_commands: st.commands.clone(),
             workspaces: st.workspaces.clone(),
             active_workspace: st.default_workspace(),
             skills: st.skills.clone(),
@@ -1454,6 +1502,17 @@ fn clean_title(raw: &str) -> Option<String> {
     (!line.is_empty() && words <= 12 && line.chars().count() <= 80).then(|| line.to_string())
 }
 
+fn commands_path() -> PathBuf {
+    data_dir().join("commands.json")
+}
+
+/// The agent's own commands to remember, if they differ from what is remembered: Mothr's skills
+/// are left out (the library adds them), and an empty list never replaces a known one.
+fn learned_commands(known: Option<&Vec<CommandInfo>>, reported: &[CommandInfo]) -> Option<Vec<CommandInfo>> {
+    let own: Vec<CommandInfo> = reported.iter().filter(|c| !c.skill).cloned().collect();
+    (!own.is_empty() && known != Some(&own)).then_some(own)
+}
+
 fn models_path() -> PathBuf {
     data_dir().join("models.json")
 }
@@ -1469,4 +1528,32 @@ struct SavedWorkspaces {
     workspaces: Vec<Workspace>,
     #[serde(default)]
     active: Option<WorkspaceId>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cmd(name: &str, skill: bool) -> CommandInfo {
+        CommandInfo { name: name.into(), description: None, hint: None, skill }
+    }
+
+    #[test]
+    fn an_agents_own_commands_are_learned_without_the_skills() {
+        let reported = [cmd("compact", false), cmd("review", true), cmd("init", false)];
+        let learned = learned_commands(None, &reported).unwrap();
+        assert_eq!(learned.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["compact", "init"]);
+        // The same list again is nothing new.
+        assert_eq!(learned_commands(Some(&learned), &reported), None);
+        // A changed list replaces it.
+        assert!(learned_commands(Some(&learned), &[cmd("compact", false)]).is_some());
+    }
+
+    #[test]
+    fn skills_only_or_empty_never_replace_known_commands() {
+        assert_eq!(learned_commands(None, &[]), None);
+        assert_eq!(learned_commands(None, &[cmd("review", true)]), None);
+        let known = vec![cmd("compact", false)];
+        assert_eq!(learned_commands(Some(&known), &[cmd("review", true)]), None);
+    }
 }

@@ -177,6 +177,9 @@ pub enum HubEvent {
     Agents { agents: Vec<AgentInstall> },
     /// The models an agent offers (learned from a session or a startup probe).
     AgentModels { agent: AgentKind, models: Vec<ModelInfo> },
+    /// The slash commands an agent offers of its own (learned like its models), so a new chat's
+    /// `/` menu has them before the agent has run.
+    AgentCommands { agent: AgentKind, commands: Vec<crate::CommandInfo> },
     Projects { pinned: Vec<ProjectRef>, recent: Vec<ProjectRef> },
     /// Project index finished (re)scanning.
     ProjectsIndexed { count: usize },
@@ -201,6 +204,9 @@ pub struct HubSnapshot {
     /// Last known model list per agent, so pickers work before the first chat.
     #[serde(default)]
     pub agent_models: BTreeMap<AgentKind, Vec<ModelInfo>>,
+    /// Last known slash commands per agent (its own, not Mothr's skills).
+    #[serde(default)]
+    pub agent_commands: BTreeMap<AgentKind, Vec<crate::CommandInfo>>,
     /// In order; never empty once the hub has started.
     #[serde(default)]
     pub workspaces: Vec<Workspace>,
