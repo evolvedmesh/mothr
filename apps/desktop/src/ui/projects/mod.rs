@@ -166,6 +166,8 @@ impl ProjectsPage {
             }
         };
         browser.update(cx, |b, cx| b.focus(window, cx));
+        // Its GitHub Actions are worth watching while it's on screen.
+        let _ = self.store.read(cx).hub.dispatch(AppCommand::GithubRefresh { project: Some(project.path.clone()) });
         self.open = Some(browser);
         cx.notify();
     }

@@ -897,6 +897,17 @@ impl Render for SettingsView {
                             h_flex()
                                 .gap_3()
                                 .items_center()
+                                .child(div().w(sz(220.)).flex_none().text_sm().child("GitHub Actions"))
+                                .child(Switch::new("github-actions").checked(s.github_actions).on_change(cx.listener(|this, v: &bool, _, cx| {
+                                    let v = *v;
+                                    this.update(cx, |s| s.github_actions = v)
+                                })))
+                                .child(div().text_xs().text_color(tokens::p(cx).text_faint).child("Show a repo's runs through the gh CLI and tell its chats when one finishes")),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_3()
+                                .items_center()
                                 .child(div().w(sz(220.)).text_sm().child("Show agent reasoning"))
                                 .child(Switch::new("show-thinking").checked(s.show_thinking).on_change(cx.listener(|this, v: &bool, _, cx| {
                                     let v = *v;

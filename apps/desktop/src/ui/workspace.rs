@@ -3,6 +3,7 @@
 
 use super::chat::{ChatEvent, ChatView};
 use super::design::{DesignPage, DesignsEvent, DesignsPage};
+use super::detached;
 use super::home::{Home, HomeEvent};
 use super::kit::*;
 use super::lightbox::{Lightbox, LightboxEvent, ViewImage};
@@ -12,6 +13,7 @@ use super::projects::{Location, ProjectsEvent, ProjectsPage};
 use super::settings::SettingsView;
 use super::sidebar::{DraftRow, Sidebar, SidebarEvent};
 use super::skills::SkillsPage;
+use super::split::{ChatSwitcher, DraggedChat, SwitcherEvent};
 use super::usage;
 use super::workspaces::{WorkspacesEvent, WorkspacesPage};
 use super::{theme, tokens};
@@ -19,7 +21,7 @@ use crate::remote::RemoteController;
 use crate::update::{UpdateEvent, UpdateState, Updater};
 use crate::store::{Store, StoreEvent};
 use crate::{
-    FocusComposer, GoBack, GoForward, NewChat, NewDesign, NextWorkspace, OpenProjectPalette, OpenProjects, OpenSettings, OpenWorkspaces, PrevWorkspace, SwitchWorkspace,
+    ClosePane, DetachChat, FocusComposer, GoBack, GoForward, NewChat, NewDesign, NextPane, NextWorkspace, OpenProjectPalette, OpenProjects, OpenSettings, OpenWorkspaces, PrevPane, PrevWorkspace, SplitChat, SwitchWorkspace,
     ToggleSidebar,
 };
 use gpui_kit::component::{
@@ -106,6 +108,10 @@ pub struct Workspace {
     /// The chat each workspace had open, to come back to it when you switch back.
     workspace_chats: HashMap<WorkspaceId, SessionId>,
     chats: HashMap<SessionId, Entity<ChatView>>,
+    /// Chats shown in side panes beside the main one, left to right.
+    split: Vec<SessionId>,
+    /// The chat switcher (Ctrl+\), for opening a chat beside the one on screen.
+    switcher: Option<Entity<ChatSwitcher>>,
     settings_view: Option<Entity<SettingsView>>,
     picker: Option<Entity<ProjectPicker>>,
     picker_for: PickerFor,
@@ -135,6 +141,7 @@ impl Workspace {
         let mut subs = vec![];
         subs.push(cx.subscribe_in(&sidebar, window, |this, _, ev: &SidebarEvent, window, cx| match ev {
             SidebarEvent::Open(id) => this.open_session(*id, window, cx),
+            SidebarEvent::OpenBeside(id) => this.add_pane(*id, window, cx),
             SidebarEvent::NewChat => this.new_chat(None, window, cx),
             SidebarEvent::OpenDesigns => this.open_designs(window, cx),
             SidebarEvent::OpenProjects => this.open_projects(window, cx),
@@ -206,6 +213,7 @@ impl Workspace {
             }
             StoreEvent::Removed(id) => {
                 this.chats.remove(id);
+                this.split.retain(|s| s != id);
                 this.history.forget(&Place::Session(*id));
                 if this.route == Route::Session(*id) {
                     this.navigate(Route::Home, window, cx);
@@ -247,6 +255,8 @@ impl Workspace {
             skills,
             workspace_chats: HashMap::new(),
             chats: HashMap::new(),
+            split: vec![],
+            switcher: None,
             settings_view: None,
             picker: None,
             picker_for: PickerFor::Chat,
@@ -602,14 +612,13 @@ impl Workspace {
                 cx.notify();
             });
         }
-        if !self.chats.contains_key(&id) {
-            let store = self.store.clone();
-            let view = cx.new(|cx| ChatView::new(id, store, window, cx));
-            self._subs.push(cx.subscribe_in(&view, window, |this, _, ev: &ChatEvent, window, cx| match ev {
-                ChatEvent::Open(id) => this.open_session(*id, window, cx),
-                ChatEvent::AddProject(id) => this.open_picker(PickerFor::AddToChat(*id), window, cx),
-            }));
-            self.chats.insert(id, view);
+        self.ensure_chat(id, window, cx);
+        // A chat opened from a side pane takes the main place.
+        if self.split.contains(&id) {
+            self.split.retain(|s| *s != id);
+        }
+        if let Some(c) = self.chats.get(&id) {
+            c.update(cx, |c, cx| c.set_pane(false, cx));
         }
         self.navigate(Route::Session(id), window, cx);
         self.store.update(cx, |s, cx| {
@@ -618,6 +627,133 @@ impl Workspace {
         if let Some(chat) = self.chats.get(&id).cloned() {
             window.defer(cx, move |window, cx| chat.update(cx, |c, cx| c.focus(window, cx)));
         }
+    }
+
+    /// The chat view for `id`, made the first time.
+    fn ensure_chat(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chats.contains_key(&id) {
+            return;
+        }
+        let store = self.store.clone();
+        let view = cx.new(|cx| ChatView::new(id, store, window, cx));
+        self._subs.push(cx.subscribe_in(&view, window, |this, _, ev: &ChatEvent, window, cx| match ev {
+            ChatEvent::Open(id) => this.open_session(*id, window, cx),
+            ChatEvent::AddProject(id) => this.open_picker(PickerFor::AddToChat(*id), window, cx),
+            ChatEvent::ClosePane(id) => this.close_pane(*id, window, cx),
+            ChatEvent::Detach(id) => this.detach(*id, window, cx),
+        }));
+        self.chats.insert(id, view);
+    }
+
+    /// The chats on screen, the main one first.
+    fn visible_chats(&self) -> Vec<SessionId> {
+        match self.route {
+            Route::Session(id) => std::iter::once(id).chain(self.split.iter().copied()).collect(),
+            _ => vec![],
+        }
+    }
+
+    /// Open chat `id` beside the one on screen (as a side pane). Anywhere but a chat, it just opens.
+    fn add_pane(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let main = match self.route {
+            Route::Session(main) => main,
+            _ => return self.open_session(id, window, cx),
+        };
+        let design = self.store.read(cx).session(id).is_some_and(|s| s.meta.kind == SessionKind::Design);
+        if design || self.store.read(cx).session(id).is_none() {
+            return self.open_session(id, window, cx);
+        }
+        self.ensure_chat(id, window, cx);
+        if id != main && !self.split.contains(&id) {
+            self.split.push(id);
+            if let Some(c) = self.chats.get(&id) {
+                c.update(cx, |c, cx| c.set_pane(true, cx));
+            }
+            self.store.update(cx, |s, cx| {
+                s.dispatch(AppCommand::MarkRead { id }, window, cx);
+            });
+        }
+        if let Some(c) = self.chats.get(&id).cloned() {
+            window.defer(cx, move |window, cx| c.update(cx, |c, cx| c.focus(window, cx)));
+        }
+        cx.notify();
+    }
+
+    /// Close a side pane. The chat isn't touched; it is still in the sidebar.
+    fn close_pane(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.route == Route::Session(id) {
+            // The main chat goes: the first pane takes its place.
+            if let Some(next) = (!self.split.is_empty()).then(|| self.split.remove(0)) {
+                self.open_session(next, window, cx);
+            }
+            return;
+        }
+        self.split.retain(|s| *s != id);
+        if let Some(c) = self.chats.get(&id) {
+            c.update(cx, |c, cx| c.set_pane(false, cx));
+        }
+        if let Some(main) = self.visible_chats().first().and_then(|m| self.chats.get(m)).cloned() {
+            window.defer(cx, move |window, cx| main.update(cx, |c, cx| c.focus(window, cx)));
+        }
+        cx.notify();
+    }
+
+    /// The chat with the keyboard, or the main one.
+    fn focused_chat(&self, window: &Window, cx: &App) -> Option<SessionId> {
+        let visible = self.visible_chats();
+        visible.iter().copied().find(|id| self.chats.get(id).is_some_and(|c| c.read(cx).has_focus(window, cx))).or_else(|| visible.first().copied())
+    }
+
+    /// Move the keyboard to the next (`step` 1) or previous (-1) pane, wrapping around.
+    fn step_pane(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let visible = self.visible_chats();
+        if visible.len() < 2 {
+            return;
+        }
+        let at = self.focused_chat(window, cx).and_then(|id| visible.iter().position(|v| *v == id)).unwrap_or(0);
+        let next = (at as isize + step).rem_euclid(visible.len() as isize) as usize;
+        if let Some(c) = self.chats.get(&visible[next]).cloned() {
+            c.update(cx, |c, cx| c.focus(window, cx));
+        }
+    }
+
+    /// Move a chat to a window of its own, leaving the panes without it.
+    fn detach(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        detached::open(self.store.clone(), id, cx);
+        if self.route == Route::Session(id) {
+            match (!self.split.is_empty()).then(|| self.split.remove(0)) {
+                Some(next) => self.open_session(next, window, cx),
+                None => self.navigate(Route::Home, window, cx),
+            }
+        } else {
+            self.close_pane(id, window, cx);
+        }
+        // The window owns its own view of the chat now.
+        self.chats.remove(&id);
+    }
+
+    fn open_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let skip = self.visible_chats();
+        let store = self.store.clone();
+        let sw = cx.new(|cx| ChatSwitcher::new(store, skip, window, cx));
+        self._subs.push(cx.subscribe_in(&sw, window, |this, _, ev: &SwitcherEvent, window, cx| {
+            this.switcher = None;
+            match ev {
+                SwitcherEvent::Picked(id) => this.add_pane(*id, window, cx),
+                SwitcherEvent::Dismiss => {
+                    let main = this.visible_chats().first().and_then(|m| this.chats.get(m)).cloned();
+                    if let Some(c) = main {
+                        c.update(cx, |c, cx| c.focus(window, cx));
+                    }
+                }
+            }
+            cx.notify();
+        }));
+        sw.update(cx, |s, cx| s.focus(window, cx));
+        self.picker = None;
+        self.resume = None;
+        self.switcher = Some(sw);
+        cx.notify();
     }
 
     fn new_chat(&mut self, project: Option<ProjectRef>, window: &mut Window, cx: &mut Context<Self>) {
@@ -664,7 +800,11 @@ impl Workspace {
             let route = this.route;
             let chats = this.chats.clone();
             let text2 = text.clone();
+            let home = this.home.clone();
             window.defer(cx, move |window, cx| {
+                if route == Route::Home {
+                    home.update(cx, |h, cx| h.prefill(&text2, window, cx));
+                }
                 if let Route::Session(id) = route
                     && let Some(c) = chats.get(&id) {
                         c.update(cx, |c, cx| c.prefill(&text2, window, cx));
@@ -753,6 +893,85 @@ impl Workspace {
                     let _ = this.update_in(cx, |this, window, cx| this.home.update(cx, |h, cx| h.dev_send("Fix the flaky upload test", window, cx)));
                 })
                 .detach();
+            }
+            Some("graph") => {
+                // A made-up chat in the current folder, with its git graph open beside it.
+                let mut m = SessionMeta::new(AgentKind::ClaudeCode, SessionKind::Chat, std::env::current_dir().unwrap_or_default(), PermissionMode::Ask);
+                m.title = "Tidy up the release workflow".into();
+                m.status = SessionStatus::Idle;
+                let repo = m.project.clone();
+                let mut s = SessionState::new(m);
+                // Two of the repo's commits: referenced in a sent message, and waiting in the composer.
+                let refs: Vec<super::commit_ref::CommitRef> = mothr_git::snapshot(&repo, &mothr_git::Filter { limit: 4, ..Default::default() })
+                    .map(|snap| {
+                        snap.commits
+                            .iter()
+                            .map(|c| super::commit_ref::CommitRef {
+                                repo: repo.clone(),
+                                hash: c.hash.clone(),
+                                subject: c.subject.clone(),
+                                author: c.author.clone(),
+                                date: chrono::DateTime::from_timestamp(c.time, 0).map(|d| d.format("%b %d, %Y").to_string()).unwrap_or_default(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let text = super::commit_ref::with_refs("Which of these broke the release workflow?", &refs[..refs.len().min(2)]);
+                s.entries.push(Entry::User { id: "u".into(), text, attachments: vec![], at: chrono::Utc::now(), agent_ref: None, prev_ref: None });
+                s.entries.push(Entry::Assistant { id: "a".into(), text: "Looking at the history first.".into(), streaming: false });
+                let id = s.meta.id;
+                this.store.update(cx, |st, cx| {
+                    st.sessions.push(s);
+                    cx.notify();
+                });
+                this.open_session(id, window, cx);
+                if let Some(chat) = this.chats.get(&id) {
+                    let waiting = refs.into_iter().skip(2).collect();
+                    chat.update(cx, |c, cx| {
+                        c.set_graph_open(true, window, cx);
+                        c.dev_commit_refs(waiting, cx);
+                    });
+                }
+            }
+            Some("split") | Some("switcher") | Some("detach") => {
+                // Three made-up chats, side by side (the switcher: two, and the switcher open).
+                let sessions: Vec<SessionState> = [("Fix the flaky upload test", AgentKind::ClaudeCode), ("Add dark mode to the settings page", AgentKind::Copilot), ("Review the release notes", AgentKind::Codex)]
+                    .into_iter()
+                    .map(|(title, agent)| {
+                        let mut m = SessionMeta::new(agent, SessionKind::Chat, PathBuf::from("~/projects/web"), PermissionMode::Ask);
+                        m.title = title.into();
+                        m.status = SessionStatus::Idle;
+                        let mut s = SessionState::new(m);
+                        s.entries.push(Entry::Assistant { id: "a".into(), text: format!("Working on “{title}”."), streaming: false });
+                        s
+                    })
+                    .collect();
+                let ids: Vec<SessionId> = sessions.iter().map(|s| s.meta.id).collect();
+                this.store.update(cx, |s, cx| {
+                    s.sessions.extend(sessions);
+                    cx.notify();
+                });
+                this.open_session(ids[0], window, cx);
+                if open == Some("switcher") {
+                    this.open_switcher(window, cx);
+                } else if open == Some("detach") {
+                    this.detach(ids[1], window, cx);
+                } else {
+                    for id in &ids[1..] {
+                        this.add_pane(*id, window, cx);
+                    }
+                }
+            }
+            Some("agents") => {
+                let (lead, sessions) = super::agent_map::demo_sessions();
+                this.store.update(cx, |s, cx| {
+                    s.sessions.extend(sessions);
+                    cx.notify();
+                });
+                this.open_session(lead, window, cx);
+                if let Some(chat) = this.chats.get(&lead) {
+                    chat.update(cx, |c, cx| c.set_agents_open(true, window, cx));
+                }
             }
             Some("latest") => {
                 let id = this.store.read(cx).sessions.iter().rev().find(|s| s.meta.parent.is_none()).map(|s| s.meta.id);
@@ -934,7 +1153,18 @@ impl Render for Workspace {
         let main: AnyElement = match self.route {
             Route::Home => self.home.clone().into_any_element(),
             Route::Session(id) => match self.chats.get(&id) {
-                Some(c) => c.clone().into_any_element(),
+                Some(c) if self.split.is_empty() => c.clone().into_any_element(),
+                Some(c) => {
+                    let pal = tokens::p(cx);
+                    let mut row = h_flex().id("panes").size_full().overflow_x_scroll();
+                    row = row.child(div().flex_1().min_w(sz(360.)).h_full().child(c.clone()));
+                    for sid in &self.split {
+                        if let Some(ch) = self.chats.get(sid) {
+                            row = row.child(div().flex_1().min_w(sz(360.)).h_full().border_l_1().border_color(pal.border_strong).child(ch.clone()));
+                        }
+                    }
+                    row.into_any_element()
+                }
                 None => self.home.clone().into_any_element(),
             },
             Route::Designs => self.designs.clone().into_any_element(),
@@ -983,6 +1213,21 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenProjectPalette, window, cx| this.open_picker(PickerFor::Chat, window, cx)))
             .on_action(cx.listener(|this, _: &crate::ResumeChat, window, cx| this.open_resume(window, cx)))
             .on_action(cx.listener(|this, _: &crate::ToggleTerminal, window, cx| this.toggle_terminal(window, cx)))
+            .on_action(cx.listener(|this, _: &SplitChat, window, cx| this.open_switcher(window, cx)))
+            .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
+                if this.visible_chats().len() > 1
+                    && let Some(id) = this.focused_chat(window, cx)
+                {
+                    this.close_pane(id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &DetachChat, window, cx| {
+                if let Some(id) = this.focused_chat(window, cx) {
+                    this.detach(id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextPane, window, cx| this.step_pane(1, window, cx)))
+            .on_action(cx.listener(|this, _: &PrevPane, window, cx| this.step_pane(-1, window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.navigate(Route::Settings, window, cx)))
             .on_action(cx.listener(|this, _: &OpenProjects, window, cx| this.open_projects(window, cx)))
             .on_action(cx.listener(|this, _: &OpenWorkspaces, window, cx| this.open_workspaces(window, cx)))
@@ -1025,6 +1270,12 @@ impl Render for Workspace {
                             .flex_1()
                             .min_w_0()
                             .h_full()
+                            // A chat dragged from the sidebar opens beside the one here.
+                            .drag_over::<DraggedChat>({
+                                let brand = tokens::p(cx).brand;
+                                move |style, _, _, _| style.bg(brand.opacity(0.07)).border_2().border_color(brand.opacity(0.55))
+                            })
+                            .on_drop(cx.listener(|this, d: &DraggedChat, window, cx| this.add_pane(d.id, window, cx)))
                             .child(main)
                             .with_animation(
                                 ElementId::Name(format!("route-{route_key}").into()),
@@ -1068,7 +1319,7 @@ impl Render for Workspace {
                                 )),
                         )
                     })
-                    .when_some(self.picker.clone().map(|p| p.into_any_element()).or_else(|| self.resume.clone().map(|r| r.into_any_element())), |el, picker| {
+                    .when_some(self.picker.clone().map(|p| p.into_any_element()).or_else(|| self.resume.clone().map(|r| r.into_any_element())).or_else(|| self.switcher.clone().map(|s| s.into_any_element())), |el, picker| {
                         el.child(
                             div()
                                 .id("picker-backdrop")
@@ -1078,6 +1329,7 @@ impl Render for Workspace {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.picker = None;
                                     this.resume = None;
+                                    this.switcher = None;
                                     cx.notify();
                                 }))
                                 .with_animation(

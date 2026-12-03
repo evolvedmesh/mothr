@@ -16,6 +16,7 @@ mothr-core.workspace = true
 mothr-hub.workspace = true
 mothr-projects.workspace = true
 mothr-design.workspace = true
+mothr-git.workspace = true
 mothr-remote.workspace = true
 parking_lot.workspace = true
 anyhow.workspace = true

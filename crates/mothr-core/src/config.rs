@@ -410,6 +410,9 @@ pub struct Settings {
     pub warn_off_base_branch: bool,
     /// The branches new chats should start from, in order of preference. Empty: never ask.
     pub base_branches: Vec<String>,
+    /// Watch the GitHub Actions runs of your repos through the `gh` CLI, and tell the chats
+    /// working in a repo when a run finishes.
+    pub github_actions: bool,
 }
 
 impl Default for Settings {
@@ -450,6 +453,7 @@ impl Default for Settings {
             auto_update: false,
             warn_off_base_branch: true,
             base_branches: vec!["main".into(), "master".into(), "dev".into(), "develop".into()],
+            github_actions: true,
         }
     }
 }

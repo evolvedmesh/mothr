@@ -243,11 +243,17 @@ impl Store {
                 self.recent_projects = recent;
                 None
             }
+            HubEvent::AgentCommands { .. } => None,
             HubEvent::AgentModels { agent, models } => {
                 self.agent_models.insert(agent, models);
                 None
             }
-            HubEvent::ProjectsIndexed { .. } | HubEvent::Workspaces { .. } | HubEvent::Skills { .. } => None,
+            HubEvent::ProjectsIndexed { .. }
+            | HubEvent::Workspaces { .. }
+            | HubEvent::Skills { .. }
+            | HubEvent::GithubStatus { .. }
+            | HubEvent::Github { .. }
+            | HubEvent::GithubAuth { .. } => None,
             HubEvent::Terminal { screen } => {
                 let id = screen.id;
                 self.terminals.insert(id, *screen);

@@ -104,7 +104,8 @@ impl AgentKind {
     }
 
     /// Messages can be sent into a running turn. Claude Code takes them at its next step; the ACP
-    /// agents have no mid-turn input, so their driver redirects at the next safe point.
+    /// agents have no mid-turn input (a second `session/prompt` aborts the first), so their driver
+    /// pauses the turn at the next safe point and sends the message seamlessly.
     pub fn supports_steering(self) -> bool {
         true
     }
