@@ -1244,13 +1244,14 @@ impl Driver {
                 call.output = Some(truncate(&text, 20_000));
             }
         }
-        if let Some(raw) = u.get("rawOutput").filter(|r| !r.is_null())
-            && call.output.is_none() {
-                let s = raw.get("output").and_then(|o| o.as_str()).map(str::to_string).unwrap_or_else(|| {
-                    raw.as_str().map(str::to_string).unwrap_or_else(|| serde_json::to_string_pretty(raw).unwrap_or_default())
-                });
-                call.output = Some(truncate(&s, 20_000));
+        if let Some(raw) = u.get("rawOutput").filter(|r| !r.is_null()) {
+            // Copilot sends a tool's pictures (its view tool, MCP screenshots) only here, next to
+            // the text it reports, not as `image` blocks in `content`.
+            images.extend(raw["binaryResultsForLlm"].as_array().into_iter().flatten().filter_map(image_entry));
+            if call.output.is_none() {
+                call.output = Some(truncate(&raw_output_text(raw), 20_000));
             }
+        }
         // A tool call that starts an agent is a subagent: give it its own session.
         if target.is_none()
             && let Some(raw) = u.get("rawInput").filter(|r| r["agent_type"].is_string())
@@ -1491,8 +1492,6 @@ fn acp_kind(k: &str) -> ToolKind {
     }
 }
 
-/// An [`Entry::Image`] from an ACP `image` content block (`data` + `mimeType`), saved to disk.
-/// The id derives from the stored file, so a repeated update doesn't duplicate the picture.
 /// Told to the agent with a steering message that arrives after its turn was cut short.
 const STEER_NOTE: &str = "The next message was sent while you were still working on the previous request, which was paused only to deliver it. Carry on with that work unless the message changes it, and don't repeat steps that already finished.";
 
@@ -1502,6 +1501,21 @@ fn is_cancel_notice(text: &str) -> bool {
     (t.len() < 80 && t.contains("cancelled by user")) || t.contains("operation cancelled")
 }
 
+/// A tool's `rawOutput` as text: its `output` or `content` string, else the JSON without the
+/// base64 of any pictures.
+fn raw_output_text(raw: &Value) -> String {
+    if let Some(s) = ["output", "content"].iter().find_map(|k| raw[k].as_str()).or(raw.as_str()) {
+        return s.to_string();
+    }
+    let mut raw = raw.clone();
+    if let Some(o) = raw.as_object_mut() {
+        o.remove("binaryResultsForLlm");
+    }
+    serde_json::to_string_pretty(&raw).unwrap_or_default()
+}
+
+/// An [`Entry::Image`] from an ACP `image` content block (`data` + `mimeType`), saved to disk.
+/// The id derives from the stored file, so a repeated update doesn't duplicate the picture.
 fn image_entry(c: &Value) -> Option<Entry> {
     if c["type"] != "image" {
         return None;
@@ -1641,6 +1655,21 @@ mod tests {
         assert!(is_cancel_notice("\nInfo: Operation cancelled by user\n"));
         assert!(!is_cancel_notice("I cancelled the build as you asked."));
         assert!(!is_cancel_notice("done"));
+    }
+
+    #[test]
+    fn raw_output_shows_its_text_not_the_pictures() {
+        // Copilot's view tool on a PNG.
+        let raw = json!({
+            "content": "Viewed image file successfully.",
+            "detailedContent": "Viewed image file at path /x/red.png",
+            "binaryResultsForLlm": [{"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}],
+        });
+        assert_eq!(raw_output_text(&raw), "Viewed image file successfully.");
+        assert_eq!(raw_output_text(&json!({"output": "ok", "content": "no"})), "ok");
+        assert_eq!(raw_output_text(&json!("plain")), "plain");
+        let other = raw_output_text(&json!({"exit": 0, "binaryResultsForLlm": [{"data": "AAAA"}]}));
+        assert!(other.contains("\"exit\": 0") && !other.contains("AAAA"));
     }
 
     #[test]
