@@ -6,6 +6,7 @@ pub mod chat;
 pub mod clip;
 pub mod design;
 pub mod diff;
+pub mod github;
 pub mod home;
 pub mod kit;
 pub mod lightbox;

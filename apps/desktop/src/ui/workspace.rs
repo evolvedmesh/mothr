@@ -664,7 +664,11 @@ impl Workspace {
             let route = this.route;
             let chats = this.chats.clone();
             let text2 = text.clone();
+            let home = this.home.clone();
             window.defer(cx, move |window, cx| {
+                if route == Route::Home {
+                    home.update(cx, |h, cx| h.prefill(&text2, window, cx));
+                }
                 if let Route::Session(id) = route
                     && let Some(c) = chats.get(&id) {
                         c.update(cx, |c, cx| c.prefill(&text2, window, cx));

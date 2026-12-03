@@ -682,6 +682,7 @@ impl ChatView {
                         .on_click(cx.listener(move |this, _, _, cx| this.set_changes_open(!changes_open, cx))),
                 )
             })
+            .children(super::github::actions_button("github-actions", m.project.clone(), self.store.clone(), Anchor::BottomRight, cx))
             .child(
                 tool("terminal-toggle")
                     .selected(terminal_open)

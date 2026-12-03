@@ -405,6 +405,9 @@ pub struct Settings {
     /// start. Off, a new release is offered in the sidebar and installs when clicked. Only
     /// copies installed with the Mothr installer update themselves.
     pub auto_update: bool,
+    /// Watch the GitHub Actions runs of your repos through the `gh` CLI, and tell the chats
+    /// working in a repo when a run finishes.
+    pub github_actions: bool,
 }
 
 impl Default for Settings {
@@ -443,6 +446,7 @@ impl Default for Settings {
             appearance: Appearance::default(),
             skills_auto: true,
             auto_update: false,
+            github_actions: true,
         }
     }
 }
