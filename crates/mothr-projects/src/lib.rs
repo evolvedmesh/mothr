@@ -9,6 +9,7 @@
 pub mod browse;
 mod detect;
 mod discover;
+pub mod git;
 
 use chrono::{DateTime, Utc};
 use discover::Found;

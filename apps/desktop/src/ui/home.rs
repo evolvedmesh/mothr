@@ -9,7 +9,7 @@ use crate::store::Store;
 use std::path::PathBuf;
 use std::time::Duration;
 use gpui_kit::component::{
-    WindowExt as _,
+    Disableable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{InputEvent, Textarea, TextareaState},
@@ -62,8 +62,25 @@ pub struct Home {
     /// A terminal in the primary repo, beside the box (it moves to the chat once started).
     terminal: Option<(Entity<TerminalView>, Subscription)>,
     terminal_open: bool,
+    /// Asked before starting, when the repo is on a branch other than the protected ones.
+    gate: Option<BranchGate>,
     _subs: Vec<Subscription>,
     _typing: Task<()>,
+}
+
+/// The question "this repo is on a feature branch: switch first?".
+struct BranchGate {
+    path: PathBuf,
+    /// What the repo is on now.
+    current: String,
+    /// Branches to switch to (the protected ones first) and the one chosen.
+    options: Vec<String>,
+    target: String,
+    /// "main, dev": the base branches this repo has.
+    hint: String,
+    /// Switching and pulling.
+    busy: bool,
+    error: Option<String>,
 }
 
 /// What the home page offers to do, typed out one after another.
@@ -192,6 +209,7 @@ impl Home {
             headline: Typewriter::default(),
             terminal: None,
             terminal_open: false,
+            gate: None,
             _subs: subs,
             _typing: typing,
         };
@@ -517,7 +535,74 @@ impl Home {
         cx.notify();
     }
 
+    /// Send the first message, unless the repo is on a branch worth a second thought first.
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.gate.is_some() {
+            return;
+        }
+        if self.agent.is_some() && self.has_draft(cx) && self.open_gate(cx) {
+            return;
+        }
+        self.start_now(window, cx);
+    }
+
+    /// Whether to ask about the branch (and then do): the repo isn't on one of the protected
+    /// branches.
+    fn open_gate(&mut self, cx: &mut Context<Self>) -> bool {
+        let settings = self.store.read(cx).hub.settings();
+        let Some(project) = self.project.as_ref().filter(|_| !self.general && settings.warn_off_base_branch && !settings.base_branches.is_empty()) else { return false };
+        let path = project.path.clone();
+        let Some(head) = mothr_projects::git::head(&path) else { return false };
+        if matches!(&head, mothr_projects::git::Head::Branch(b) if settings.base_branches.iter().any(|p| p == b)) {
+            return false;
+        }
+        let mut options = mothr_projects::git::local_branches(&path);
+        // A repo with none of your base branches has nowhere to suggest.
+        let have: Vec<&String> = settings.base_branches.iter().filter(|p| options.contains(p)).collect();
+        if have.is_empty() {
+            return false;
+        }
+        let hint = have.iter().take(3).map(|b| b.as_str()).collect::<Vec<_>>().join(", ");
+        if let mothr_projects::git::Head::Branch(b) = &head {
+            options.retain(|o| o != b);
+        }
+        // Your base branches first, in the order you listed them.
+        options.sort_by_key(|o| settings.base_branches.iter().position(|p| p == o).unwrap_or(usize::MAX));
+        let target = options.first().cloned().unwrap_or_default();
+        self.gate = Some(BranchGate { path, current: head.label(), options, target, hint, busy: false, error: None });
+        cx.notify();
+        true
+    }
+
+    /// Switch to the chosen branch and pull, then start.
+    fn switch_then_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(g) = self.gate.as_mut().filter(|g| !g.busy && !g.target.is_empty()) else { return };
+        g.busy = true;
+        g.error = None;
+        let (path, branch) = (g.path.clone(), g.target.clone());
+        cx.notify();
+        let result = cx.background_executor().spawn(async move { mothr_projects::git::switch_and_pull(&path, &branch) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = result.await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(msg) => {
+                    this.gate = None;
+                    this.store.update(cx, |_, cx| cx.emit(crate::store::StoreEvent::Toast(NoticeLevel::Info, msg)));
+                    this.start_now(window, cx);
+                }
+                Err(e) => {
+                    if let Some(g) = this.gate.as_mut() {
+                        g.busy = false;
+                        g.error = Some(e.to_string());
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn start_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = super::commit_ref::with_refs(self.input.read(cx).value().trim(), &self.commit_refs);
         let Some(agent) = self.agent else {
             window.push_notification(Notification::warning("No agent is installed. Install Claude Code, Codex, Copilot, OpenCode or Hermes."), cx);
@@ -654,6 +739,88 @@ pub fn mode_icon(m: PermissionMode) -> &'static str {
     }
 }
 
+impl Home {
+    /// Developer hook: type a message and send it, to see the branch question.
+    pub fn dev_send(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |i, cx| i.set_value(text.to_string(), window, cx));
+        self.start(window, cx);
+    }
+
+    /// The branch question, above the message box.
+    fn render_gate(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let g = self.gate.as_ref()?;
+        let pal = tokens::p(cx);
+        let weak = cx.entity().downgrade();
+        let (options, target, busy) = (g.options.clone(), g.target.clone(), g.busy);
+        let repo = g.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let switch_label = if target.is_empty() { "No other branch".to_string() } else { format!("Switch to {target} and pull") };
+        Some(
+            v_flex()
+                .gap(sz(8.))
+                .m(sz(10.))
+                .mb_0()
+                .p(sz(12.))
+                .rounded(sz(tokens::radius::LG))
+                .border_1()
+                .border_color(pal.warning.opacity(0.5))
+                .bg(pal.warning.opacity(0.07))
+                .child(
+                    h_flex()
+                        .gap(sz(8.))
+                        .items_center()
+                        .child(icon("git-branch").size(sz(15.)).text_color(pal.warning))
+                        .child(div().text_size(sz(tokens::text::BASE)).font_weight(FontWeight::MEDIUM).child(format!("{repo} is on {}", g.current))),
+                )
+                .child(div().text_size(sz(tokens::text::SM)).text_color(pal.text_muted).child(format!("New chats usually start from {}. Switch first, or start here.", g.hint)))
+                .when_some(g.error.clone(), |d, e| d.child(div().text_size(sz(tokens::text::SM)).text_color(pal.danger).child(e)))
+                .child(
+                    h_flex()
+                        .gap(sz(8.))
+                        .items_center()
+                        .flex_wrap()
+                        .child(
+                            Button::new("gate-switch")
+                                .small()
+                                .primary()
+                                .loading(busy)
+                                .disabled(target.is_empty() || busy)
+                                .icon(icon("git-pull-request-arrow"))
+                                .label(switch_label)
+                                .on_click(cx.listener(|this, _, window, cx| this.switch_then_start(window, cx))),
+                        )
+                        .when(options.len() > 1, |d| {
+                            d.child(Button::new("gate-pick").small().ghost().disabled(busy).dropdown_caret(true).label("Other branch").dropdown_menu(move |menu, _, _| {
+                                let mut menu = menu;
+                                for o in &options {
+                                    let (weak, name) = (weak.clone(), o.clone());
+                                    menu = menu.item(PopupMenuItem::new(o.clone()).checked(*o == target).on_click(move |_, _, cx| {
+                                        weak.update(cx, |h, cx| {
+                                            if let Some(g) = h.gate.as_mut() {
+                                                g.target = name.clone();
+                                            }
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                    }));
+                                }
+                                menu
+                            }))
+                        })
+                        .child(div().flex_1())
+                        .child(Button::new("gate-here").small().outline().disabled(busy).label(format!("Start on {}", g.current)).on_click(cx.listener(|this, _, window, cx| {
+                            this.gate = None;
+                            this.start_now(window, cx);
+                        })))
+                        .child(Button::new("gate-cancel").small().ghost().disabled(busy).label("Cancel").on_click(cx.listener(|this, _, _, cx| {
+                            this.gate = None;
+                            cx.notify();
+                        }))),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
 impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_terminal(window, cx);
@@ -729,6 +896,7 @@ impl Render for Home {
                 .shadow(tokens::shadow_lg(&pal))
                 .child(list)
         });
+        let gate_card = self.render_gate(cx);
         let composer = v_flex()
             .relative()
             .w_full()
@@ -781,6 +949,7 @@ impl Render for Home {
                 d.child(row)
             })
             .when_some(slash_menu, |d, m| d.child(m))
+            .when_some(gate_card, |d, c| d.child(c))
             .when(!attachments.is_empty(), |d| {
                 d.child(h_flex().px_3().pt_3().gap_1().flex_wrap().children(attachments.iter().enumerate().map(|(i, p)| {
                     h_flex()

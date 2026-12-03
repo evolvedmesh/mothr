@@ -237,6 +237,13 @@ background so they're ready to install.
   anywhere on the system, such as editing a config file. They run from your home directory.
   Start one with the globe button, the "General" chip, the first row of the repo finder, or
   `Ctrl+Shift+G`.
+- **Branch check before a chat.** Starting a chat in a repo that is on a branch other than one
+  of your *base branches* asks first: switch to a base branch (or another one) and pull, start
+  there, or start where it is. Set the base branches in Settings → Base branches (comma
+  separated, in order of preference; `main, master, dev, develop` until you change them; leave
+  it empty to never ask). A repo with none of them is left alone. If git won't switch (changes
+  in the way) the reason is shown and nothing is touched. Settings → "Check the branch before a
+  chat" turns it off. It looks at the primary repo of chats started from the desktop.
 - **Git graph.** A repo's history as lanes and commits, like VS Code's Git Graph. A chat's
   header has a git graph button (repos only) that opens it beside the chat, with a button to
   take the whole area; the Repos page has one too. Each row shows the branch, tag and remote
@@ -491,7 +498,7 @@ The workflows' headers list the secrets they need; the `release` skill has the d
 - `MOTHR_DEV_ACTIONS=open`: start the GitHub Actions popovers open (for screenshots).
 - `MOTHR_DEV_GRAPH=select|cleanup|switch:<branch>`: the git graph selects a commit and its first
   file, shows what Clean up would offer, or switches branch as a double-click does, when it opens (`MOTHR_OPEN=graph`, or `project:<path>:@graph`).
-- `MOTHR_OPEN=settings|remote|picker|resume|terminal|usage|latest|changes|designs|design|subagent|projects|workspaces|skills|agents|split|switcher|detach|graph`:
+- `MOTHR_OPEN=settings|remote|picker|resume|terminal|usage|latest|changes|designs|design|subagent|projects|workspaces|skills|agents|split|switcher|detach|graph|branchgate`:
   open a view at startup (`MOTHR_OPEN_DELAY_MS` delays it). `resume:<agent id>:<session id>`
   resumes that past chat. `changes` opens the newest chat's Changes
   panel; `design` opens the newest design. `project:<path>[:<file>[:full]]` opens a repo, a
