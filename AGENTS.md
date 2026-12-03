@@ -91,6 +91,9 @@ scripts/            set-version.sh (sets the version), changes.sh (next version 
   same `SessionEvent`s through `SessionState::apply` (`crates/mothr-core/src/session.rs`).
   The web client has a hand-written JS port, `applyEvent` in `crates/mothr-remote/assets/index.html`.
   Change both together. No test compares them, so check the web client by hand.
+  Compact chats fold tool calls the same way everywhere: `fold_steps` (`mothr-core/src/steps.rs`)
+  for the desktop and, through `ChatDetail::steps`, the phone; `foldSteps` in `index.html` for
+  the web client. Change both together too.
 - **Remote transcripts are fetched per chat.** The web client and phone connect with
   `?transcripts=on_demand`: the snapshot holds `SessionState::outline`s, opening a chat fetches
   the newest page of its transcript, and scrolling up fetches the pages before it (`server.rs`;

@@ -220,6 +220,15 @@ class AppModel(private val scope: CoroutineScope) {
     var autoUpdate: Boolean by mutableStateOf(prefs.getBoolean(KEY_AUTO_UPDATE, false))
         private set
 
+    /** Fold each run of finished tool calls into one line ("Ran 3 commands · Edited 2 files"). */
+    var compactChats: Boolean by mutableStateOf(prefs.getBoolean(KEY_COMPACT_CHATS, true))
+        private set
+
+    fun toggleCompactChats(on: Boolean) {
+        compactChats = on
+        prefs.putBoolean(KEY_COMPACT_CHATS, on)
+    }
+
     /** How the app looks on this phone. */
     var themeMode: ThemeMode by mutableStateOf(ThemeMode.of(prefs.getString(KEY_THEME, "system")))
         private set
@@ -1217,6 +1226,7 @@ class AppModel(private val scope: CoroutineScope) {
         private const val KEY_MODE = "last_mode"
         private const val KEY_BACKGROUND = "run_in_background"
         private const val KEY_THEME = "theme_mode"
+        private const val KEY_COMPACT_CHATS = "compact_chats"
         private const val KEY_ACCENT = "accent"
         private const val KEY_TONE = "tone"
         private const val KEY_AUTO_UPDATE = "auto_update"

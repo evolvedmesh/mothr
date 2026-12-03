@@ -472,6 +472,16 @@ fun AppearanceSheet(model: AppModel) {
                     }
                 }
             }
+
+            Spacer(Modifier.height(22.dp))
+            Text("CHAT DETAIL", style = type.caption.copy(color = pal.textFaint))
+            Spacer(Modifier.height(8.dp))
+            Segmented(listOf("Compact", "Full"), if (model.compactChats) 0 else 1) { model.toggleCompactChats(it == 0) }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (model.compactChats) "Finished tool calls fold into one line; tap it to see them." else "Every tool call and command on its own line.",
+                style = type.caption.copy(color = pal.textFaint),
+            )
         }
     }
 }

@@ -146,7 +146,9 @@ background so they're ready to install.
   doesn't break it.
 - **One chat UI for every agent**:
   - streaming Markdown, collapsible thinking
-  - tool cards with diffs and output
+  - tool cards with diffs and output; in compact chats (the default) each run of finished tool
+    calls folds into one line, "Ran 3 commands · Edited 2 files", that opens to show them
+    (Settings → Chat detail on the desktop, Appearance on the phone, a chat's menu on the web)
   - plan checklists, turn timing and cost
   - file and image attachments (picker or drag and drop)
   - model, reasoning-effort and context-window (200k, 1M) pickers, remembered for new chats

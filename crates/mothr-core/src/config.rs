@@ -383,6 +383,8 @@ pub struct Settings {
     pub notify_needs_input: bool,
     /// Show the agent's reasoning ("Thought · N words") in chats.
     pub show_thinking: bool,
+    /// Compact folds each run of finished tool calls into one line; Full shows every call.
+    pub chat_detail: crate::steps::ChatDetail,
     /// Interface scale: 1.0 compact, 1.15 default, 1.3 large.
     pub ui_scale: f32,
     /// Start new chats with the agent and model you used last.
@@ -441,6 +443,7 @@ impl Default for Settings {
             warn_threshold: 0.8,
             notify_needs_input: true,
             show_thinking: true,
+            chat_detail: crate::steps::ChatDetail::Compact,
             ui_scale: 1.15,
             remember_last_selection: true,
             last_agent: None,

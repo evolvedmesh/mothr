@@ -126,6 +126,7 @@ window's rem size, so text, buttons, menus and spacing grow together.
 | Chat header | Agent tile; title over the agent, folder and extra repos; the status pill; then one hairline island of equal quiet buttons: file changes (+/- lines), terminal, Remote Control where the agent has it, and the chat menu. Model and usage controls are not here: they belong to the composer. |
 | Session row | Agent tile with a status badge, title, and one line of context. The active row has a 2.5 px violet edge. Subagents nest beneath their orchestrator with tree guides. |
 | Tool card | Collapsed: icon, action, target, outcome, and the +/- line count. Expanded: output or a highlighted diff. Subagent cards link to the subagent's chat. |
+| Folded steps | Compact chats only. A run of two or more finished tool calls (with the reasoning between them) as one quiet line: list icon, "Ran 3 commands · Edited 2 files", the +/- line count, a chevron. Opens to the cards under a hairline rule. Running, failed and subagent calls never fold. |
 | Permission card | Amber frame, the exact command or path, and the Allow / Always allow / Deny choices. When resolved it shrinks to a single line. |
 | Edit review card | A permission card for a file edit: amber frame, the diff, and Reject / Accept. Replaces the tool card while it waits. |
 | Changes panel | Every edit in a chat, waiting ones first, with a state per file. Rejected and failed edits start collapsed. The footer says what the permission mode means for edits. |

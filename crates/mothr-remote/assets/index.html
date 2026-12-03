@@ -132,6 +132,14 @@ details[open]>summary .chev{transform:rotate(90deg)}
 .think>summary{display:inline-flex;align-items:center;gap:6px;padding:4px 10px 4px 6px;border-radius:999px;background:var(--card);border:1px solid var(--line);font-size:13px}
 .think>summary .pv{max-width:52vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dim)}
 .think .md{margin:8px 0 0 10px;padding-left:12px;border-left:2px solid var(--line)}
+.steps{display:flex}
+.steps>button{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:4px 10px 4px 6px;border-radius:999px;background:var(--card);border:1px solid var(--line);color:var(--mut);font-size:13px;text-align:left}
+.steps>button>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.steps .chev{transition:transform .2s var(--ease)}
+.steps.open .chev{transform:rotate(90deg)}
+.steps .plus{color:var(--ok)}.steps .minus{color:var(--crit)}
+.entry.folded{display:none}
+.entry.in-steps{margin-left:7px;padding-left:12px;border-left:1px solid var(--line)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
 .tool-h{display:flex;align-items:center;gap:9px;padding:9px 12px}
 .tool-h .ttl{flex:1;min-width:0;font-weight:500;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -445,6 +453,9 @@ const S = {
   asked: new Set(),     // chats whose newest page this connection has asked for
   shown: new Map(),     // chat id -> what's above the entries held (null: nothing)
   paging: new Set(),    // chats waiting for an older page
+  // Fold each run of finished tool calls into one line (this browser only).
+  compact: (() => { try { return localStorage.getItem('mothr.chatDetail') !== 'full'; } catch (_) { return true; } })(),
+  stepStats: new Map(), // tool entry id -> { e, add, del }: diff counts for the folded lines
 };
 
 /* ===== reducer: JS port of mothr_core::SessionState::apply (keep identical semantics) ===== */
@@ -764,6 +775,7 @@ function flush() {
     showEarlierNote();
     if (D.all) renderTranscript();
     else for (const id of D.entries) renderEntry(id);
+    if (D.all || D.entries.size) refold();
     if ((D.all || D.entries.size) && stick) sc.scrollTop = sc.scrollHeight;
     renderDock();
     updateJump();
@@ -885,6 +897,7 @@ function sessionMenu(id) {
       ${m.unread ? `<button data-act="m-read" data-sid="${id}">${ic('eye')} Mark as read</button>` : ''}
       ${!live ? `<button data-act="m-resume" data-sid="${id}">${ic('play')} Resume</button>` : ''}
       ${m.remote_control && m.remote_control.url ? `<a class="btn" style="display:block;margin:8px 0" href="${esc(m.remote_control.url)}" target="_blank" rel="noopener noreferrer">Open agent remote-control link</a>` : ''}
+      <button data-act="m-detail">${ic('list')} ${S.compact ? 'Show every tool call' : 'Fold finished tool calls'}</button>
       <button data-act="m-archive" data-sid="${id}">${ic('archive')} ${m.archived ? 'Unarchive' : 'Archive'}</button>
       <button class="danger" data-act="m-delete" data-sid="${id}">${ic('delete')} Delete</button>
     </div>`);
@@ -984,6 +997,79 @@ function renderChrome() {
     ? `<div class="banner"><span>${st === 'ended' ? 'This session has ended.' : esc(statusTxt)}</span><button class="btn" data-act="m-resume" data-sid="${m.id}">${ic('play', 'sm')} Resume</button></div>` : '';
   $('#prompt').placeholder = `Message ${a.short}…`;
 }
+/* ===== Compact chats: JS port of mothr_core::fold_steps (steps.rs; keep identical semantics) ===== */
+const foldsTool = (e) => e.type === 'tool' && e.status === 'completed' && e.kind !== 'task';
+function foldSteps(entries) {
+  const out = [];
+  for (let i = 0; i < entries.length;) {
+    let end = i, tools = 0;
+    for (; end < entries.length; end++) {
+      const e = entries[end];
+      if (foldsTool(e)) tools++;
+      else if (!(e.type === 'thinking' && !e.streaming)) break;
+    }
+    if (tools >= 2) { out.push({ id: 'steps-' + entries[i].id, from: i, to: end }); i = end; } else i++;
+  }
+  return out;
+}
+function stepsLabel(entries) {
+  const c = { commands: 0, deleted: 0, moved: 0, searches: 0, fetches: 0, other: 0 }, edited = new Set(), read = new Set();
+  const files = (t) => {
+    let p = (t.diffs || []).map((d) => d.path);
+    if (!p.length) p = (t.locations || []).slice();
+    return p.length ? p : ['call:' + t.id];
+  };
+  for (const t of entries) {
+    if (t.type !== 'tool') continue;
+    switch (t.kind) {
+      case 'execute': c.commands++; break;
+      case 'edit': files(t).forEach((f) => edited.add(f)); break;
+      case 'delete': c.deleted++; break;
+      case 'move': c.moved++; break;
+      case 'read': files(t).forEach((f) => read.add(f)); break;
+      case 'search': c.searches++; break;
+      case 'fetch': c.fetches++; break;
+      default: c.other++;
+    }
+  }
+  const parts = [], add = (n, one, many) => { if (n) parts.push((n === 1 ? one : many).replace('#', n)); };
+  add(c.commands, 'Ran # command', 'Ran # commands');
+  add(edited.size, 'Edited # file', 'Edited # files');
+  add(c.deleted, 'Deleted # file', 'Deleted # files');
+  add(c.moved, 'Moved # file', 'Moved # files');
+  add(read.size, 'Read # file', 'Read # files');
+  add(c.searches, 'Ran # search', 'Ran # searches');
+  add(c.fetches, 'Fetched # page', 'Fetched # pages');
+  add(c.other, 'Used # tool', 'Used # tools');
+  return parts.join(' · ');
+}
+/** `[added, removed]` lines of a tool call's edits, counted once per version of the entry. */
+function toolStats(t) {
+  const hit = S.stepStats.get(t.id);
+  if (hit && hit.e === t) return [hit.add, hit.del];
+  let add = 0, del = 0;
+  for (const d of t.diffs || []) {
+    for (const [k] of lineDiff(d.old_text == null ? [] : d.old_text.split('\n'), d.new_text.split('\n'))) { if (k === 'a') add++; else if (k === 'd') del++; }
+  }
+  S.stepStats.set(t.id, { e: t, add, del });
+  return [add, del];
+}
+/** Lays the folded lines over the rendered entries: each run gets one line, its entries hide until opened. */
+function refold() {
+  const s = cur(), box = $('#transcript');
+  box.querySelectorAll(':scope > .steps').forEach((n) => n.remove());
+  box.querySelectorAll(':scope > .entry.folded, :scope > .entry.in-steps').forEach((n) => n.classList.remove('folded', 'in-steps'));
+  if (!s || !S.compact || isLoading(s.meta.id)) return;
+  for (const g of foldSteps(s.entries)) {
+    const first = S.els.get(s.entries[g.from].id);
+    if (!first || !first.isConnected) continue;
+    const members = s.entries.slice(g.from, g.to), open = isOpen(g.id, false);
+    let add = 0, del = 0;
+    for (const t of members) if (t.type === 'tool' && (t.diffs || []).length) { const [a, d] = toolStats(t); add += a; del += d; }
+    first.before(frag(`<div class="steps${open ? ' open' : ''}"><button data-act="steps" data-k="${esc(g.id)}" aria-expanded="${open}">${ic('list', 'sm')}<span>${esc(stepsLabel(members))}</span>${add ? `<b class="plus">+${add}</b>` : ''}${del ? `<b class="minus">−${del}</b>` : ''}${ic('chev', 'sm chev')}</button></div>`));
+    for (const e of members) { const el = S.els.get(e.id); if (el) el.classList.add(open ? 'in-steps' : 'folded'); }
+  }
+}
 function renderTranscript() {
   const s = cur(), box = $('#transcript');
   S.els.clear();
@@ -999,6 +1085,7 @@ function prependEntries(entries) {
   const nodes = entries.map((e) => frag(entryHTML(e, s)));
   $('#transcript').prepend(...nodes);
   entries.forEach((e, i) => S.els.set(e.id, nodes[i]));
+  refold();
   showEarlierNote();
   sc.scrollTop = sc.scrollHeight - fromEnd;
 }
@@ -1700,6 +1787,13 @@ const ACTIONS = {
     if (st.step < q.questions.length - 1) { st.step++; renderDock(true); return; }
     el.disabled = true;
     sessionCmd(S.current, { command: 'answer_question', entry_id: q.id, answers: dockAnswers(q) }).then((r) => { if (!r.ok) el.disabled = false; });
+  },
+  steps: (d) => { S.open.set(d.k, !isOpen(d.k, false)); refold(); },
+  'm-detail': () => {
+    S.compact = !S.compact;
+    try { localStorage.setItem('mothr.chatDetail', S.compact ? 'compact' : 'full'); } catch (_) { /* storage off */ }
+    closeSheet();
+    refold();
   },
   'm-pin': (d) => { const s = S.sessions.get(d.sid); if (s) send({ type: 'pin_session', id: d.sid, pinned: !s.meta.pinned }); closeSheet(); },
   'm-rename': (d) => {

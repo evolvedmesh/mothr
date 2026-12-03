@@ -1267,6 +1267,53 @@ impl ChatView {
             .into_any_element()
     }
 
+    /// A transcript row; a new one rises into place as it fades in. Played by hand rather than
+    /// with `with_animation`, so the element tree is the same before, during and after.
+    fn arriving(&self, id: &str, el: AnyElement, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.arrived.get(id).filter(|_| !cx.reduce_motion()).map(|at| {
+            window.request_animation_frame();
+            ease_out_quint()((at.elapsed().as_secs_f32() / ENTRY_IN.as_secs_f32()).min(1.0))
+        });
+        div()
+            .id(ElementId::Name(format!("e-{id}").into()))
+            .when_some(t, |d, t| d.relative().top(sz((1.0 - t) * 8.0)).opacity(t))
+            .child(el)
+            .into_any_element()
+    }
+
+    /// A run of finished tool calls folded into one line (Settings → Chat detail: Compact).
+    fn render_steps(&mut self, steps: &Steps, members: &[Entry], open: bool, cx: &mut Context<Self>) -> AnyElement {
+        let pal = tokens::p(cx);
+        let mut stats = DiffStats::default();
+        for e in members {
+            if let Entry::Tool(t) = e
+                && !t.diffs.is_empty()
+            {
+                stats.add(self.diffs.stats(&t.diffs));
+            }
+        }
+        let key = steps.id.clone();
+        h_flex()
+            .id(ElementId::Name(steps.id.clone().into()))
+            .gap(sz(6.))
+            .items_center()
+            .text_size(sz(tokens::text::XS))
+            .text_color(pal.text_muted)
+            .cursor_pointer()
+            .hover(|d| d.text_color(pal.text))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.expanded.remove(&key) {
+                    this.expanded.insert(key.clone());
+                }
+                cx.notify();
+            }))
+            .child(icon("list-collapse").flex_none().size(sz(13.)))
+            .child(div().min_w_0().truncate().child(steps.counts.label()))
+            .when(stats.added + stats.removed > 0, |d| d.child(stat_label(stats, &pal)))
+            .child(icon(if open { "chevron-down" } else { "chevron-right" }).flex_none().size(sz(12.)))
+            .into_any_element()
+    }
+
     fn render_tool(&mut self, t: &ToolCall, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let open = self.expanded.contains(&t.id);
@@ -2141,7 +2188,8 @@ impl Render for ChatView {
                 _ => None,
             })
             .collect();
-        let show_thinking = self.store.read(cx).hub.settings().show_thinking;
+        let settings = self.store.read(cx).hub.settings();
+        let (show_thinking, chat_detail) = (settings.show_thinking, settings.chat_detail);
         if hidden > 0 {
             let step = hidden.min(EARLIER_STEP);
             transcript = transcript.child(
@@ -2158,26 +2206,35 @@ impl Render for ChatView {
                 ),
             );
         }
-        for e in &s.entries {
-            if matches!(e, Entry::Tool(t) if under_review.contains(t.id.as_str())) {
-                continue;
+        let shown = |e: &Entry| !matches!(e, Entry::Tool(t) if under_review.contains(t.id.as_str())) && (show_thinking || !matches!(e, Entry::Thinking { .. }));
+        let folds = match chat_detail {
+            ChatDetail::Compact => fold_steps(&s.entries),
+            ChatDetail::Full => (0..s.entries.len()).map(Fold::Entry).collect(),
+        };
+        for f in folds {
+            match f {
+                Fold::Entry(i) => {
+                    let e = &s.entries[i];
+                    if shown(e) {
+                        let el = self.render_entry(e, live, cx);
+                        transcript = transcript.child(self.arriving(e.id(), el, window, cx));
+                    }
+                }
+                Fold::Steps(steps) => {
+                    let members = &s.entries[steps.entries.clone()];
+                    let open = self.expanded.contains(&steps.id);
+                    let mut group = v_flex().gap_2().child(self.render_steps(&steps, members, open, cx));
+                    if open {
+                        let mut list = v_flex().gap_2().ml(sz(6.)).pl(sz(12.)).border_l_1().border_color(tokens::p(cx).border);
+                        for e in members.iter().filter(|e| shown(e)) {
+                            list = list.child(self.render_entry(e, live, cx));
+                        }
+                        group = group.child(list);
+                    }
+                    let el = group.into_any_element();
+                    transcript = transcript.child(self.arriving(&steps.id, el, window, cx));
+                }
             }
-            if !show_thinking && matches!(e, Entry::Thinking { .. }) {
-                continue;
-            }
-            let el = self.render_entry(e, live, cx);
-            // A new entry rises into place as it fades in. Played by hand rather than with
-            // `with_animation`, so the element tree is the same before, during and after.
-            let t = self.arrived.get(e.id()).filter(|_| !cx.reduce_motion()).map(|at| {
-                window.request_animation_frame();
-                ease_out_quint()((at.elapsed().as_secs_f32() / ENTRY_IN.as_secs_f32()).min(1.0))
-            });
-            transcript = transcript.child(
-                div()
-                    .id(ElementId::Name(format!("e-{}", e.id()).into()))
-                    .when_some(t, |d, t| d.relative().top(sz((1.0 - t) * 8.0)).opacity(t))
-                    .child(el),
-            );
         }
         if s.meta.status == SessionStatus::Working {
             let streaming_text = s.entries.last().is_some_and(|e| matches!(e, Entry::Assistant { streaming: true, .. }));

@@ -73,6 +73,7 @@ import com.mikepenz.markdown.model.rememberMarkdownState
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -96,6 +97,7 @@ import dev.mothr.client.ChatStatus
 import dev.mothr.client.ConnectionState
 import dev.mothr.client.Delivery
 import dev.mothr.client.EntryView
+import dev.mothr.client.StepsView
 import dev.mothr.client.ToolState
 import dev.mothr.mobile.resources.Res
 import dev.mothr.mobile.resources.ic_arrow_down
@@ -108,6 +110,7 @@ import dev.mothr.mobile.resources.ic_brain
 import dev.mothr.mobile.resources.ic_check
 import dev.mothr.mobile.resources.ic_chevron_down
 import dev.mothr.mobile.resources.ic_chevron_right
+import dev.mothr.mobile.resources.ic_list_tree
 import dev.mothr.mobile.resources.ic_circle_alert
 import dev.mothr.mobile.resources.ic_corner_down_right
 import dev.mothr.mobile.resources.ic_globe
@@ -289,6 +292,8 @@ private fun Transcript(model: AppModel, chat: ChatDetail) {
             delay(1500)
         }
     }
+    val compact = model.compactChats
+    val rows = remember(entries, chat.steps, compact) { transcriptRows(entries, if (compact) chat.steps else emptyList()) }
     Box(Modifier.fillMaxSize()) {
         SelectionContainer {
             LazyColumn(
@@ -298,10 +303,15 @@ private fun Transcript(model: AppModel, chat: ChatDetail) {
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
             ) {
-                items(entries.asReversed(), key = { entryId(it) }) { e ->
+                items(rows.asReversed(), key = { it.key }) { row ->
                     // What arrives while the chat is open fades in; nothing slides, since the newest
                     // entry grows as it streams and the ones above would trail it.
-                    Box(Modifier.animateItem(fadeInSpec = tween(260), placementSpec = null, fadeOutSpec = null)) { EntryItem(model, chat, e) }
+                    Box(Modifier.animateItem(fadeInSpec = tween(260), placementSpec = null, fadeOutSpec = null)) {
+                        when (row) {
+                            is TranscriptRow.One -> EntryItem(model, chat, row.entry)
+                            is TranscriptRow.Folded -> StepsItem(model, chat, row)
+                        }
+                    }
                 }
                 // Last in a reversed list: above the oldest message here.
                 if (chat.hasEarlier) item(key = "earlier") {
@@ -323,6 +333,60 @@ private fun Transcript(model: AppModel, chat: ChatDetail) {
                     },
                 contentAlignment = Alignment.Center,
             ) { Ico(Res.drawable.ic_arrow_down, tint = pal.text, size = 20.dp) }
+        }
+    }
+}
+
+/** What the transcript shows: entries, with each folded run of tool calls as one row. */
+private sealed interface TranscriptRow {
+    val key: String
+
+    class One(val entry: EntryView) : TranscriptRow {
+        override val key get() = entryId(entry)
+    }
+
+    class Folded(val steps: StepsView, val entries: List<EntryView>) : TranscriptRow {
+        override val key get() = steps.id
+    }
+}
+
+private fun transcriptRows(entries: List<EntryView>, steps: List<StepsView>): List<TranscriptRow> {
+    val rows = ArrayList<TranscriptRow>(entries.size)
+    var i = 0
+    var k = 0
+    while (i < entries.size) {
+        val s = steps.getOrNull(k)
+        val end = s?.let { (it.first + it.count).toInt() }
+        if (s != null && s.first.toInt() == i && end != null && end <= entries.size) {
+            rows.add(TranscriptRow.Folded(s, entries.subList(i, end)))
+            i = end
+            k++
+        } else {
+            rows.add(TranscriptRow.One(entries[i]))
+            i++
+        }
+    }
+    return rows
+}
+
+/** A run of finished tool calls as one line ("Ran 3 commands · Edited 2 files"); tap to see them. */
+@Composable
+private fun StepsItem(model: AppModel, chat: ChatDetail, row: TranscriptRow.Folded) {
+    val s = row.steps
+    var open by rememberSaveable(s.id) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().animateContentSize()) {
+        Row(Modifier.tap { open = !open }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            Ico(Res.drawable.ic_list_tree, size = 15.dp, tint = pal.textFaint)
+            Text(s.label, style = type.caption.copy(color = pal.textMuted), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            if (s.added > 0u) Text("+${s.added}", style = type.mono.copy(color = pal.success))
+            if (s.removed > 0u) Text("−${s.removed}", style = type.mono.copy(color = pal.danger))
+            Ico(if (open) Res.drawable.ic_chevron_down else Res.drawable.ic_chevron_right, size = 14.dp, tint = pal.textFaint)
+        }
+        if (open) {
+            val line = pal.border
+            Column(Modifier.padding(start = 7.dp, top = 6.dp).drawBehind { drawLine(line, Offset(0f, 0f), Offset(0f, size.height), strokeWidth = 1.dp.toPx()) }.padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                row.entries.forEach { EntryItem(model, chat, it) }
+            }
         }
     }
 }
