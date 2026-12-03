@@ -1,5 +1,6 @@
 //! A single agent conversation: header, transcript, composer and the Changes panel.
 
+use super::agent_map::{AgentMap, AgentMapEvent};
 use super::changes::{ChangesEvent, ChangesPanel};
 use super::terminal::{TerminalEvent, TerminalView, docked};
 use super::diff::{InlineDiffs, stat_label};
@@ -95,6 +96,9 @@ pub struct ChatView {
     changes_open: bool,
     /// Shown beside another chat, in a side pane.
     pane: bool,
+    /// The subagent map, created the first time it opens; it takes the transcript's place.
+    agent_map: Option<Entity<AgentMap>>,
+    agents_open: bool,
     /// A terminal in the chat's primary repo, created the first time it opens.
     terminal: Option<Entity<TerminalView>>,
     terminal_open: bool,
@@ -185,6 +189,8 @@ impl ChatView {
             changes: None,
             changes_open: false,
             pane: false,
+            agent_map: None,
+            agents_open: false,
             terminal: None,
             terminal_open: false,
             placeholder_state: None,
@@ -236,6 +242,20 @@ impl ChatView {
             self.pane = pane;
             cx.notify();
         }
+    }
+
+    /// Show the subagent map in place of the transcript, or go back to the transcript.
+    pub fn set_agents_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.agents_open = open;
+        if open && self.agent_map.is_none() {
+            let map = cx.new(|cx| AgentMap::new(self.store.clone(), self.id, cx));
+            self._subs.push(cx.subscribe_in(&map, window, |this, _, ev: &AgentMapEvent, window, cx| match ev {
+                AgentMapEvent::Open(id) => cx.emit(ChatEvent::Open(*id)),
+                AgentMapEvent::Close => this.set_agents_open(false, window, cx),
+            }));
+            self.agent_map = Some(map);
+        }
+        cx.notify();
     }
 
     /// Show or hide the terminal (its shell keeps running while hidden).
@@ -687,6 +707,7 @@ impl ChatView {
                         .on_click(cx.listener(move |this, _, _, cx| this.set_changes_open(!changes_open, cx))),
                 )
             })
+            .children(super::github::actions_button("github-actions", m.project.clone(), self.store.clone(), Anchor::BottomRight, cx))
             .child(
                 tool("terminal-toggle")
                     .selected(terminal_open)
@@ -1068,52 +1089,23 @@ impl ChatView {
     }
 
     /// Live strip of an orchestrator's subagents.
+    /// One chip for a chat's subagents: how many run (and wait for you), opening the map.
     fn render_subagent_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pal = tokens::p(cx);
-        let kids: Vec<SessionMeta> = self.store.read(cx).children(self.id).into_iter().map(|s| s.meta.clone()).collect();
-        if kids.is_empty() {
+        let (running, total, needs) = self.store.read(cx).subagent_counts(self.id);
+        if total == 0 {
             return None;
         }
-        let running = kids.iter().filter(|k| k.status.is_live()).count();
-        let mut row = h_flex().gap_2();
-        for k in kids.iter().rev() {
-            let id = k.id;
-            let info = k.subagent.clone().unwrap_or_default();
-            let needs = k.status == SessionStatus::NeedsInput;
-            row = row.child(
-                h_flex()
-                    .id(ElementId::Name(format!("strip-{id}").into()))
-                    .flex_none()
-                    .max_w(sz(260.))
-                    .gap(sz(8.))
-                    .pl(sz(10.))
-                    .pr(sz(12.))
-                    .h(sz(34.))
-                    .items_center()
-                    .rounded(sz(tokens::radius::MD))
-                    .border_1()
-                    .border_color(if needs { pal.warning.opacity(0.5) } else { pal.border })
-                    .bg(if needs { pal.warning.opacity(0.08) } else { pal.surface })
-                    .cursor_pointer()
-                    .hover(|d| d.border_color(pal.border_strong).bg(pal.surface_hover))
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::Open(id))))
-                    .child(status_dot(ElementId::Name(format!("sdot-{id}").into()), &k.status, cx))
-                    .child(
-                        v_flex()
-                            .min_w_0()
-                            .child(div().text_size(sz(tokens::text::SM)).truncate().child(k.title.clone()))
-                            .child(div().text_size(sz(10.5)).text_color(if needs { pal.warning } else { pal.text_faint }).truncate().child(if needs {
-                                "Needs your approval".to_string()
-                            } else {
-                                format!("{} tools · {}", info.tool_uses, format_tokens(info.tokens))
-                            })),
-                    ),
-            );
-        }
+        let open = self.agents_open;
+        let label = match (running, total - running) {
+            (0, done) => format!("{done} subagent{} finished", if done == 1 { "" } else { "s" }),
+            (r, 0) => format!("{r} subagent{} running", if r == 1 { "" } else { "s" }),
+            (r, done) => format!("{r} running · {done} finished"),
+        };
         Some(
             h_flex()
                 .px_4()
-                .py_2()
+                .py(sz(6.))
                 .gap_3()
                 .items_center()
                 .border_b_1()
@@ -1121,15 +1113,26 @@ impl ChatView {
                 .bg(pal.chrome.opacity(0.5))
                 .child(
                     h_flex()
+                        .id("agents-chip")
                         .flex_none()
-                        .gap(sz(6.))
+                        .gap(sz(8.))
+                        .h(sz(30.))
+                        .pl(sz(10.))
+                        .pr(sz(12.))
                         .items_center()
-                        .text_size(sz(tokens::text::XS))
-                        .text_color(pal.text_muted)
-                        .child(icon("network").size(sz(13.)).text_color(pal.brand))
-                        .child(format!("{running} of {} subagents running", kids.len())),
+                        .rounded(sz(tokens::radius::MD))
+                        .border_1()
+                        .border_color(if open { pal.brand.opacity(0.5) } else if needs > 0 { pal.warning.opacity(0.5) } else { pal.border })
+                        .bg(if open { pal.brand_soft } else if needs > 0 { pal.warning.opacity(0.08) } else { pal.surface })
+                        .cursor_pointer()
+                        .hover(|d| d.border_color(pal.border_strong))
+                        .tooltip(|window, cx| Tooltip::new("Show the agents as a map").build(window, cx))
+                        .on_click(cx.listener(move |this, _, window, cx| this.set_agents_open(!open, window, cx)))
+                        .child(icon("network").size(sz(14.)).text_color(if running > 0 { pal.brand } else { pal.text_muted }))
+                        .child(div().text_size(sz(tokens::text::SM)).child(label))
+                        .when(needs > 0, |d| d.child(div().text_size(sz(tokens::text::XS)).text_color(pal.warning).child(format!("{needs} waiting"))))
+                        .child(icon(if open { "chevron-up" } else { "chevron-right" }).size(sz(13.)).text_color(pal.text_faint)),
                 )
-                .child(div().id("strip-scroll").flex_1().min_w_0().overflow_x_scroll().child(row))
                 .into_any_element(),
         )
     }
@@ -2086,6 +2089,52 @@ impl Render for ChatView {
         let strip = self.render_subagent_strip(cx);
         let parent_crumb = s.meta.parent.and_then(|p| self.store.read(cx).session(p).map(|ps| (p, ps.meta.title.clone())));
 
+        let transcript_area: AnyElement = match self.agent_map.clone().filter(|_| self.agents_open) {
+            Some(map) => div().flex_1().min_h_0().child(map).into_any_element(),
+            None => v_flex()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    div()
+                        .id("transcript")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, _| {
+                            let dy = ev.delta.pixel_delta(window.line_height()).y;
+                            if dy > sz(0.) {
+                                this.follow = false;
+                            } else {
+                                let max = this.scroll.max_offset().y;
+                                if -this.scroll.offset().y >= max - sz(40.) {
+                                    this.follow = true;
+                                }
+                            }
+                        }))
+                        .child(transcript),
+                )
+                .when(!self.follow, |d| {
+                d.child(
+                    div().relative().child(
+                        div().absolute().bottom(sz(8.)).left_0().right_0().flex().justify_center().child(
+                            Button::new("jump-bottom")
+                                .small()
+                                .outline()
+                                .icon(icon("arrow-down"))
+                                .label("Latest")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.follow = true;
+                                    this.scroll.scroll_to_bottom();
+                                    cx.notify();
+                                })),
+                        ),
+                    ),
+                )
+            })
+                .into_any_element(),
+        };
+
         let chat_column = v_flex()
             .size_full()
             .min_w_0()
@@ -2113,44 +2162,7 @@ impl Render for ChatView {
             })
             .child(header)
             .when_some(strip, |d, strip| d.child(strip))
-            .child(
-                div()
-                    .id("transcript")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, _| {
-                        let dy = ev.delta.pixel_delta(window.line_height()).y;
-                        if dy > sz(0.) {
-                            this.follow = false;
-                        } else {
-                            let max = this.scroll.max_offset().y;
-                            if -this.scroll.offset().y >= max - sz(40.) {
-                                this.follow = true;
-                            }
-                        }
-                    }))
-                    .child(transcript),
-            )
-            .when(!self.follow, |d| {
-                d.child(
-                    div().relative().child(
-                        div().absolute().bottom(sz(8.)).left_0().right_0().flex().justify_center().child(
-                            Button::new("jump-bottom")
-                                .small()
-                                .outline()
-                                .icon(icon("arrow-down"))
-                                .label("Latest")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.follow = true;
-                                    this.scroll.scroll_to_bottom();
-                                    cx.notify();
-                                })),
-                        ),
-                    ),
-                )
-            })
+            .child(transcript_area)
             .child(div().w_full().max_w(sz(860.)).mx_auto().px_6().pb_4().child(composer));
 
         let _ = window;

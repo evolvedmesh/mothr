@@ -800,7 +800,11 @@ impl Workspace {
             let route = this.route;
             let chats = this.chats.clone();
             let text2 = text.clone();
+            let home = this.home.clone();
             window.defer(cx, move |window, cx| {
+                if route == Route::Home {
+                    home.update(cx, |h, cx| h.prefill(&text2, window, cx));
+                }
                 if let Route::Session(id) = route
                     && let Some(c) = chats.get(&id) {
                         c.update(cx, |c, cx| c.prefill(&text2, window, cx));
@@ -907,6 +911,17 @@ impl Workspace {
                     for id in &ids[1..] {
                         this.add_pane(*id, window, cx);
                     }
+                }
+            }
+            Some("agents") => {
+                let (lead, sessions) = super::agent_map::demo_sessions();
+                this.store.update(cx, |s, cx| {
+                    s.sessions.extend(sessions);
+                    cx.notify();
+                });
+                this.open_session(lead, window, cx);
+                if let Some(chat) = this.chats.get(&lead) {
+                    chat.update(cx, |c, cx| c.set_agents_open(true, window, cx));
                 }
             }
             Some("latest") => {

@@ -1,11 +1,13 @@
 //! Mothr's GPUI interface.
 
+pub mod agent_map;
 pub mod changes;
 pub mod chat;
 pub mod clip;
 pub mod design;
 pub mod detached;
 pub mod diff;
+pub mod github;
 pub mod home;
 pub mod kit;
 pub mod lightbox;
