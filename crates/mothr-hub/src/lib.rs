@@ -21,6 +21,9 @@ mod skills;
 
 pub use mothr_skills::{POPULAR as POPULAR_SKILLS, SkillCatalog};
 
+/// The longest draft the hub keeps.
+const MAX_DRAFT_BYTES: usize = 1 << 20;
+
 #[derive(Default)]
 struct State {
     /// Insertion-ordered sessions.
@@ -49,6 +52,8 @@ struct State {
     /// Skill installs running now.
     skills_installing: Vec<SkillSource>,
     github: github::GithubState,
+    /// Unsent new chats, most recently edited first (one file each in `drafts/`).
+    drafts: Vec<Draft>,
 }
 
 impl State {
@@ -113,6 +118,7 @@ impl Hub {
         hub.load_commands();
         hub.load_workspaces();
         hub.state.write().skills = hub.skills.load();
+        hub.state.write().drafts = DraftStore::default().load_all();
         let h = hub.clone();
         rt.spawn(async move { h.pump(driver_rx).await });
         let h = hub.clone();
@@ -499,6 +505,42 @@ impl Hub {
             st.active_workspace = Some(id);
             Ok(())
         })
+    }
+
+    // ------------------------------------------------------------------ drafts
+
+    /// Keep a draft (on disk first, then in state and to every view). Empty drafts are deleted.
+    fn save_draft(&self, mut draft: Draft) -> anyhow::Result<()> {
+        if draft.is_empty() {
+            return self.delete_draft(draft.id);
+        }
+        anyhow::ensure!(draft.text.len() <= MAX_DRAFT_BYTES, "That draft is too long to keep (over 1 MB).");
+        let mut st = self.state.write();
+        let old = st.drafts.iter().find(|d| d.id == draft.id);
+        // Keep when it was started; a view that doesn't know it sends its own.
+        if let Some(old) = old {
+            if *old == draft {
+                return Ok(());
+            }
+            draft.created_at = old.created_at;
+        }
+        DraftStore::default().save(&draft)?;
+        st.drafts.retain(|d| d.id != draft.id);
+        st.drafts.insert(0, draft.clone());
+        // Broadcast under the lock, so a snapshot and the events after it never disagree.
+        self.broadcast(HubEvent::Draft { draft });
+        Ok(())
+    }
+
+    fn delete_draft(&self, id: DraftId) -> anyhow::Result<()> {
+        let mut st = self.state.write();
+        DraftStore::default().delete(id)?;
+        let before = st.drafts.len();
+        st.drafts.retain(|d| d.id != id);
+        if st.drafts.len() != before {
+            self.broadcast(HubEvent::DraftRemoved { id });
+        }
+        Ok(())
     }
 
     /// Move a chat and its subagents to another workspace.
@@ -1264,6 +1306,7 @@ impl Hub {
             skills_installing: st.skills_installing.clone(),
             terminals: self.terminals.screens(),
             github: st.github.snapshot(),
+            drafts: st.drafts.clone(),
         }
     }
 }
@@ -1488,6 +1531,8 @@ impl HubApi for Hub {
             AppCommand::GithubSignIn => self.github_auth(mothr_github::AuthKind::SignIn)?,
             AppCommand::GithubGrantAccess => self.github_auth(mothr_github::AuthKind::GrantAccess)?,
             AppCommand::GithubCancelAuth => self.github_cancel_auth(),
+            AppCommand::SaveDraft { draft } => self.save_draft(draft)?,
+            AppCommand::DeleteDraft { id } => self.delete_draft(id)?,
         }
         Ok(None)
     }

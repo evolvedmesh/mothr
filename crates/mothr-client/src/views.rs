@@ -229,6 +229,29 @@ pub struct AgentView {
     pub models: Vec<ModelOption>,
 }
 
+/// An unsent new chat, shared with the desktop: written on either, kept until sent or deleted.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct DraftView {
+    pub id: String,
+    /// The prompt, as Markdown.
+    pub text: String,
+    /// Its first line, for a list.
+    pub preview: String,
+    pub agent: Option<AgentRef>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub context: Option<String>,
+    /// None: no repo chosen yet. "" with `general`: a general chat.
+    pub project_path: Option<String>,
+    /// The repo's name, "General", or "".
+    pub place: String,
+    pub general: bool,
+    /// Files attached on the desktop (sent with it; the phone can't open them).
+    pub attachments: u32,
+    /// "just now", "5m ago" …
+    pub updated_label: String,
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ProjectView {
     pub path: String,

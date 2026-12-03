@@ -132,7 +132,7 @@ fn pairs_streams_and_sends_commands() {
 
     // Commands reach the hub as AppCommands.
     client.send(id.to_string(), "hello".into(), Delivery::Steer).unwrap();
-    let new_id = client.new_chat("copilot".into(), String::new(), "plan".into(), Some("claude-opus-5.5".into()), Some("high".into()), Some("long_context".into()), Some("hi".into()), false).unwrap();
+    let new_id = client.new_chat("copilot".into(), String::new(), "plan".into(), Some("claude-opus-5.5".into()), Some("high".into()), Some("long_context".into()), Some("hi".into()), false, None).unwrap();
     assert!(uuid::Uuid::parse_str(&new_id).is_ok());
     let hits = client.search_projects("web".into()).unwrap();
     assert_eq!(hits[0].display_path, "~/web");
@@ -152,6 +152,34 @@ fn pairs_streams_and_sends_commands() {
         assert!(matches!(&d[2], AppCommand::Session { id: s, command: SessionCommand::SetMode { mode: PermissionMode::AllowAll } } if *s == id));
     }
     assert!(matches!(client.send(id.to_string(), "  ".into(), Delivery::Normal), Err(ClientError::Invalid { .. })));
+
+    // Drafts: written on the phone, shown at once, saved through the hub; deleting can be undone.
+    let draft_id = client.save_draft(None, "# Plan\n\nFix the upload test".into(), Some("codex".into()), Some("/home/u/web".into()), None, None, None).unwrap();
+    let shown = client.draft(draft_id.clone()).unwrap();
+    assert_eq!((shown.preview.as_str(), shown.place.as_str()), ("Plan", "web"));
+    assert_eq!(shown.agent.map(|a| a.id), Some("codex".into()));
+    client.save_draft(Some(draft_id.clone()), "# Plan\n\nFix the upload test today".into(), None, Some(String::new()), None, None, None).unwrap();
+    let edited = client.draft(draft_id.clone()).unwrap();
+    assert!(edited.general && edited.place == "General", "\"\" makes it a general chat");
+    assert_eq!(edited.agent.map(|a| a.id), Some("codex".into()), "the agent is kept");
+    client.delete_draft(draft_id.clone()).unwrap();
+    assert!(client.drafts().is_empty());
+    client.undo_delete_draft(draft_id.clone()).unwrap();
+    assert_eq!(client.drafts()[0].text, "# Plan\n\nFix the upload test today");
+    {
+        let d = hub.dispatched.lock().unwrap();
+        let drafts: Vec<&AppCommand> = d.iter().filter(|c| matches!(c, AppCommand::SaveDraft { .. } | AppCommand::DeleteDraft { .. })).collect();
+        assert_eq!(drafts.len(), 4);
+        assert!(matches!(drafts[2], AppCommand::DeleteDraft { .. }));
+        assert!(matches!(drafts[3], AppCommand::SaveDraft { draft } if draft.general && draft.agent == Some(AgentKind::Codex)));
+    }
+    // A draft written on the desktop arrives live.
+    let mut desk = Draft::new(DraftId::new_v4());
+    desk.text = "From the desktop".into();
+    let _ = hub.tx.send(HubEvent::Draft { draft: desk.clone() });
+    wait_until(&client, "desktop draft", |c| c.drafts().first().is_some_and(|d| d.text == "From the desktop"));
+    let _ = hub.tx.send(HubEvent::DraftRemoved { id: desk.id });
+    wait_until(&client, "desktop draft removed", |c| c.drafts().iter().all(|d| d.text != "From the desktop"));
 
     // Project files.
     let dir = client.list_dir("/home/u/web".into(), String::new()).unwrap();

@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod config;
 pub mod diff;
+pub mod draft;
 pub mod files;
 pub mod github;
 pub mod hub;
@@ -16,6 +17,7 @@ pub mod workspace;
 pub use agent::*;
 pub use config::*;
 pub use diff::*;
+pub use draft::*;
 pub use files::*;
 pub use github::*;
 pub use hub::*;

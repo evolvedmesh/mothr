@@ -43,6 +43,12 @@ use std::time::Duration;
 
 mod frame;
 
+/// Tags the undo toast of a deleted draft.
+struct UndoDraft;
+
+/// How long a deleted draft can be brought back.
+const UNDO_FOR: Duration = Duration::from_secs(5);
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Route {
     Home,
@@ -100,7 +106,8 @@ pub struct Workspace {
     home: Entity<Home>,
     /// Drafts set aside while another new chat is started (shown in the sidebar).
     drafts: Vec<Entity<Home>>,
-    next_draft: u64,
+    /// Drafts just deleted, kept while their undo toast is up.
+    discarded: Vec<Entity<Home>>,
     designs: Entity<DesignsPage>,
     projects: Entity<ProjectsPage>,
     workspaces: Entity<WorkspacesPage>,
@@ -133,7 +140,13 @@ impl Workspace {
     pub fn new(hub: Arc<Hub>, remote: RemoteController, updater: Entity<Updater>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = cx.new(|cx| Store::new(hub, cx));
         let sidebar = cx.new(|cx| Sidebar::new(store.clone(), window, cx));
-        let home = cx.new(|cx| Home::new(0, store.clone(), window, cx));
+        // Drafts kept from before: the newest is the box on screen, the others wait in the sidebar.
+        let mut saved = store.read(cx).drafts.clone().into_iter();
+        let home = match saved.next() {
+            Some(d) => cx.new(|cx| Home::restore(d, store.clone(), window, cx)),
+            None => cx.new(|cx| Home::new(DraftId::new_v4(), store.clone(), window, cx)),
+        };
+        let aside: Vec<Entity<Home>> = saved.map(|d| cx.new(|cx| Home::restore(d, store.clone(), window, cx))).collect();
         let designs = cx.new(|cx| DesignsPage::new(store.clone(), window, cx));
         let projects = cx.new(|cx| ProjectsPage::new(store.clone(), window, cx));
         let workspaces = cx.new(|cx| WorkspacesPage::new(store.clone(), window, cx));
@@ -187,6 +200,16 @@ impl Workspace {
         }));
         subs.push(cx.observe(&designs, |this, _, cx| this.queue_history_sync(cx)));
         subs.push(Self::watch_home(&home, window, cx));
+        for h in &aside {
+            subs.push(Self::watch_home(h, window, cx));
+        }
+        // Whatever is still waiting to be saved is saved before the app goes.
+        subs.push(cx.on_app_quit(|this, cx| {
+            for h in this.drafts.clone().into_iter().chain(std::iter::once(this.home.clone())) {
+                h.update(cx, |h, cx| h.flush(cx));
+            }
+            async {}
+        }));
         subs.push(cx.subscribe_in(&updater, window, |this, updater, ev: &UpdateEvent, window, cx| match ev {
             UpdateEvent::Ready { version, restart } => {
                 let busy = this.store.read(cx).sessions.iter().filter(|s| s.meta.status.is_live()).count();
@@ -210,6 +233,13 @@ impl Workspace {
                     NoticeLevel::Error => Notification::error(text.clone()),
                 };
                 window.push_notification(n, cx);
+            }
+            StoreEvent::Draft(d) => this.draft_saved(d.clone(), window, cx),
+            StoreEvent::DraftRemoved(id) => this.draft_removed(*id, window, cx),
+            StoreEvent::Drafts => {
+                for d in this.store.read(cx).drafts.clone() {
+                    this.draft_saved(d, window, cx);
+                }
             }
             StoreEvent::Removed(id) => {
                 this.chats.remove(id);
@@ -247,8 +277,8 @@ impl Workspace {
             sidebar,
             sidebar_open,
             home,
-            drafts: Vec::new(),
-            next_draft: 1,
+            drafts: aside,
+            discarded: vec![],
             designs,
             projects,
             workspaces,
@@ -273,6 +303,7 @@ impl Workspace {
         let home = this.home.clone();
         window.defer(cx, move |window, cx| home.update(cx, |h, cx| h.focus(window, cx)));
         this.dev_hooks(window, cx);
+        this.refresh_drafts(cx);
         this
     }
 
@@ -296,6 +327,11 @@ impl Workspace {
                 HomeEvent::AddProject if active => this.open_picker(PickerFor::AddToDraft, window, cx),
                 HomeEvent::Resume if active => this.open_resume(window, cx),
                 HomeEvent::Changed => this.refresh_drafts(cx),
+                HomeEvent::Editor => cx.notify(),
+                HomeEvent::Delete => {
+                    let id = home.read(cx).id;
+                    this.discard_draft(id, window, cx);
+                }
                 _ => {}
             }
         })
@@ -316,10 +352,8 @@ impl Workspace {
     }
 
     fn fresh_home(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Home> {
-        let id = self.next_draft;
-        self.next_draft += 1;
         let store = self.store.clone();
-        let home = cx.new(|cx| Home::new(id, store, window, cx));
+        let home = cx.new(|cx| Home::new(DraftId::new_v4(), store, window, cx));
         let sub = Self::watch_home(&home, window, cx);
         self._subs.push(sub);
         home
@@ -334,7 +368,7 @@ impl Workspace {
         }
     }
 
-    fn open_draft(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_draft(&mut self, id: DraftId, window: &mut Window, cx: &mut Context<Self>) {
         if self.home.read(cx).id != id {
             let Some(i) = self.drafts.iter().position(|h| h.read(cx).id == id) else { return };
             let wanted = self.drafts.remove(i);
@@ -345,11 +379,105 @@ impl Workspace {
         self.home.update(cx, |h, cx| h.focus(window, cx));
     }
 
-    fn discard_draft(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.home.read(cx).id == id {
-            self.home = self.fresh_home(window, cx);
+    /// The box (on screen or aside) that holds draft `id`.
+    fn draft_home(&self, id: DraftId, cx: &App) -> Option<Entity<Home>> {
+        std::iter::once(&self.home).chain(&self.drafts).find(|h| h.read(cx).id == id).cloned()
+    }
+
+    /// Delete a draft, with a few seconds to take it back.
+    fn discard_draft(&mut self, id: DraftId, window: &mut Window, cx: &mut Context<Self>) {
+        let home = if self.home.read(cx).id == id {
+            let fresh = self.fresh_home(window, cx);
+            let old = std::mem::replace(&mut self.home, fresh);
+            if self.route == Route::Home {
+                self.home.update(cx, |h, cx| h.focus(window, cx));
+            }
+            old
         } else {
-            self.drafts.retain(|h| h.read(cx).id != id);
+            let Some(i) = self.drafts.iter().position(|h| h.read(cx).id == id) else { return };
+            self.drafts.remove(i)
+        };
+        home.update(cx, |h, cx| h.discard(cx));
+        self.discarded.retain(|h| h.read(cx).id != id);
+        self.discarded.push(home);
+        self.refresh_drafts(cx);
+        cx.notify();
+
+        let ws = cx.entity().downgrade();
+        let note = Notification::new()
+            .id1::<UndoDraft>(id.to_string())
+            .icon(icon("trash"))
+            .message("Draft deleted")
+            .action(move |_, _, cx| {
+                let (ws, note) = (ws.clone(), cx.entity().downgrade());
+                Button::new("undo-draft").label("Undo").on_click(move |_, window, cx| {
+                    let _ = ws.update(cx, |ws, cx| ws.undo_discard(id, window, cx));
+                    let _ = note.update(cx, |n, cx| n.dismiss(window, cx));
+                })
+            });
+        window.push_notification(note, cx);
+        // A toast with an action stays until closed: this one goes after five seconds, and the
+        // draft with it.
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(UNDO_FOR).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                window.remove_notification1::<UndoDraft>(id.to_string(), cx);
+                this.discarded.retain(|h| h.read(cx).id != id);
+            });
+        })
+        .detach();
+    }
+
+    /// Bring back a draft deleted moments ago.
+    fn undo_discard(&mut self, id: DraftId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(i) = self.discarded.iter().position(|h| h.read(cx).id == id) else { return };
+        let home = self.discarded.remove(i);
+        home.update(cx, |h, cx| h.undiscard(cx));
+        // Back in the box if that's empty and on screen, else among the drafts.
+        if self.route == Route::Home && !self.home.read(cx).has_draft(cx) {
+            self.home = home;
+            self.home.update(cx, |h, cx| h.focus(window, cx));
+        } else {
+            self.drafts.push(home);
+        }
+        self.refresh_drafts(cx);
+        cx.notify();
+    }
+
+    /// The hub has a draft, saved here or by a remote view: show what's new.
+    fn draft_saved(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+        if self.discarded.iter().any(|h| h.read(cx).id == draft.id) {
+            return;
+        }
+        match self.draft_home(draft.id, cx) {
+            Some(h) => h.update(cx, |h, cx| h.apply_remote(&draft, window, cx)),
+            None => {
+                // Started on the phone.
+                let store = self.store.clone();
+                let home = cx.new(|cx| Home::restore(draft, store, window, cx));
+                let sub = Self::watch_home(&home, window, cx);
+                self._subs.push(sub);
+                self.drafts.push(home);
+            }
+        }
+        self.refresh_drafts(cx);
+    }
+
+    /// A draft was sent or deleted, here or by a remote view.
+    fn draft_removed(&mut self, id: DraftId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(home) = self.draft_home(id, cx) else { return };
+        // Our own deletion of an emptied box, or typing since: nothing to take away.
+        let keep = home.read(cx).saving() || !home.read(cx).has_draft(cx);
+        if keep {
+            return;
+        }
+        if home == self.home {
+            self.home = self.fresh_home(window, cx);
+            if self.route == Route::Home {
+                self.home.update(cx, |h, cx| h.focus(window, cx));
+            }
+        } else {
+            self.drafts.retain(|h| *h != home);
         }
         self.refresh_drafts(cx);
         cx.notify();
@@ -819,6 +947,22 @@ impl Workspace {
                     sv.read(cx).scroll_to_bottom();
                 }
             }
+            // MOTHR_OPEN=editor: the prompt editor (with MOTHR_PREFILL's text, MOTHR_EDITOR_LAYOUT=split|preview).
+            Some("editor") => {
+                let home = this.home.clone();
+                window.defer(cx, move |window, cx| home.update(cx, |h, cx| h.open_editor(window, cx)));
+            }
+            // MOTHR_OPEN=discard: delete the draft in the box (MOTHR_PREFILL's), to see the undo toast.
+            Some("discard") => {
+                let ws = cx.entity();
+                window.defer(cx, move |window, cx| {
+                    ws.update(cx, |ws, cx| {
+                        let id = ws.home.read(cx).id;
+                        ws.home.update(cx, |h, cx| h.flush(cx));
+                        ws.discard_draft(id, window, cx);
+                    })
+                });
+            }
             Some("picker") => this.open_picker(PickerFor::Chat, window, cx),
             Some("resume") => this.open_resume(window, cx),
             Some("terminal") => this.toggle_terminal(window, cx),
@@ -1150,8 +1294,13 @@ impl Render for Workspace {
         if window.rem_size() != rem {
             window.set_rem_size(rem);
         }
+        // The prompt editor takes the whole window: no sidebar, its own title bar.
+        let writing = if self.route == Route::Home { self.home.read(cx).editor() } else { None };
         let main: AnyElement = match self.route {
-            Route::Home => self.home.clone().into_any_element(),
+            Route::Home => match writing.clone() {
+                Some(editor) => editor.into_any_element(),
+                None => self.home.clone().into_any_element(),
+            },
             Route::Session(id) => match self.chats.get(&id) {
                 Some(c) if self.split.is_empty() => c.clone().into_any_element(),
                 Some(c) => {
@@ -1192,12 +1341,12 @@ impl Render for Workspace {
         // project is full screen) a rail of the same controls.
         let panel = self.sidebar_open && !project_fullscreen;
         let side_w = if panel { frame::SIDEBAR_W } else { frame::RAIL_W };
-        let mut sidebar = Some(if panel { self.render_sidebar_panel(sidebar_right, cx) } else { self.render_rail(sidebar_right, cx) });
+        let mut sidebar = writing.is_none().then(|| if panel { self.render_sidebar_panel(sidebar_right, cx) } else { self.render_rail(sidebar_right, cx) });
         // A thin strip across the top only where the window needs one: macOS draws its buttons
         // top-left (over the content when the sidebar is on the right), and a window that draws
         // its own buttons keeps them in the sidebar header, which a rail doesn't have.
         let client_drawn = matches!(window.window_decorations(), Decorations::Client { .. });
-        let strip = if cfg!(target_os = "macos") { sidebar_right } else { client_drawn && !panel };
+        let strip = writing.is_none() && if cfg!(target_os = "macos") { sidebar_right } else { client_drawn && !panel };
 
         v_flex()
             .id("workspace")

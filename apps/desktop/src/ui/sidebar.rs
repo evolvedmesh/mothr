@@ -49,8 +49,8 @@ pub enum SidebarEvent {
     OpenProject(ProjectRef),
     NewGeneral,
     NewChatIn(ProjectRef),
-    OpenDraft(u64),
-    DiscardDraft(u64),
+    OpenDraft(DraftId),
+    DiscardDraft(DraftId),
     OpenWorkspaces,
     OpenSkills,
     SwitchWorkspace(WorkspaceId),
@@ -61,7 +61,7 @@ pub enum SidebarEvent {
 /// An unsent new-chat box, listed until it is sent or discarded.
 #[derive(Clone)]
 pub struct DraftRow {
-    pub id: u64,
+    pub id: DraftId,
     pub preview: String,
     pub agent: Option<AgentKind>,
     pub project: String,

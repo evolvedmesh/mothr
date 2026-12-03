@@ -30,6 +30,8 @@ pub struct Store {
     pub skills_installing: Vec<SkillSource>,
     /// `gh` state, the workflow runs of the repos Mothr watches, and a sign-in in progress.
     pub github: GithubSnapshot,
+    /// Unsent new chats, most recently edited first (kept by the hub, shared with remote views).
+    pub drafts: Vec<Draft>,
     /// Limit windows we already warned about (provider, label, level).
     warned: HashSet<(Provider, String, UsageLevel)>,
     _task: Task<()>,
@@ -43,6 +45,12 @@ pub enum StoreEvent {
     Removed(SessionId),
     Changed,
     Toast(NoticeLevel, String),
+    /// A draft was saved (here or by a remote view).
+    Draft(Draft),
+    /// A draft was sent or deleted.
+    DraftRemoved(DraftId),
+    /// The drafts were reloaded wholesale (after falling behind).
+    Drafts,
 }
 
 impl EventEmitter<StoreEvent> for Store {}
@@ -84,6 +92,7 @@ impl Store {
             skills: vec![],
             skills_installing: vec![],
             github: GithubSnapshot::default(),
+            drafts: vec![],
             _task: task,
         };
         store.apply_snapshot(snap);
@@ -110,12 +119,14 @@ impl Store {
         self.skills = snap.skills;
         self.skills_installing = snap.skills_installing;
         self.github = snap.github;
+        self.drafts = snap.drafts;
     }
 
     fn resync(&mut self, cx: &mut Context<Self>) {
         let snap = self.hub.snapshot();
         self.apply_snapshot(snap);
         cx.emit(StoreEvent::Changed);
+        cx.emit(StoreEvent::Drafts);
         cx.notify();
     }
 
@@ -217,6 +228,15 @@ impl Store {
                 cx.emit(StoreEvent::Changed);
             }
             HubEvent::GithubAuth { flow } => self.github.auth = flow,
+            HubEvent::Draft { draft } => {
+                self.drafts.retain(|d| d.id != draft.id);
+                self.drafts.insert(0, draft.clone());
+                cx.emit(StoreEvent::Draft(draft));
+            }
+            HubEvent::DraftRemoved { id } => {
+                self.drafts.retain(|d| d.id != id);
+                cx.emit(StoreEvent::DraftRemoved(id));
+            }
             // Terminal views watch their terminal in the hub directly; these are for remote
             // clients. Don't re-render the whole app for every burst of shell output.
             HubEvent::Terminal { .. } | HubEvent::TerminalClosed { .. } => return,
