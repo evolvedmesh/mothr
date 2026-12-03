@@ -171,12 +171,14 @@ background so they're ready to install.
     truncating resume, and sends the new text.
   - **Queue:** messages sent while the agent is busy wait in a visible queue and send
     themselves when the turn ends. Each queued item has "Send now" and remove.
-  - **Keys:** Enter steers a running turn (Claude Code; other agents queue), Alt+Enter stops the
+  - **Keys:** Enter steers a running turn, Alt+Enter stops the
     turn and sends now, Ctrl+Shift+Enter queues, Shift+Enter inserts a newline.
   - **Drafts:** text typed in a new-chat box shows up under *Drafts* in the sidebar, so you can
     start another chat without losing it.
-  - **Steer** (Claude Code): inject a message into the running turn; the agent reads it at its
-    next step.
+  - **Steer:** Claude Code takes the message into the running turn and reads it at its next
+    step. ACP agents (Copilot, Codex, OpenCode, Hermes) have no mid-turn input, so Mothr waits
+    until no tool call is running, pauses the turn and sends the message in the same breath: the
+    chat shows no stop, and the agent is told to carry on with what it was doing.
   - **Send now:** stops the current turn and sends immediately.
 - **Slash commands.** Type `/` to list the agent's own commands, with descriptions and argument
   hints: Claude Code's commands and skills, and ACP agents' `available_commands`, plus every
@@ -471,8 +473,8 @@ The workflows' headers list the secrets they need; the `release` skill has the d
 - Windows: the app, its updater and the installer's install layout were tried under Wine on
   Linux, not on real Windows, and no agent has been run on Windows yet. The installer and the
   app aren't code-signed.
-- Edit & resend and Steer need Claude Code. Other agents can queue messages or interrupt and
-  send, but they can't rewind or take input mid-turn.
+- Edit & resend needs Claude Code. The ACP agents can't rewind, and take steering messages
+  only between tool calls (they pause the turn and answer it, rather than reading it mid-turn).
 - Subagent tracking needs Claude Code. The ACP agents don't expose subagents in a form Mothr
   reads yet.
 - The ACP driver doesn't offer client-side terminals (`terminal: false`). Agents run commands
