@@ -30,6 +30,9 @@ struct State {
     dirty: HashSet<SessionId>,
     /// (orchestrator, spawning tool id) → subagent session.
     subagents: HashMap<(SessionId, String), SessionId>,
+    /// The title Mothr gave each agent conversation (`<agent>:<agent session id>`), kept after
+    /// the chat is deleted so the resume list can still name it (persisted to `titles.json`).
+    titles: BTreeMap<String, String>,
     /// Sessions whose file rewind finished (edit & resend handshake).
     rewound: HashSet<SessionId>,
     /// Last known model list per agent (persisted to `models.json`).
@@ -516,7 +519,12 @@ impl Hub {
                 st.subagents.insert((parent, info.tool_use_id.clone()), s.meta.id);
             }
         }
+        st.titles = std::fs::read_to_string(titles_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let seeded = remember_titles(&mut st.titles, &sessions);
         st.sessions = sessions;
+        if seeded {
+            save_titles(&st.titles);
+        }
     }
 
     async fn persist_loop(self: Arc<Self>) {
@@ -532,7 +540,11 @@ impl Hub {
         let to_write: Vec<SessionState> = {
             let mut st = self.state.write();
             let ids: Vec<SessionId> = st.dirty.drain().collect();
-            ids.into_iter().filter_map(|id| st.session(id).cloned()).collect()
+            let out: Vec<SessionState> = ids.into_iter().filter_map(|id| st.session(id).cloned()).collect();
+            if remember_titles(&mut st.titles, &out) {
+                save_titles(&st.titles);
+            }
+            out
         };
         for s in to_write {
             let path = dir.join(format!("{}.json", s.meta.id));
@@ -1228,14 +1240,21 @@ impl HubApi for Hub {
         let transport = self.transport_for(agent)?;
         let mut chats = mothr_agents::history::past_chats(&transport, agent)?;
         let st = self.state.read();
-        let known: HashMap<&str, SessionId> = st
+        let known: HashMap<&str, &SessionMeta> = st
             .sessions
             .iter()
             .filter(|s| s.meta.agent == agent && !s.meta.is_subagent())
-            .filter_map(|s| Some((s.meta.agent_session_id.as_deref()?, s.meta.id)))
+            .filter_map(|s| Some((s.meta.agent_session_id.as_deref()?, &s.meta)))
             .collect();
         for c in &mut chats {
-            c.chat = known.get(c.id.as_str()).copied();
+            let mine = known.get(c.id.as_str());
+            c.chat = mine.map(|m| m.id);
+            // The name the chat has (or had) in Mothr: its generated title, or what you renamed it
+            // to. The agent's own is often just the start of the first prompt (or Mothr's notes).
+            let named = mine.filter(|m| m.titled && !m.title.trim().is_empty()).map(|m| m.title.clone()).or_else(|| st.titles.get(&title_key(agent, &c.id)).cloned());
+            if let Some(t) = named {
+                c.title = t;
+            }
         }
         Ok(chats)
     }
@@ -1460,6 +1479,43 @@ fn models_path() -> PathBuf {
 
 fn workspaces_path() -> PathBuf {
     data_dir().join("workspaces.json")
+}
+
+fn titles_path() -> PathBuf {
+    data_dir().join("titles.json")
+}
+
+fn title_key(agent: AgentKind, agent_session_id: &str) -> String {
+    format!("{}:{agent_session_id}", agent.id())
+}
+
+/// Note the titles of `sessions` that name an agent conversation; true if any changed.
+fn remember_titles(titles: &mut BTreeMap<String, String>, sessions: &[SessionState]) -> bool {
+    let mut changed = false;
+    for s in sessions.iter().filter(|s| s.meta.titled && !s.meta.is_subagent() && !s.meta.title.trim().is_empty()) {
+        let Some(sid) = s.meta.agent_session_id.as_deref() else { continue };
+        let key = title_key(s.meta.agent, sid);
+        if titles.get(&key) != Some(&s.meta.title) {
+            titles.insert(key, s.meta.title.clone());
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn save_titles(titles: &BTreeMap<String, String>) {
+    let path = titles_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    match serde_json::to_vec_pretty(titles) {
+        Ok(bytes) => {
+            if let Err(e) = write_atomic(&path, &bytes) {
+                tracing::warn!("saving {}: {e}", path.display());
+            }
+        }
+        Err(e) => tracing::warn!("encoding titles: {e}"),
+    }
 }
 
 /// `workspaces.json`.

@@ -42,7 +42,9 @@ fn clean_title(raw: &str) -> String {
     let t = raw.trim();
     // Chats started from Mothr send their notes ahead of the prompt; agents that title a chat
     // after its first prompt then show the note.
-    if t.is_empty() || t.starts_with("[Mothr]") {
+    let t = if t.starts_with("[Mothr]") { user_part(t) } else { t.to_string() };
+    let t = t.trim();
+    if t.is_empty() {
         return "Untitled chat".into();
     }
     let line = t.lines().find(|l| !l.trim().is_empty()).unwrap_or(t).trim();
@@ -51,6 +53,47 @@ fn clean_title(raw: &str) -> String {
         s.push('…');
     }
     s
+}
+
+/// What the user typed in a prompt that starts with Mothr's notes (`[Mothr] …`, the skill list
+/// and repo list under it): the prompt after them, or `/name` when it is a skill's text. Empty
+/// when only notes are left (an agent cuts long titles, so the prompt may be gone).
+fn user_part(prompt: &str) -> String {
+    let mut in_note = false;
+    for (i, line) in prompt.lines().enumerate() {
+        if let Some(rest) = line.strip_prefix("[Mothr] I'm running the skill /") {
+            let name: String = rest.chars().take_while(|c| !c.is_whitespace() && *c != '.').collect();
+            return if name.is_empty() { String::new() } else { format!("/{name}") };
+        }
+        if line.starts_with("[Mothr]") {
+            in_note = true;
+        } else if in_note && (line.starts_with("- ") || line.trim().is_empty()) {
+            // Still in the list under a note.
+        } else {
+            return prompt.lines().skip(i).collect::<Vec<_>>().join("\n");
+        }
+    }
+    String::new()
+}
+
+/// Copilot keeps each session's messages in `~/.copilot/session-state/<id>/events.jsonl`; its own
+/// title for a chat that started with Mothr's notes is cut before the user's words, so read the
+/// first message from there.
+fn copilot_log_title(id: &str) -> Option<String> {
+    let home = std::env::var_os("COPILOT_HOME").map(PathBuf::from).or_else(|| dirs::home_dir().map(|h| h.join(".copilot")))?;
+    title_in_copilot_log(&home, id)
+}
+
+fn title_in_copilot_log(home: &Path, id: &str) -> Option<String> {
+    let file = std::fs::File::open(home.join("session-state").join(id).join("events.jsonl")).ok()?;
+    for line in BufReader::new(file).lines().take(60) {
+        let v: Value = serde_json::from_str(&line.ok()?).ok()?;
+        if v["type"] == "user.message" && v["data"]["source"].is_null() {
+            let t = clean_title(v["data"]["content"].as_str()?);
+            return (t != "Untitled chat").then_some(t);
+        }
+    }
+    None
 }
 
 fn mtime(path: &Path) -> Option<DateTime<Utc>> {
@@ -379,11 +422,15 @@ fn acp_list(program: &Path, args: &[String], env: &[(String, String)], agent: Ag
         let page = call("session/list", params, Duration::from_secs(30))?;
         for s in page["sessions"].as_array().into_iter().flatten() {
             let (Some(id), Some(cwd)) = (s["sessionId"].as_str(), s["cwd"].as_str()) else { continue };
+            let mut title = clean_title(s["title"].as_str().unwrap_or(""));
+            if title == "Untitled chat" && agent == AgentKind::Copilot {
+                title = copilot_log_title(id).unwrap_or(title);
+            }
             out.push(PastChat {
                 agent,
                 id: id.to_string(),
                 cwd: PathBuf::from(cwd),
-                title: clean_title(s["title"].as_str().unwrap_or("")),
+                title,
                 updated_at: s["updatedAt"].as_str().and_then(|t| t.parse::<DateTime<Utc>>().ok()),
                 chat: None,
             });
@@ -477,5 +524,32 @@ mod tests {
         assert_eq!(clean_title("  fix the build\nand more"), "fix the build");
         assert_eq!(clean_title("[Mothr] Skills: …"), "Untitled chat");
         assert_eq!(clean_title(""), "Untitled chat");
+    }
+
+    #[test]
+    fn titles_skip_mothrs_notes() {
+        let skills = "[Mothr] Skills: the user installed these skills for you.\n- a: does a (/x/a/SKILL.md)\n- b: does b (/x/b/SKILL.md)";
+        let repos = "[Mothr] Besides the working directory, this chat also covers these repos:\n- /x/one";
+        assert_eq!(clean_title(&format!("{skills}\nfix the flaky test\nmore")), "fix the flaky test");
+        assert_eq!(clean_title(&format!("{skills}\n{repos}\nadd a login page")), "add a login page");
+        // The agent cut its title inside the notes: nothing of the user's is left.
+        assert_eq!(clean_title(&format!("{skills}\n- c: does c (/x/c/SKIL…")), "Untitled chat");
+        assert_eq!(clean_title("[Mothr] I'm running the skill /say-fruit. Follow its instructions below.\n\n<skill>x</skill>"), "/say-fruit");
+    }
+
+    #[test]
+    fn a_copilot_log_gives_the_first_message() {
+        let dir = std::env::temp_dir().join(format!("mothr-copilot-title-{}", std::process::id()));
+        let session = dir.join("session-state").join("abc");
+        std::fs::create_dir_all(&session).unwrap();
+        let note = "[Mothr] Skills: the user installed these skills for you.\n- a: does a (/x/a/SKILL.md)";
+        let lines = [
+            json!({"type": "session.start", "data": {}}),
+            json!({"type": "user.message", "data": {"content": format!("{note}\nrename the module", ), "source": null}}),
+        ];
+        std::fs::write(session.join("events.jsonl"), lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n")).unwrap();
+        assert_eq!(title_in_copilot_log(&dir, "abc").as_deref(), Some("rename the module"));
+        assert_eq!(title_in_copilot_log(&dir, "missing"), None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
