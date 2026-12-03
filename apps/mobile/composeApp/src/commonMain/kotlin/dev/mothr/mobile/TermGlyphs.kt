@@ -39,7 +39,10 @@ private val JetBrainsRanges = intArrayOf(
     0x1D538, 0x1D539, 0x1D53B, 0x1D53E, 0x1D540, 0x1D544, 0x1D546, 0x1D546, 0x1D54A, 0x1D550, 0x1D552, 0x1D56B,
 )
 
-/** Whether the terminal font (JetBrains Mono) has a glyph for [cp]. */
+/** Whether Geist Mono (a subset: ASCII and Latin-1) has a glyph for [cp]. */
+internal fun inGeistMono(cp: Int): Boolean = cp in 0x20..0x7E || cp in 0xA1..0xFF
+
+/** Whether JetBrains Mono, the fallback for box drawing, blocks and arrows, has a glyph for [cp]. */
 internal fun inTerminalFont(cp: Int): Boolean {
     var lo = 0
     var hi = JetBrainsRanges.size / 2 - 1
