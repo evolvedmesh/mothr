@@ -87,9 +87,9 @@ hotfix/0.2.2 (cut from main by Prepare release, kind hotfix) ──PR──▶ m
      `apps/desktop/windows/build-installer.ps1` (Inno Setup, pinned by version and SHA-256 in
      that script) from `apps/desktop/windows/mothr.iss`. Never change its `AppId`: Windows and
      the updater (`WINDOWS_UNINSTALL_KEY`) find the install by it.
-   - `mothr_<v>_macos_<arch>.tar.gz` and `.dmg` (`arch`: `arm64` for Apple silicon, `x64` for
-     Intel): both built on `macos-15` (Apple silicon; x64 cross-compiled with
-     `--target x86_64-apple-darwin`) with `MACOSX_DEPLOYMENT_TARGET=11.0`. GPUI's build compiles
+   - `mothr_<v>_macos_arm64.tar.gz` and `.dmg`: Apple silicon only (Intel builds stopped after
+     0.4.0; installed Intel copies are offered updates they can't download), built on
+     `macos-15` with `MACOSX_DEPLOYMENT_TARGET=11.0`. GPUI's build compiles
      its Metal shaders with Xcode's `metal`. `apps/desktop/macos/bundle.sh` wraps the binary in
      `Mothr.app` (Info.plist from `apps/desktop/macos/Info.plist`, icon `Mothr.icns` made from
      `icon.svg` by `make-icns.py`), signs it ad hoc (Apple silicon only runs signed code) and
@@ -165,10 +165,10 @@ Users get releases these ways, all from the same GitHub release and all checked 
 - `install.sh` (repo root, served from `main` via raw.githubusercontent.com): checks `uname`
   and installs the Linux or macOS build. On Linux it installs to
   `~/.local/lib/mothr/versions/<v>` with a `current` symlink and an `install.json` marker; on
-  macOS it puts `Mothr.app` in `~/Applications` (picking `arm64` or `x64`, also from a Rosetta
-  shell) and links `~/.local/bin/mothr` into it. It resolves "latest" from the
+  macOS it puts `Mothr.app` in `~/Applications` (the `arm64` build, also from a Rosetta shell;
+  it refuses Intel Macs) and links `~/.local/bin/mothr` into it. It resolves "latest" from the
   `/releases/latest` redirect, so asset names must stay `mothr_<v>_linux_x64.tar.gz` and
-  `mothr_<v>_macos_<arch>.tar.gz`. It runs under macOS's bash 3.2 with BSD tools: no arrays
+  `mothr_<v>_macos_arm64.tar.gz`. It runs under macOS's bash 3.2 with BSD tools: no arrays
   under `set -u`, no `mv -T`/`sed -i`/`readlink -f` outside the Linux-only function, and
   `shasum -a 256` where there's no `sha256sum`. Don't run its functions in `$(…)`: bash
   drops `set -e` there. Write `${version}…`, not `$version…`: macOS's bash 3.2 in the C
