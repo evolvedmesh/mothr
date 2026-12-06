@@ -227,7 +227,8 @@ background so they're ready to install.
     changes back to that point (Claude's file checkpoints), rewinds the conversation with a
     truncating resume, and sends the new text.
   - **Queue:** messages sent while the agent is busy wait in a visible queue and send
-    themselves when the turn ends. Each queued item has "Send now" and remove.
+    themselves when the turn ends. Each queued item has "Send now" and remove. The web client and
+    the phone app show the same queue, with Steer and Send now beside Send while the agent works.
   - **Keys:** Enter steers a running turn, Alt+Enter stops the
     turn and sends now, Ctrl+Shift+Enter queues, Shift+Enter inserts a newline.
   - **Drafts:** text typed in a new-chat box shows up under *Drafts* in the sidebar, so you can

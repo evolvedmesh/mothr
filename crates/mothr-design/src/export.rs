@@ -968,6 +968,8 @@ nav a:hover{background:var(--muted);color:var(--text)}
 nav a.on{background:var(--muted);color:var(--text);font-weight:500;box-shadow:inset 2.5px 0 0 var(--accent)}
 nav a small{color:var(--faint);font-size:11.5px}
 nav .foot{margin-top:auto;padding:16px 10px 0;font-size:11.5px;color:var(--faint)}
+nav .navlist{display:flex;flex-direction:column;gap:2px;flex:1;min-height:0}
+nav .menu{display:none}
 main{flex:1;min-width:0;overflow:auto;background:var(--canvas)}
 .page{display:none}
 .page.on{display:block}
@@ -985,12 +987,33 @@ main{flex:1;min-width:0;overflow:auto;background:var(--canvas)}
 .overview a span{font-size:13px;font-weight:500}
 .overview a small{color:var(--faint);font-weight:400;margin-left:6px}
 .empty{color:var(--muted-text);padding:32px}
+@media (max-width:720px){
+body{flex-direction:column}
+nav{width:auto;flex:none;border-right:0;border-bottom:1px solid var(--border);padding:0;overflow:visible;gap:0}
+nav .navbar{display:flex;align-items:center;gap:12px;padding:10px 14px}
+nav .navbar .title{flex:1;min-width:0;padding:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+nav .sub{display:none}
+nav .menu{display:block;flex:none;border:1px solid var(--border);background:var(--muted);color:var(--text);font:inherit;font-size:13px;padding:6px 12px;border-radius:8px;cursor:pointer}
+nav .navlist{display:none;flex:none;max-height:60vh;overflow-y:auto;padding:4px 10px 12px;border-top:1px solid var(--border)}
+body.menu nav .navlist{display:flex}
+nav .foot{margin-top:0;padding-top:12px}
+.bar{padding:10px 14px;flex-wrap:wrap;gap:8px 12px}
+.stage{padding:16px}
+.overview{padding:16px;gap:24px}
+.empty{padding:16px}
+.ds{padding:16px;gap:28px}
+}
 "#;
 
 const VIEWER_JS: &str = r#"
 (function(){
   var pages=[].slice.call(document.querySelectorAll('.page'));
   var links=[].slice.call(document.querySelectorAll('nav a[data-page]'));
+  var menu=document.querySelector('nav .menu');
+  menu.addEventListener('click',function(){
+    var on=document.body.classList.toggle('menu');
+    menu.setAttribute('aria-expanded',on?'true':'false');
+  });
   function fit(page){
     var wrap=page.querySelector('[data-zoom]'); if(!wrap) return;
     var mode=wrap.getAttribute('data-mode')||'fit';
@@ -998,7 +1021,8 @@ const VIEWER_JS: &str = r#"
     if(mode==='fit'){
       var main=document.querySelector('main');
       var w=+wrap.getAttribute('data-w'), h=+wrap.getAttribute('data-h');
-      z=Math.min(1,(main.clientWidth-80)/w,(main.clientHeight-140)/h);
+      var pad=window.innerWidth<=720?32:80;
+      z=Math.min(1,(main.clientWidth-pad)/w,(main.clientHeight-140)/h);
       z=Math.max(z,0.2);
     } else { z=+mode; }
     wrap.style.zoom=z;
@@ -1010,9 +1034,12 @@ const VIEWER_JS: &str = r#"
     pages.forEach(function(p){p.classList.toggle('on',p===page)});
     links.forEach(function(a){a.classList.toggle('on',a.getAttribute('data-page')===page.id)});
     document.querySelector('main').scrollTop=0;
+    document.body.classList.remove('menu');
+    menu.setAttribute('aria-expanded','false');
     fit(page);
   }
   document.addEventListener('click',function(e){
+    if(e.target.closest('nav a')){document.body.classList.remove('menu');menu.setAttribute('aria-expanded','false');}
     var b=e.target.closest('.zoom button'); if(!b) return;
     var page=b.closest('.page'); page.querySelector('[data-zoom]').setAttribute('data-mode',b.getAttribute('data-z')); fit(page);
   });
@@ -1034,8 +1061,13 @@ pub fn export_html(doc: &DesignDoc, title: &str, assets: &ExportAssets) -> Strin
         .map(|(i, s)| (format!("screen-{}-{}", i + 1, slug(&s.name)), r.screen_html(s)))
         .collect();
 
+    // On a narrow screen the bar (title and Menu button) stays and the list folds away.
     let mut nav = String::new();
-    let _ = write!(nav, "<div class=\"title\">{}</div><div class=\"sub\">Design export</div>", esc(&title));
+    let _ = write!(
+        nav,
+        "<div class=\"navbar\"><div class=\"title\">{}</div><button class=\"menu\" type=\"button\" aria-expanded=\"false\" aria-controls=\"navlist\">Menu</button></div><div class=\"sub\">Design export</div><div class=\"navlist\" id=\"navlist\">",
+        esc(&title)
+    );
     if screens.len() > 1 {
         let _ = write!(nav, "<a href=\"#overview\" data-page=\"overview\">All screens<small>{}</small></a>", screens.len());
     }
@@ -1047,7 +1079,7 @@ pub fn export_html(doc: &DesignDoc, title: &str, assets: &ExportAssets) -> Strin
             let _ = write!(nav, "<a href=\"#{id}\" data-page=\"{id}\">{}<small>{w:.0}×{h:.0}</small></a>", esc(&s.name));
         }
     }
-    nav.push_str("<div class=\"foot\">Made with Mothr</div>");
+    nav.push_str("<div class=\"foot\">Made with Mothr</div></div>");
 
     let mut pages = String::new();
     if screens.len() > 1 {
@@ -1458,6 +1490,20 @@ mod tests {
         assert!(html.contains("id=\"screen-1-home\""));
         // No network references.
         assert!(!html.replace("http://www.w3.org/2000/svg", "").contains("http"));
+    }
+
+    #[test]
+    fn the_page_folds_its_menu_on_a_narrow_screen() {
+        let html = export_html(&doc(), "fallback", &assets());
+        // The sidebar's list sits under a bar with a Menu button; a media query turns the
+        // sidebar into that top bar, and the script opens and closes the list.
+        assert!(html.contains("<button class=\"menu\""));
+        assert!(html.contains("<div class=\"navlist\" id=\"navlist\">"));
+        assert!(html.contains("@media (max-width:720px)"));
+        assert!(html.contains("body.menu nav .navlist{display:flex}"));
+        assert!(html.contains("classList.toggle('menu')"));
+        // The Design system link is in the list, and the list is closed properly.
+        assert!(html.contains("data-page=\"system\"") && html.contains("Made with Mothr</div></div></nav>"));
     }
 
     #[test]
