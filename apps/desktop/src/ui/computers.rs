@@ -17,6 +17,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use mothr_client::local::REJECTED;
 use mothr_core::{SshTarget, Via};
 
 /// The switcher: a button naming the computer on screen, over a list of all of them.
@@ -24,10 +25,10 @@ use mothr_core::{SshTarget, Via};
 /// `compact`: only the icon, for the rail and for a desktop that has no other computer yet.
 pub fn switcher<V: 'static>(computers: Entity<Computers>, open: bool, compact: bool, on_open: impl Fn(bool, &mut Window, &mut App) + 'static, anchor: Anchor, cx: &mut Context<V>) -> AnyElement {
     let pal = tokens::p(cx);
-    let (name, elsewhere, status, local) = {
+    let (name, elsewhere, local, trouble) = {
         let c = computers.read(cx);
         let active = c.active();
-        (active.name.clone(), c.needs_elsewhere(), active.status.clone(), active.is_local())
+        (active.name.clone(), c.needs_elsewhere(), active.is_local(), trouble(&c.list, &pal))
     };
     let on_open = std::rc::Rc::new(on_open);
     let trigger = Button::new("computer-switch")
@@ -36,7 +37,10 @@ pub fn switcher<V: 'static>(computers: Entity<Computers>, open: bool, compact: b
         .icon(icon(if local { "monitor" } else { "server" }))
         .when(!compact, |b| b.label(name).w_full().dropdown_caret(true))
         .selected(open)
-        .tooltip("Computers");
+        .tooltip(match &trouble {
+            Some((_, why)) => format!("Computers · {why}"),
+            None => "Computers".to_string(),
+        });
     // Chats waiting on you somewhere else show on the button itself.
     let badge = (elsewhere > 0).then(|| {
         div()
@@ -66,8 +70,27 @@ pub fn switcher<V: 'static>(computers: Entity<Computers>, open: bool, compact: b
                 .content(move |_, window, cx| panel(&panel_computers, close.clone(), window, cx)),
         )
         .children(badge)
-        .when(!status.is_online() && !local, |d| d.child(div().absolute().left(sz(8.)).bottom(sz(4.)).size(sz(6.)).rounded_full().bg(pal.danger)))
+        // A computer that can't be reached shows on the button too, not only in the list.
+        .when_some(trouble, |d, (color, _)| d.child(div().absolute().top(sz(4.)).left(sz(21.)).size(sz(8.)).rounded_full().bg(color).border_1().border_color(cx.theme().sidebar)))
         .into_any_element()
+}
+
+/// The worst thing wrong with any other computer, as a color and a short sentence; `None` while
+/// they are all fine (a computer still connecting is not trouble yet).
+fn trouble(list: &[Computer], pal: &tokens::Palette) -> Option<(Hsla, String)> {
+    let mut found: Vec<(Hsla, String)> = vec![];
+    for c in list.iter().filter(|c| !c.is_local()) {
+        let line = match &c.status {
+            Status::Online | Status::Connecting => continue,
+            Status::Reconnecting(_) => (pal.warning, format!("{} is reconnecting", c.name)),
+            Status::Failed(e) if e == REJECTED => (pal.danger, format!("{} needs pairing again", c.name)),
+            Status::Failed(_) => (pal.danger, format!("{} can't be reached", c.name)),
+            Status::NeedsRestart(_) => (pal.danger, format!("{} needs a restart", c.name)),
+        };
+        found.push(line);
+    }
+    let color = found.iter().map(|(c, _)| *c).find(|c| *c == pal.danger).or_else(|| found.first().map(|(c, _)| *c))?;
+    Some((color, found.into_iter().map(|(_, why)| why).collect::<Vec<_>>().join(", ")))
 }
 
 fn status_color(c: &Computer, pal: &tokens::Palette) -> Hsla {

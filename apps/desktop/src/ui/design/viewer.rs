@@ -557,7 +557,9 @@ impl DesignViewer {
         if self.chat.is_none() {
             self.ensure_composer(window, cx);
         }
-        div().flex_none().w(sz(420.)).h_full().border_l_1().border_color(pal.border).bg(pal.bg).map(|d| match (&self.chat, &self.composer) {
+        // A flex column, not a plain div: in a block host the chat gets no definite width to wrap
+        // its messages in, and the user's bubble shrinks to one letter per line.
+        v_flex().flex_none().w(sz(420.)).h_full().border_l_1().border_color(pal.border).bg(pal.bg).map(|d| match (&self.chat, &self.composer) {
             (Some((_, chat)), _) => d.child(chat.clone()),
             (None, Some(composer)) => d.child(
                 v_flex()

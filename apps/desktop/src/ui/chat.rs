@@ -748,21 +748,22 @@ impl ChatView {
     /// `streamed` text fades in as it arrives, its first chunk included: the state starts empty
     /// and takes the text as an append, which is what the fade follows.
     fn markdown_for(&mut self, id: &str, text: &str, streamed: bool, cx: &mut Context<Self>) -> Entity<TextViewState> {
+        // A single newline is a line break in every message; the text grows only at its end, so
+        // what the view already has stays a prefix of what it gets next.
+        let t = soft_breaks(text);
         if let Some((state, len)) = self.markdown.get_mut(id) {
-            if *len != text.len() {
+            if *len != t.len() {
                 let state = state.clone();
-                if text.len() > *len && text.is_char_boundary(*len) {
-                    let delta = text[*len..].to_string();
+                if t.len() > *len && t.is_char_boundary(*len) {
+                    let delta = t[*len..].to_string();
                     state.update(cx, |s, cx| s.push_str(&delta, cx));
                 } else {
-                    let t = text.to_string();
                     state.update(cx, |s, cx| s.set_text(&t, cx));
                 }
-                *len = text.len();
+                *len = t.len();
             }
             return state.clone();
         }
-        let t = text.to_string();
         let state = if streamed {
             let state = cx.new(|cx| TextViewState::markdown("", cx).selectable(true).motion(stream_motion()));
             state.update(cx, |s, cx| s.push_str(&t, cx));
@@ -770,7 +771,7 @@ impl ChatView {
         } else {
             cx.new(|cx| TextViewState::markdown(&t, cx).selectable(true))
         };
-        self.markdown.insert(id.to_string(), (state.clone(), text.len()));
+        self.markdown.insert(id.to_string(), (state.clone(), t.len()));
         state
     }
 
@@ -1144,7 +1145,7 @@ impl ChatView {
                                 let d = if body.trim().is_empty() {
                                     d
                                 } else {
-                                    let state = self.markdown_for(id, &user_markdown(&body), false, cx);
+                                    let state = self.markdown_for(id, &body, false, cx);
                                     d.child(
                                         div()
                                             .max_w_full()
@@ -2758,24 +2759,28 @@ fn _n(window: &mut Window, cx: &mut App) {
     window.push_notification(Notification::info(""), cx);
 }
 
-/// A message you typed as Markdown. A single newline stays a line break, as typed.
-fn user_markdown(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 16);
+/// Markdown with every single newline kept as a line break, the way chat apps show it. Markdown
+/// itself folds a newline inside a paragraph into a space, which turns a list of short lines into
+/// one long line. Code fences keep their text as it is. Only the text before a newline decides
+/// whether it gets the break (two spaces), so a reply that is still streaming only grows at its end.
+fn soft_breaks(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + text.len() / 16);
     let mut fenced = false;
-    let lines: Vec<&str> = text.lines().collect();
-    for (i, line) in lines.iter().enumerate() {
-        out.push_str(line);
-        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
+    let mut rest = text;
+    while let Some(end) = rest.find('\n') {
+        let line = rest[..end].strip_suffix('\r').unwrap_or(&rest[..end]);
+        let marker = line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~");
+        if marker {
             fenced = !fenced;
         }
-        if i + 1 < lines.len() {
-            let next_blank = lines[i + 1].trim().is_empty();
-            if !fenced && !line.trim().is_empty() && !next_blank {
-                out.push_str("  ");
-            }
-            out.push('\n');
+        out.push_str(line);
+        if !fenced && !marker && !line.trim().is_empty() && !line.ends_with("  ") {
+            out.push_str("  ");
         }
+        out.push('\n');
+        rest = &rest[end + 1..];
     }
+    out.push_str(rest);
     out
 }
 
@@ -2883,4 +2888,36 @@ fn msg_action(id: ElementId, icon_name: &'static str, tip: &'static str, pal: &t
         .hover(move |d| d.bg(pal.surface_hover).text_color(pal.text))
         .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
         .child(icon(icon_name).size(sz(15.)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::soft_breaks;
+
+    #[test]
+    fn a_single_newline_becomes_a_line_break() {
+        assert_eq!(soft_breaks("1\n2\n3"), "1  \n2  \n3");
+        assert_eq!(soft_breaks("one\n\ntwo"), "one  \n\ntwo");
+    }
+
+    #[test]
+    fn code_fences_keep_their_text() {
+        let text = "intro\n```py\nx = 1\ny = 2\n```\nafter\nlast";
+        assert_eq!(soft_breaks(text), "intro  \n```py\nx = 1\ny = 2\n```\nafter  \nlast");
+    }
+
+    #[test]
+    fn a_growing_reply_only_grows_at_its_end() {
+        let full = "a\nb\n```\nc\n```\nd\n";
+        let whole = soft_breaks(full);
+        for end in 0..=full.len() {
+            let head = soft_breaks(&full[..end]);
+            assert!(whole.starts_with(&head), "cut at {end}: {head:?} vs {whole:?}");
+        }
+    }
+
+    #[test]
+    fn breaks_are_not_added_twice() {
+        assert_eq!(soft_breaks("a  \nb\r\nc"), "a  \nb  \nc");
+    }
 }

@@ -81,6 +81,8 @@ pub struct Seen {
     /// The address of the last page that finished loading.
     pub url: Option<String>,
     pub title: Option<String>,
+    /// Whether the profile is signed in to claude.ai, as the last claude.ai page reported.
+    pub signed_in: Option<bool>,
     /// The window was closed.
     pub closed: bool,
     /// How many pages have loaded (changes whenever one does).
@@ -116,6 +118,7 @@ impl Web {
                         s.loads += 1;
                     }
                     Some(("title", t)) => s.title = Some(t.to_string()),
+                    Some(("auth", v)) => s.signed_in = Some(v == "in"),
                     _ if line == "closed" => s.closed = true,
                     _ => {}
                 }
@@ -219,9 +222,17 @@ pub fn place_for(window: &Window, cx: &App) -> Option<Place> {
     beside(mothr, screen)
 }
 
-/// Whether this is the sign-in page of claude.ai (the page a signed-out visit ends on).
+/// Whether this is the sign-in page of claude.ai.
 pub fn is_claude_sign_in(url: &str) -> bool {
     url.strip_prefix("https://claude.ai/").is_some_and(|p| p.starts_with("login") || p.starts_with("logout") || p.starts_with("magic-link"))
+}
+
+/// Whether the window is on a claude.ai page that wants a sign-in: its sign-in page, or any other
+/// page of the site once the page itself reported that the profile is signed out (a signed-out
+/// visit to an artifact stays at the artifact's address and draws the prompt in the page).
+pub fn needs_claude_sign_in(seen: &Seen) -> bool {
+    let Some(url) = seen.url.as_deref() else { return false };
+    is_claude_sign_in(url) || (url.starts_with("https://claude.ai/") && seen.signed_in == Some(false))
 }
 
 #[cfg(test)]
@@ -250,5 +261,18 @@ mod tests {
         assert!(is_claude_sign_in("https://claude.ai/login?returnTo=%2Fartifact%2Fx"));
         assert!(!is_claude_sign_in("https://claude.ai/artifact/x"));
         assert!(!is_claude_sign_in("https://example.com/login"));
+    }
+
+    #[test]
+    fn a_signed_out_artifact_page_needs_a_sign_in() {
+        let page = |url: &str, signed_in| Seen { url: Some(url.into()), signed_in, ..Seen::default() };
+        let artifact = "https://claude.ai/artifact/x";
+        assert!(needs_claude_sign_in(&page(artifact, Some(false))));
+        assert!(!needs_claude_sign_in(&page(artifact, Some(true))));
+        assert!(!needs_claude_sign_in(&page(artifact, None)));
+        assert!(needs_claude_sign_in(&page("https://claude.ai/login", None)));
+        // Another site never asks for Claude's sign-in, whatever was reported before.
+        assert!(!needs_claude_sign_in(&page("http://127.0.0.1:6006/", Some(false))));
+        assert!(!needs_claude_sign_in(&Seen::default()));
     }
 }

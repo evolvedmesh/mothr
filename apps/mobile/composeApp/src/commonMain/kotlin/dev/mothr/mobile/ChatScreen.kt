@@ -461,7 +461,10 @@ private fun EntryItem(model: AppModel, chat: ChatDetail, e: EntryView) {
             ) { Text(e.text, style = type.reading) }
         }
         // Holding a reply copies its Markdown source, which `e.text` is.
-        is EntryView.Assistant -> MarkdownText(revealed(e.id, e.text, e.streaming), Modifier.animateContentSize(tween(200)).copyOnLongPress(e.text))
+        is EntryView.Assistant -> {
+            val shown = revealed(e.id, e.text, e.streaming)
+            MarkdownText(remember(shown) { softBreaks(shown) }, Modifier.animateContentSize(tween(200)).copyOnLongPress(e.text))
+        }
         is EntryView.Thinking -> Thinking(e)
         is EntryView.Tool -> ToolCard(e)
         is EntryView.Plan -> PlanCard(e)
@@ -583,6 +586,32 @@ private fun revealed(id: String, text: String, streaming: Boolean): String {
         }
     }
     return if (shown >= text.length) text else text.substring(0, shown)
+}
+
+/**
+ * Markdown with every single newline kept as a line break, as the desktop and web clients show
+ * it: Markdown folds a newline inside a paragraph into a space, which turns a list of short lines
+ * into one long line. Code fences keep their text. Only the text before a newline decides whether
+ * it gets the break (two spaces), so a reply that is still streaming only grows at its end.
+ */
+private fun softBreaks(text: String): String {
+    val out = StringBuilder(text.length + text.length / 16)
+    var fenced = false
+    var start = 0
+    while (true) {
+        val end = text.indexOf('\n', start)
+        if (end < 0) break
+        val line = text.substring(start, end).removeSuffix("\r")
+        val trimmed = line.trimStart()
+        val marker = trimmed.startsWith("```") || trimmed.startsWith("~~~")
+        if (marker) fenced = !fenced
+        out.append(line)
+        if (!fenced && !marker && line.isNotBlank() && !line.endsWith("  ")) out.append("  ")
+        out.append('\n')
+        start = end + 1
+    }
+    out.append(text, start, text.length)
+    return out.toString()
 }
 
 private const val REVEAL_TICK_MS = 32L

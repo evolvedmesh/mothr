@@ -1,7 +1,7 @@
 //! UI-side mirror of the hub, kept in sync from what the background hub sends.
 
 use gpui_kit::*;
-use mothr_client::local::{Feed, HubClient, Link, Page};
+use mothr_client::local::{Feed, HubClient, Link, Page, REJECTED};
 use mothr_client::pages::Pages;
 use mothr_core::*;
 use std::collections::{BTreeMap, HashSet};
@@ -71,6 +71,8 @@ pub enum StoreEvent {
 #[derive(Debug, Clone)]
 pub enum LinkState {
     Lost(String),
+    /// The other computer no longer takes this link's token.
+    Rejected,
     Back,
 }
 
@@ -165,6 +167,12 @@ impl Store {
                 self.pages.disconnected();
                 cx.emit(StoreEvent::Link(LinkState::Lost(why)));
                 cx.emit(StoreEvent::Toast(NoticeLevel::Warning, if self.hub.is_local() { "Lost the background hub. Reconnecting…".into() } else { "Lost the connection. Reconnecting…".into() }));
+            }
+            Link::Rejected => {
+                tracing::warn!("the hub doesn't accept the token anymore");
+                self.pages.disconnected();
+                cx.emit(StoreEvent::Link(LinkState::Rejected));
+                cx.emit(StoreEvent::Toast(NoticeLevel::Warning, REJECTED.into()));
             }
             Link::Back => {
                 cx.emit(StoreEvent::Link(LinkState::Back));

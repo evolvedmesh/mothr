@@ -10,7 +10,7 @@
 use crate::hub_link::{self, Linked};
 use crate::store::{LinkState, Store, StoreEvent};
 use gpui_kit::*;
-use mothr_client::local::{HubClient, Options, StartError, Target};
+use mothr_client::local::{HubClient, Options, REJECTED, StartError, Target};
 use mothr_core::computers::Tokens;
 use mothr_core::{HubInfo, SavedComputer, SessionStatus, Via};
 use parking_lot::Mutex;
@@ -34,10 +34,6 @@ pub enum Status {
 }
 
 impl Status {
-    pub fn is_online(&self) -> bool {
-        matches!(self, Status::Online)
-    }
-
     /// The last thing that went wrong.
     pub fn error(&self) -> Option<String> {
         match self {
@@ -232,6 +228,7 @@ impl Computers {
         let counted = id.clone();
         self._subs.push(cx.subscribe(&store, move |this, store, ev: &StoreEvent, cx| match ev {
             StoreEvent::Link(LinkState::Lost(why)) => this.set_status(&id, Status::Reconnecting(why.clone()), cx),
+            StoreEvent::Link(LinkState::Rejected) => this.set_status(&id, Status::Failed(REJECTED.into()), cx),
             StoreEvent::Link(LinkState::Back) => this.set_status(&id, Status::Online, cx),
             _ => {
                 let _ = store;

@@ -35,7 +35,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 /// Hearing nothing for this long means the hub is gone (it pings every 20 s).
 const SILENCE_LIMIT: Duration = Duration::from_secs(50);
@@ -71,7 +71,18 @@ pub struct Page {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Link {
     Lost(String),
+    /// The hub answers but no longer takes the token of the link this computer was added with
+    /// (it was replaced, or the hub was set up again). Trying again won't help: pair again.
+    Rejected,
     Back,
+}
+
+/// What to tell about a hub that no longer takes the token it was paired with.
+pub const REJECTED: &str = "This computer doesn't accept the link anymore. Pair again.";
+
+/// Whether a failed WebSocket handshake was the hub refusing the token.
+fn token_refused(e: &WsError) -> bool {
+    matches!(e, WsError::Http(res) if matches!(res.status().as_u16(), 401 | 403))
 }
 
 /// Why the desktop has no hub.
@@ -779,17 +790,20 @@ async fn run_settings_writer(this: std::sync::Weak<HubClient>, mut changes: mpsc
 async fn run_feed(this: std::sync::Weak<HubClient>) {
     let mut backoff = Duration::from_millis(300);
     let mut was_lost = false;
+    let mut said_rejected = false;
     loop {
         let Some(client) = this.upgrade() else { return };
         if client.closing.load(Ordering::SeqCst) {
             return;
         }
+        let mut rejected = false;
         let creds = client.creds();
         let desktop = if client.on_demand() { "&transcripts=on_demand" } else { "" };
         let url = format!("{}/api/ws?token={}&client=desktop{desktop}", ws_base(&creds.base), creds.token);
         let reason = match tokio::time::timeout(Duration::from_secs(10), socket::open(&url)).await {
             Ok(Ok((ws, heard))) => {
                 backoff = Duration::from_millis(300);
+                said_rejected = false;
                 let (mut sink, mut stream) = ws.split();
                 let (ask_tx, mut ask_rx) = mpsc::unbounded_channel::<String>();
                 *client.ask.lock() = Some(ask_tx);
@@ -830,6 +844,10 @@ async fn run_feed(this: std::sync::Weak<HubClient>) {
                     }
                 }
             }
+            Ok(Err(e)) if token_refused(&e) => {
+                rejected = true;
+                REJECTED.to_string()
+            }
             Ok(Err(e)) => e.to_string(),
             Err(_) => "the background hub didn't answer".to_string(),
         };
@@ -838,7 +856,13 @@ async fn run_feed(this: std::sync::Weak<HubClient>) {
         if client.closing.load(Ordering::SeqCst) {
             return;
         }
-        if !was_lost {
+        // A link that was up, then lost, and now refused says so once more: it won't come back
+        // by itself.
+        if rejected && !said_rejected {
+            said_rejected = true;
+            was_lost = true;
+            let _ = client.feed.send(Feed::Link(Link::Rejected));
+        } else if !was_lost {
             was_lost = true;
             let _ = client.feed.send(Feed::Link(Link::Lost(reason.clone())));
         }
@@ -926,5 +950,23 @@ impl StreamRx {
                 Ok(_) => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio_tungstenite::tungstenite::http::Response;
+
+    fn refused(status: u16) -> WsError {
+        WsError::Http(Box::new(Response::builder().status(status).body(None).expect("a response")))
+    }
+
+    #[test]
+    fn a_hub_that_refuses_the_token_is_told_apart_from_one_that_is_gone() {
+        assert!(token_refused(&refused(401)));
+        assert!(token_refused(&refused(403)));
+        assert!(!token_refused(&refused(502)));
+        assert!(!token_refused(&WsError::ConnectionClosed));
     }
 }
