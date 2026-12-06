@@ -191,7 +191,7 @@ fn panel(s: &RunSettings, pick: &OnPick, cx: &App) -> AnyElement {
 }
 
 /// Small heading over a column of the popover.
-fn section(label: &'static str, pal: &tokens::Palette) -> Div {
+pub(super) fn section(label: &'static str, pal: &tokens::Palette) -> Div {
     div().px(sz(8.)).pb(sz(4.)).text_size(sz(tokens::text::XS)).font_weight(FontWeight::MEDIUM).text_color(pal.text_faint).child(label)
 }
 

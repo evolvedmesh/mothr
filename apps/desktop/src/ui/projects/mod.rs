@@ -196,19 +196,17 @@ impl ProjectsPage {
     }
 
     fn add_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Add repo".into()) });
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                let _ = this.update_in(cx, |this, window, cx| {
-                    let p = this.store.read(cx).hub.add_project(path.clone()).unwrap_or_else(|| ProjectRef::from_path(path));
-                    this.run_search(cx);
-                    this.open_project(p, window, cx);
-                });
-            }
-        })
-        .detach();
+        let hub = self.store.read(cx).hub.clone();
+        let computer = self.store.read(cx).computer_name.clone();
+        let weak = cx.entity().downgrade();
+        super::folder::pick(&hub, computer, "Add repo", window, cx, move |path, window, cx| {
+            weak.update(cx, |this, cx| {
+                let p = this.store.read(cx).hub.add_project(path.clone()).unwrap_or_else(|| ProjectRef::from_path(path));
+                this.run_search(cx);
+                this.open_project(p, window, cx);
+            })
+            .ok();
+        });
     }
 
     fn render_row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {

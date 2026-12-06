@@ -48,6 +48,17 @@ impl RemoteServer {
         hub: Arc<dyn HubApi>,
         settings: RemoteSettings,
     ) -> anyhow::Result<RemoteServer> {
+        Self::start_with(hub, settings, |_| axum::Router::new()).await
+    }
+
+    /// [`Self::start`] with `extra` routes (with the same authentication), made from the
+    /// server's status. A desktop that connects with `?client=desktop` gets what is for its
+    /// user only (the settings), and may use them.
+    pub async fn start_with(
+        hub: Arc<dyn HubApi>,
+        settings: RemoteSettings,
+        extra: impl FnOnce(&watch::Sender<RemoteStatus>) -> axum::Router<server::AppState>,
+    ) -> anyhow::Result<RemoteServer> {
         let token = settings.token.trim().to_string();
         anyhow::ensure!(
             token.len() >= 16,
@@ -81,7 +92,7 @@ impl RemoteServer {
             computer: computer_name().map(Arc::from),
             admin: false,
         };
-        let app = server::router(state, axum::Router::new());
+        let app = server::router(state, extra(&status));
         let server_app = app.clone();
         let mut stop_rx = shutdown.subscribe();
         let status_for_server = status.clone();

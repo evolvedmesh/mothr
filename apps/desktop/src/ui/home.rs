@@ -636,13 +636,13 @@ impl Home {
     }
 
     /// The primary project is a git repo a worktree can be made of.
-    fn can_worktree(&self) -> bool {
-        !self.general && self.project.as_ref().is_some_and(|p| p.path.join(".git").exists())
+    fn can_worktree(&self, cx: &App) -> bool {
+        !self.general && self.project.as_ref().is_some_and(|p| crate::repo::is_repo(&self.store.read(cx).hub, &p.path))
     }
 
     /// Whether the chat will run in a worktree: asked for, or the settings' default.
     fn use_worktree(&self, cx: &App) -> bool {
-        self.can_worktree() && self.worktree.unwrap_or_else(|| self.store.read(cx).hub.settings().worktree_by_default)
+        self.can_worktree(cx) && self.worktree.unwrap_or_else(|| self.store.read(cx).hub.settings().worktree_by_default)
     }
 
     fn set_worktree(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -661,12 +661,13 @@ impl Home {
     /// Where the chat runs: the repo's own checkout, or a worktree (and which branch it starts
     /// from), behind one quiet chip. Only offered for a git repo.
     fn worktree_chip(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        if !self.can_worktree() {
+        if !self.can_worktree(cx) {
             return None;
         }
         let on = self.use_worktree(cx);
         let base = self.worktree_base.clone();
         let repo = self.project.as_ref().map(|p| p.path.clone()).unwrap_or_default();
+        let git = crate::repo::Repo::new(self.store.read(cx).hub.clone());
         let weak = cx.entity().downgrade();
         let label = match (&base, on) {
             (_, false) => "This checkout".to_string(),
@@ -700,7 +701,7 @@ impl Home {
                     }));
                     if on {
                         // Cheap: a handful of branch names, read when the menu opens.
-                        let branches: Vec<String> = mothr_projects::git::local_branches(&repo).into_iter().take(12).collect();
+                        let branches: Vec<String> = git.local_branches(&repo).into_iter().take(12).collect();
                         if !branches.is_empty() {
                             menu = menu.separator().label("Start from branch");
                             for b in branches {
@@ -909,11 +910,12 @@ impl Home {
         let own_base = self.worktree_base.is_some() && self.use_worktree(cx);
         let Some(project) = self.project.as_ref().filter(|_| !self.general && !own_base && settings.warn_off_base_branch && !settings.base_branches.is_empty()) else { return false };
         let path = project.path.clone();
-        let Some(head) = mothr_projects::git::head(&path) else { return false };
+        let git = crate::repo::Repo::new(self.store.read(cx).hub.clone());
+        let Some(head) = git.head(&path) else { return false };
         if matches!(&head, mothr_projects::git::Head::Branch(b) if settings.base_branches.iter().any(|p| p == b)) {
             return false;
         }
-        let mut options = mothr_projects::git::local_branches(&path);
+        let mut options = git.local_branches(&path);
         // A repo with none of your base branches has nowhere to suggest.
         let have: Vec<&String> = settings.base_branches.iter().filter(|p| options.contains(p)).collect();
         if have.is_empty() {
@@ -938,7 +940,8 @@ impl Home {
         g.error = None;
         let (path, branch) = (g.path.clone(), g.target.clone());
         cx.notify();
-        let result = cx.background_executor().spawn(async move { mothr_projects::git::switch_and_pull(&path, &branch) });
+        let git = crate::repo::Repo::new(self.store.read(cx).hub.clone());
+        let result = cx.background_executor().spawn(async move { git.switch_and_pull(&path, &branch) });
         cx.spawn_in(window, async move |this, cx| {
             let result = result.await;
             let _ = this.update_in(cx, |this, window, cx| match result {
@@ -980,7 +983,17 @@ impl Home {
         let worktree = self.use_worktree(cx).then(|| WorktreeRequest { base: self.worktree_base.clone() });
         self.remember(cx);
         // Attachments travel with the first message, so it goes as a prompt of its own.
-        let attachments: Vec<Attachment> = self.attachments.iter().map(|path| Attachment { mime: mime_for(path), path: path.clone() }).collect();
+        let hub = self.store.read(cx).hub.clone();
+        let mut attachments: Vec<Attachment> = vec![];
+        for path in &self.attachments {
+            match crate::repo::to_hub(&hub, path) {
+                Ok(sent) => attachments.push(Attachment { mime: mime_for(path), path: sent }),
+                Err(e) => {
+                    window.push_notification(Notification::error(format!("Couldn't send {}: {e:#}", path.display())), cx);
+                    return;
+                }
+            }
+        }
         let prompt = if attachments.is_empty() { Some(text.clone()) } else { None };
         let cmd = AppCommand::NewSession {
             agent,

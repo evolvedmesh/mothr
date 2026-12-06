@@ -103,6 +103,22 @@ install script doesn't hit this, because `curl` doesn't mark its downloads. Any 
 folder you can write to (Applications or `~/Applications`) updates itself like one from the
 script; uninstall it by moving it to the Bin.
 
+### A server (hub only)
+
+To run agents on a Linux or macOS server, install only the hub (no GUI libraries needed):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/evolvedmesh/mothr/main/install.sh | bash -s -- --hub
+```
+
+`--service` also installs a user systemd unit (Linux) or launchd agent (macOS) that keeps it
+running; `--hub --uninstall` removes both. The hub listens on `127.0.0.1` only. Reach it from a
+Mothr desktop with Add computer → Over SSH, or run `mothr-hubd pair` for a pairing link and QR
+code (`--tailscale`, `--devtunnel`, or `--listen HOST:PORT`, which opens the server to that
+network: anyone who reaches it and has the token can run agents there). The phone app pairs with
+that link too, with no desktop app involved. `mothr-hubd --help` lists the commands (`start`,
+`status`, `pair`).
+
 ### Windows
 
 Download `mothr_<version>_windows_x64_setup.exe` from the
@@ -410,6 +426,26 @@ background so they're ready to install.
   "Keep chats running after Mothr closes" (turn it off and quitting stops everything, as closing
   an app does), the hub's start time and work, **Stop background chats** and **Restart hub**. Its
   log is `hub.log` in the data folder. One hub runs per `MOTHR_HOME`.
+- **Run chats on another computer.** The window stays here; the agents run on a dev box, a
+  server or a VM. Open the computer switcher in the sidebar's footer, choose **Add computer…**
+  and pick one of two ways:
+  - **Over SSH.** A host from `~/.ssh/config` or `user@host`. Mothr runs your system `ssh` (your
+    keys and agent, never a password prompt), puts `mothr-hubd` there if it isn't (this desktop's
+    own copy for the same kind of system, otherwise the release's hub-only download, checked
+    against `SHA256SUMS`), starts it, forwards its loopback port and reconnects when the link
+    drops. Linux (x86-64) and macOS (Apple silicon) computers.
+  - **A pairing link,** the one `mothr-hubd pair` prints on the other computer (or Settings →
+    Remote of another Mothr app), for Tailscale, your network or a Dev Tunnel.
+
+  Each computer has its own sidebar, new-chat box, repos, skills, usage, terminals and settings;
+  the switcher shows who is online, what went wrong, and how many chats need you on the others,
+  and toasts from every computer arrive wherever you are. Chats of another computer come as
+  outlines and their transcripts page in as you open and scroll them, so a big hub doesn't ship
+  everything at connect. The git graph, the Changes panel, pictures and attachments work on the
+  other computer's repos and files through the hub. "Open folder" and the like are disabled for
+  another computer, whose folders aren't on this disk. Saved computers live in the desktop's
+  settings (no secret there); a pairing link's token is kept in `computer-tokens.json` in the
+  data folder (mode 0600, the app has no keyring).
 - **Mothr Remote.** Controls the whole app from a phone or another computer. It's a
   token-protected web client (installable as a PWA) with live streaming, approvals, answers,
   new chats and each chat's terminal (your shell on the computer, in the chat's repo). It can
@@ -634,6 +670,9 @@ The workflows' headers list the secrets they need; the `release` skill has the d
   app: stop it with Settings → Background hub → Restart hub, `kill $(sed -n 's/.*"pid": *\([0-9]*\).*/\1/p' <dir>/data/hub.json)`,
   or leave it to exit when idle. `MOTHR_HUB_IDLE_SECS=<n>` changes how long that takes,
   `MOTHR_HUB_LOG=stderr` runs `mothr-hubd` logging to the terminal.
+- `MOTHR_DEV_COMPUTER=<name>`: put that saved computer on screen once it connects.
+  `MOTHR_OPEN=computers|add-computer|chat|chatgraph` opens the switcher, the Add computer form,
+  the newest chat, or the newest chat with its git graph.
 - `MOTHR_DEV_QUIT_MS=<n>`: quit the app after `n` ms, as Ctrl+Q does (to try what quitting leaves running).
 - `MOTHR_DEV_ACTIONS=open`: start the GitHub Actions popovers open (for screenshots).
 - `MOTHR_DEV_GRAPH=select|cleanup|switch:<branch>`: the git graph selects a commit and its first

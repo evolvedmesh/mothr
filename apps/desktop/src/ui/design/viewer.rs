@@ -18,7 +18,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
-use mothr_design::{Device, design_root, load, watch};
+use mothr_design::{Device, design_root};
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -80,7 +80,7 @@ pub struct DesignViewer {
     pub(super) studio: Option<LiveStudio>,
     chat: Option<(SessionId, Entity<ChatView>)>,
     composer: Option<Entity<DesignComposer>>,
-    _watcher: Option<notify::RecommendedWatcher>,
+    _watcher: Option<crate::repo::Watch>,
     _task: Task<()>,
     _subs: Vec<Subscription>,
 }
@@ -101,9 +101,11 @@ fn dev_page() -> Option<Page> {
 
 impl DesignViewer {
     pub fn new(project: PathBuf, store: Entity<Store>, cx: &mut Context<Self>) -> Self {
-        let doc = load(&project);
-        let (watcher, task) = match watch(&project) {
-            Ok((w, rx)) => {
+        let git = crate::repo::Repo::new(store.read(cx).hub.clone());
+        let doc = git.design(&project);
+        let (watcher, task) = match git.watch_design(&project) {
+            Ok(w) => {
+                let rx = w.rx.clone();
                 let task = cx.spawn(async move |this, cx| {
                     while rx.recv().await.is_ok() {
                         if this.update(cx, |this, cx| this.reload(cx)).is_err() {
@@ -159,7 +161,7 @@ impl DesignViewer {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
-        self.doc = load(&self.project);
+        self.doc = crate::repo::Repo::new(self.store.read(cx).hub.clone()).design(&self.project);
         self.clamp_page();
         // The Live view was open before the agent made anything: start it now.
         if self.live && self.studio.is_none() {
@@ -536,8 +538,10 @@ impl DesignViewer {
             .shadow(tokens::shadow_lg(&pal))
             .child(row("export-html", "file-code", "HTML", "One file with every screen and the system. Works offline.", cx))
             .child(row("export-storybook", "book-open", "Storybook", "A project with a story per variant, built to a static site.", cx))
-            .child(div().h(sz(1.)).mx(sz(8.)).my(sz(4.)).bg(pal.border))
-            .child(row("export-files", "folder-open", "Show design files", "The JSON your agent writes.", cx))
+            // The design files of another computer aren't on this disk.
+            .when(self.store.read(cx).hub.is_local(), |d| {
+                d.child(div().h(sz(1.)).mx(sz(8.)).my(sz(4.)).bg(pal.border)).child(row("export-files", "folder-open", "Show design files", "The JSON your agent writes.", cx))
+            })
     }
 
     fn render_chat_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {

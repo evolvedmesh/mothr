@@ -88,19 +88,22 @@ impl ProjectPicker {
         }
     }
 
+    /// What to call the computer whose repos these are.
+    fn computer_name(&self, cx: &App) -> String {
+        self.store.read(cx).computer_name.clone()
+    }
+
     fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Open repo".into()) });
-        let _ = window;
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await
-                && let Some(path) = paths.into_iter().next() {
-                    let _ = this.update(cx, |this, cx| {
-                        let p = this.store.read(cx).hub.add_project(path.clone()).unwrap_or_else(|| ProjectRef::from_path(path));
-                        cx.emit(PickerEvent::Picked(p));
-                    });
-                }
-        })
-        .detach();
+        let hub = self.store.read(cx).hub.clone();
+        let computer = self.computer_name(cx);
+        let weak = cx.entity().downgrade();
+        super::folder::pick(&hub, computer, "Open repo", window, cx, move |path, _, cx| {
+            weak.update(cx, |this, cx| {
+                let p = this.store.read(cx).hub.add_project(path.clone()).unwrap_or_else(|| ProjectRef::from_path(path));
+                cx.emit(PickerEvent::Picked(p));
+            })
+            .ok();
+        });
     }
 }
 

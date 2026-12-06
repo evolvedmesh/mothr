@@ -4,8 +4,10 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod assets;
+mod computers;
 mod hub_link;
 mod remote;
+mod repo;
 mod store;
 mod terminal_link;
 mod ui;
@@ -158,7 +160,7 @@ fn window_options(cx: &mut App) -> WindowOptions {
 
 /// The app, once the hub is there.
 fn open_workspace(cx: &mut App, rt: tokio::runtime::Handle, linked: hub_link::Linked) {
-    let hub_link::Linked { hub, snapshot, feed } = linked;
+    let hub = linked.hub.clone();
     // Quitting from a terminal (Ctrl+C) or being asked to by the system leaves the hub as the
     // setting says, as quitting does.
     {
@@ -176,12 +178,11 @@ fn open_workspace(cx: &mut App, rt: tokio::runtime::Handle, linked: hub_link::Li
             std::process::exit(0);
         });
     }
-    let remote = remote::RemoteController::new(hub.clone());
     let updater = cx.new(|cx| update::Updater::new(rt.clone(), hub.clone(), cx));
     let options = window_options(cx);
     gpui_kit::open_window(options, cx, move |window, cx| {
         window.set_window_title("Mothr");
-        cx.new(|cx| ui::workspace::Workspace::new(hub, snapshot, feed, remote, updater, window, cx))
+        cx.new(|cx| ui::shell::Shell::new(rt, linked, updater, window, cx))
     })
     .expect("failed to open the Mothr window");
 }

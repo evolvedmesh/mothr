@@ -289,6 +289,8 @@ impl Workspace {
         let pal = tokens::p(cx);
         let usage = self.usage_button(right, cx);
         let workspace = self.render_workspace_row(cx);
+        let several = self.computers.read(cx).list.len() > 1;
+        let computer_row = several.then(|| h_flex().h(sz(34.)).items_center().child(self.computer_switcher(false, right, cx)));
         v_flex()
             .flex_none()
             .px_3()
@@ -297,6 +299,7 @@ impl Workspace {
             .gap(sz(2.))
             .border_t_1()
             .border_color(pal.border)
+            .children(computer_row)
             .child(workspace)
             .child(
                 h_flex()
@@ -306,6 +309,8 @@ impl Workspace {
                     .child(usage)
                     .children(self.remote_indicator(false, cx))
                     .child(div().flex_1())
+                    // With other computers the switcher has a row of its own above.
+                    .when(!several, |d| d.child(self.computer_switcher(true, right, cx)))
                     .child(self.theme_button(cx))
                     .child(self.settings_button(cx)),
             )
@@ -554,6 +559,7 @@ impl Workspace {
                     })),
             )
             .children(self.remote_indicator(true, cx))
+            .when(self.computers.read(cx).list.len() > 1, |d| d.child(self.computer_switcher(true, right, cx)))
             .child(self.theme_button(cx))
             .child(self.settings_button(cx))
             .into_any_element()
@@ -576,6 +582,26 @@ impl Workspace {
                 this.usage_open = !this.usage_open;
                 cx.notify();
             }),
+            cx,
+        )
+    }
+
+    /// The computer switcher: this one's name over the list of all of them.
+    fn computer_switcher(&mut self, compact: bool, right: bool, cx: &mut Context<Self>) -> AnyElement {
+        let weak = cx.entity().downgrade();
+        let anchor = if right { Anchor::BottomRight } else { Anchor::BottomLeft };
+        super::super::computers::switcher(
+            self.computers.clone(),
+            self.computers_open,
+            compact,
+            move |open, _, cx| {
+                weak.update(cx, |this, cx| {
+                    this.computers_open = open;
+                    cx.notify();
+                })
+                .ok();
+            },
+            anchor,
             cx,
         )
     }

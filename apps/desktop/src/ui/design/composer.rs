@@ -94,7 +94,7 @@ impl DesignComposer {
     }
 
     /// A readable folder for a design that isn't part of a project.
-    fn new_workspace(text: &str) -> std::io::Result<PathBuf> {
+    fn new_workspace(git: &crate::repo::Repo, text: &str) -> anyhow::Result<PathBuf> {
         let slug: String = derive_title(if text.is_empty() { "design" } else { text })
             .chars()
             .filter(|c| c.is_alphanumeric() || *c == ' ')
@@ -103,9 +103,7 @@ impl DesignComposer {
             .trim()
             .replace(' ', "-")
             .to_lowercase();
-        let dir = designs_dir().join(format!("{}-{}", slug, chrono::Local::now().format("%m%d-%H%M%S")));
-        std::fs::create_dir_all(&dir)?;
-        Ok(dir)
+        git.design_workspace(&format!("{}-{}", slug, chrono::Local::now().format("%m%d-%H%M%S")))
     }
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -116,7 +114,7 @@ impl DesignComposer {
         };
         let project = match &self.project {
             Some(p) => p.path.clone(),
-            None => match Self::new_workspace(&text) {
+            None => match Self::new_workspace(&crate::repo::Repo::new(self.store.read(cx).hub.clone()), &text) {
                 Ok(dir) => dir,
                 Err(e) => {
                     window.push_notification(Notification::error(format!("Couldn't create a folder for the design: {e}")), cx);

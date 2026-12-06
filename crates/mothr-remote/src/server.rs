@@ -587,12 +587,15 @@ struct WsQuery {
     /// `on_demand`: outlines first, transcripts when asked for. Absent (older apps): every
     /// transcript in the snapshot.
     transcripts: Option<String>,
+    /// `desktop`: a Mothr desktop app, which also gets the settings.
+    client: Option<String>,
 }
 
 async fn ws_upgrade(State(st): State<AppState>, Query(q): Query<WsQuery>, ws: WebSocketUpgrade) -> Response {
     let on_demand = q.transcripts.as_deref() == Some("on_demand");
+    let desktop = q.client.as_deref() == Some("desktop");
     ws.max_message_size(4 << 20)
-        .on_upgrade(move |socket| client_loop(st, socket, on_demand))
+        .on_upgrade(move |socket| client_loop(st, socket, on_demand, desktop))
 }
 
 /// Keeps `connected_clients` in the status accurate for the lifetime of a socket.
@@ -616,7 +619,7 @@ fn encode(msg: &ServerMsg<'_>) -> Message {
     Message::Text(serde_json::to_string(msg).unwrap_or_default().into())
 }
 
-async fn client_loop(st: AppState, socket: WebSocket, on_demand: bool) {
+async fn client_loop(st: AppState, socket: WebSocket, on_demand: bool, desktop: bool) {
     let _guard = ClientGuard::new(&st.status);
     let (mut sink, mut stream) = socket.split();
     // Snapshot and subscribe atomically so no event is lost or applied twice.
@@ -636,7 +639,7 @@ async fn client_loop(st: AppState, socket: WebSocket, on_demand: bool) {
         let outgoing = tokio::select! {
             ev = events.recv() => match ev {
                 // The settings are for the desktop's own connection: they hold the remote token.
-                Ok(HubEvent::Settings { .. }) if !st.admin => continue,
+                Ok(HubEvent::Settings { .. }) if !(st.admin || desktop) => continue,
                 Ok(ev) => vec![event_msg(ev, on_demand)],
                 Err(broadcast::error::RecvError::Lagged(n)) => {
                     tracing::debug!("remote client lagged by {n} events; resending snapshot");

@@ -8,13 +8,19 @@
 //! hub (this crate's binary) when none is running. One hub runs per `MOTHR_HOME`
 //! ([`lock::InstanceLock`]); it exits on its own when nothing is going on ([`idle`]).
 //!
-//! The same split is what lets a desktop one day work with a hub on another computer: it only
-//! needs the address and the token.
+//! The same split lets a desktop work with a hub on another computer: it only needs the address
+//! and the token. A hub on a server runs standalone (`mothr-hubd`, see [`cli`]): it listens on
+//! loopback by default, which a desktop reaches through an SSH forward (`mothr-hubd start`
+//! tells it where); `--listen` (or `mothr-hubd pair --tailscale`) opens the phone server for
+//! pairing links.
 
 pub mod admin;
+pub mod cli;
 pub mod idle;
 pub mod lock;
+pub mod pair;
 pub mod remote;
+pub mod repo;
 
 use admin::{Admin, Quit};
 use idle::{Activity, IdleClock};
@@ -46,8 +52,18 @@ pub enum Exit {
     Stopped,
 }
 
+/// How this run of the hub differs from a desktop's background one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Config {
+    /// Open the phone and web server on this address (`host:port`) for this run, whatever the
+    /// settings say. Anyone who reaches it and has the token can run agents here.
+    pub listen: Option<String>,
+    /// Run as a service: never leave because nothing is going on.
+    pub service: bool,
+}
+
 /// Run the hub until it ends.
-pub fn run() -> anyhow::Result<Exit> {
+pub fn run(config: Config) -> anyhow::Result<Exit> {
     mothr_core::config::migrate_legacy_dirs();
     // A hub that holds the lock and still has its state file is running. One that has removed it
     // is on its way out (being replaced): wait for the lock.
@@ -63,12 +79,13 @@ pub fn run() -> anyhow::Result<Exit> {
     };
     // Agents, networking and file IO run on tokio.
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(4).thread_name("mothr-hub").enable_all().build()?;
-    let exit = runtime.block_on(serve(idle_timeout()))?;
+    let idle = (!config.service).then(idle_timeout);
+    let exit = runtime.block_on(serve(idle, config.listen))?;
     drop(runtime);
     Ok(exit)
 }
 
-async fn serve(idle_timeout: Duration) -> anyhow::Result<Exit> {
+async fn serve(idle_timeout: Option<Duration>, listen: Option<String>) -> anyhow::Result<Exit> {
     let mut settings = Settings::load();
     if settings.remote.token.is_empty() {
         settings.remote.token = mothr_remote::generate_token();
@@ -76,9 +93,15 @@ async fn serve(idle_timeout: Duration) -> anyhow::Result<Exit> {
     }
     let handle = tokio::runtime::Handle::current();
     let hub = Hub::start(handle.clone(), settings);
-    let remote = RemoteHost::new(handle, hub.clone());
     let (quit, mut quit_requests) = mpsc::unbounded_channel();
     let started_at = chrono::Utc::now();
+    let remote = RemoteHost::new(handle, hub.clone(), started_at, quit.clone());
+    if let Some(listen) = listen {
+        let (bind, port) = cli::parse_listen(&listen)?;
+        let mut settings = hub.settings().remote;
+        (settings.enabled, settings.bind, settings.port, settings.tunnel) = (true, bind, port, mothr_core::TunnelKind::None);
+        remote.start(settings);
+    }
 
     let token = mothr_remote::generate_token();
     let admin_hub = hub.clone();
@@ -92,14 +115,14 @@ async fn serve(idle_timeout: Duration) -> anyhow::Result<Exit> {
     tracing::info!("hub {} (protocol {PROTOCOL}) listening on 127.0.0.1:{}, pid {}", state.version, state.port, state.pid);
 
     let mut clock = IdleClock::default();
-    let mut check = tokio::time::interval(CHECK_EVERY.min(idle_timeout / 2).max(Duration::from_millis(100)));
+    let mut check = tokio::time::interval(CHECK_EVERY.min(idle_timeout.unwrap_or(CHECK_EVERY) / 2).max(Duration::from_millis(100)));
     let mut signals = std::pin::pin!(terminated());
     let exit = loop {
         tokio::select! {
             _ = check.tick() => {
                 let activity = Activity { busy_chats: hub.busy_chats(), clients: local.clients(), remote_running: remote.running() };
-                if clock.should_exit(Instant::now(), activity, idle_timeout) {
-                    tracing::info!("nothing to do for {}s; exiting", idle_timeout.as_secs());
+                if let Some(timeout) = idle_timeout && clock.should_exit(Instant::now(), activity, timeout) {
+                    tracing::info!("nothing to do for {}s; exiting", timeout.as_secs());
                     break Exit::Idle;
                 }
             }

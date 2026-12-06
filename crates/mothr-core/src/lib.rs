@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod artifact;
 pub mod changes;
+pub mod computers;
 pub mod config;
 pub mod daemon;
 pub mod design;
@@ -25,6 +26,7 @@ pub mod worktree;
 pub use agent::*;
 pub use artifact::*;
 pub use changes::*;
+pub use computers::{SavedComputer, SshTarget, Via};
 pub use config::*;
 pub use daemon::*;
 pub use design::*;

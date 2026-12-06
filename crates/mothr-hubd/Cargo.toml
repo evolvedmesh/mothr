@@ -18,6 +18,12 @@ mothr-core.workspace = true
 mothr-hub.workspace = true
 mothr-remote.workspace = true
 mothr-terminal.workspace = true
+mothr-git.workspace = true
+mothr-design.workspace = true
+reqwest.workspace = true
+async-channel.workspace = true
+notify.workspace = true
+uuid.workspace = true
 axum.workspace = true
 tokio.workspace = true
 serde.workspace = true
@@ -32,4 +38,3 @@ chrono.workspace = true
 [dev-dependencies]
 tempfile = "3"
 mothr-client.workspace = true
-reqwest.workspace = true

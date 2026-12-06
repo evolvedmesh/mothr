@@ -22,7 +22,9 @@ use mothr_core::*;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{Duration, SystemTime};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+use mothr_client::local::HubClient;
 
 pub enum ArtifactEvent {
     Close,
@@ -106,7 +108,8 @@ fn source_of(shown: &Shown, version: Option<usize>) -> PathBuf {
 
 fn copy_source(t: &Target, window: &mut Window, cx: &mut App) {
     let Some(shown) = find(t.store.read(cx), t.session, &t.entry) else { return };
-    match std::fs::read_to_string(source_of(&shown, t.version)) {
+    let hub = t.store.read(cx).hub.clone();
+    match crate::repo::fetch_now(&hub, &source_of(&shown, t.version)).and_then(|p| Ok(std::fs::read_to_string(p)?)) {
         Ok(text) => {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             window.push_notification(Notification::info("Markdown copied"), cx);
@@ -125,6 +128,7 @@ pub fn save_as(t: &Target, format: Format, window: &mut Window, cx: &mut App) {
     let dir = if downloads.is_dir() { downloads } else { base.clone() };
     let rx = cx.prompt_for_new_path(&dir, Some(&name));
     let (title, kind) = (shown.title.clone(), shown.kind);
+    let hub = t.store.read(cx).hub.clone();
     window
         .spawn(cx, async move |cx| {
             let Ok(Ok(Some(target))) = rx.await else { return };
@@ -132,6 +136,14 @@ pub fn save_as(t: &Target, format: Format, window: &mut Window, cx: &mut App) {
             let made = cx
                 .background_executor()
                 .spawn(async move {
+                    // Another computer's file comes here first.
+                    let (source, base) = if hub.is_local() {
+                        (source, base)
+                    } else {
+                        let local = crate::repo::fetch_now(&hub, &source)?;
+                        let dir = local.parent().map(Path::to_path_buf).unwrap_or_default();
+                        (local, dir)
+                    };
                     let bytes = mothr_artifacts::export(kind, &source, &base, &title, format)?;
                     std::fs::write(&out, bytes)?;
                     anyhow::Ok(())
@@ -226,6 +238,10 @@ pub struct ArtifactPanel {
     body: Body,
     /// The file the body was read from, and its modification time then.
     stamp: Option<(PathBuf, Option<SystemTime>)>,
+    /// The hub the chat is on: its computer's files are fetched, not read.
+    hub: Arc<HubClient>,
+    /// When another computer's file was last asked about, and what it said.
+    stat: Option<(PathBuf, Instant, Option<SystemTime>)>,
     slide: usize,
     /// Width and height of the area the slides and pictures fill, measured while painting.
     room: Rc<Cell<(f32, f32)>>,
@@ -250,10 +266,13 @@ impl ArtifactPanel {
                 }
             }
         });
+        let hub = store.read(cx).hub.clone();
         let mut this = Self {
             session,
             entry,
             store,
+            hub,
+            stat: None,
             version: None,
             shown: None,
             body: Body::Loading,
@@ -284,9 +303,30 @@ impl ArtifactPanel {
         }
     }
 
-    /// The file being looked at.
-    fn file(&self) -> Option<PathBuf> {
+    /// The file being looked at, where the hub's computer has it.
+    fn source(&self) -> Option<PathBuf> {
         self.shown.as_ref().map(|s| source_of(s, self.version))
+    }
+
+    /// The file to read here: the same one for a hub on this computer, else the copy kept of it
+    /// (fetched when the file is loaded).
+    fn file(&self) -> Option<PathBuf> {
+        self.source().map(|p| if self.hub.is_local() { p } else { crate::repo::cache_path(&self.hub.origin(), &p) })
+    }
+
+    /// When the file changed. For another computer's, asked at most every two seconds.
+    fn modified(&mut self, file: &Path) -> Option<SystemTime> {
+        if self.hub.is_local() {
+            return std::fs::metadata(file).and_then(|m| m.modified()).ok();
+        }
+        match &self.stat {
+            Some((p, at, mtime)) if p == file && at.elapsed() < Duration::from_secs(2) => *mtime,
+            _ => {
+                let mtime = crate::repo::modified(&self.hub, file);
+                self.stat = Some((file.to_path_buf(), Instant::now(), mtime));
+                mtime
+            }
+        }
     }
 
     /// Notice a changed entry or file, and read it again.
@@ -310,8 +350,8 @@ impl ArtifactPanel {
         if self.version.is_some_and(|v| v > self.shown.as_ref().map_or(0, |s| s.versions.len())) {
             self.version = None;
         }
-        let Some(file) = self.file() else { return };
-        let mtime = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+        let Some(file) = self.source() else { return };
+        let mtime = self.modified(&file);
         let stale = self.stamp.as_ref() != Some(&(file.clone(), mtime));
         if changed_entry || stale || self.room_changed() {
             self.stamp = Some((file, mtime));
@@ -329,7 +369,8 @@ impl ArtifactPanel {
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
-        let (Some(shown), Some(file)) = (self.shown.clone(), self.file()) else { return };
+        let (Some(shown), Some(source), Some(file)) = (self.shown.clone(), self.source(), self.file()) else { return };
+        let hub = self.hub.clone();
         let kind = shown.kind;
         if kind == ArtifactKind::Link {
             return;
@@ -340,6 +381,10 @@ impl ArtifactPanel {
             let loaded = cx
                 .background_executor()
                 .spawn(async move {
+                    // Another computer's file comes first (over the copy of an earlier look).
+                    if !hub.is_local() && crate::repo::fetch_now(&hub, &source).is_err() {
+                        return Err(());
+                    }
                     match kind {
                         ArtifactKind::Document | ArtifactKind::Slides => std::fs::read_to_string(&file).map(Loaded::Text).map_err(|_| ()),
                         ArtifactKind::Html => Ok(Loaded::Page(snapshot_of(&file, room_w, room_h))),
@@ -453,7 +498,8 @@ impl ArtifactPanel {
                     .ghost()
                     .small()
                     .icon(icon("folder-open"))
-                    .tooltip("Show in folder")
+                    .disabled(!self.hub.is_local())
+                    .tooltip(if self.hub.is_local() { "Show in folder" } else { "The file is on another computer" })
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(f) = this.file() {
                             cx.reveal_path(&f);

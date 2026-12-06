@@ -62,7 +62,9 @@ impl SettingsView {
                 }
             }),
         ];
-        Self { store, remote, updater, tunnels: detect_tunnels(), show_token: false, scroll: ScrollHandle::new(), accent_input, base_input, _subs: subs }
+        let hub = store.read(cx).hub.clone();
+        let tunnels = if hub.is_local() { detect_tunnels() } else { hub.get::<TunnelAvailability>("/api/hub/tunnels", &[]).unwrap_or_default() };
+        Self { store, remote, updater, tunnels, show_token: false, scroll: ScrollHandle::new(), accent_input, base_input, _subs: subs }
     }
 
     fn edit_appearance(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Appearance)) {
@@ -207,6 +209,26 @@ impl SettingsView {
             .child(row("Terminal", docks.into_any_element()))
     }
 
+    /// What a computer other than this one is, and what here belongs to the desktop instead.
+    fn render_computer(&self, cx: &App) -> AnyElement {
+        let pal = tokens::p(cx);
+        let store = self.store.read(cx);
+        let info = store.hub.info();
+        let since = info.started_at.with_timezone(&chrono::Local).format("%b %-d, %H:%M");
+        let line = |label: &'static str, value: String| h_flex().gap_3().child(div().w(sz(160.)).flex_none().text_size(sz(tokens::text::BASE)).text_color(pal.text_muted).child(label)).child(div().min_w_0().text_size(sz(tokens::text::BASE)).child(value));
+        group(
+            "This is another computer",
+            format!("These settings are {}'s: its agents, repos and phone server. Appearance, interface size and updates belong to this desktop; switch back to This computer to change them.", store.computer_name),
+            v_flex()
+                .gap_2()
+                .child(line("Computer", store.computer_name.clone()))
+                .child(line("Mothr there", format!("{} (running since {since})", info.version)))
+                .child(line("Its data folder", info.data_dir.display().to_string())),
+            cx,
+        )
+        .into_any_element()
+    }
+
     pub fn scroll_to_bottom(&self) {
         self.scroll.scroll_to_bottom();
     }
@@ -224,22 +246,20 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn add_root(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: true, prompt: Some("Add a folder to scan for repos".into()) });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await {
-                let _ = this.update(cx, |this, cx| {
-                    this.update(cx, |s| {
-                        for p in paths {
-                            if !s.project_roots.contains(&p) {
-                                s.project_roots.push(p);
-                            }
-                        }
-                    })
-                });
-            }
-        })
-        .detach();
+    fn add_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hub = self.store.read(cx).hub.clone();
+        let computer = self.store.read(cx).computer_name.clone();
+        let weak = cx.entity().downgrade();
+        super::folder::pick(&hub, computer, "Add a folder to scan for repos", window, cx, move |path, _, cx| {
+            weak.update(cx, |this, cx| {
+                this.update(cx, |s| {
+                    if !s.project_roots.contains(&path) {
+                        s.project_roots.push(path);
+                    }
+                })
+            })
+            .ok();
+        });
     }
 
     /// The running version, whether a newer one exists, and installing it.
@@ -819,6 +839,8 @@ impl Render for SettingsView {
         let background = self.render_hub(&s, cx);
         let remote = self.render_remote(&s, cx);
         let store_e = self.store.clone();
+        let local = store_e.read(cx).hub.is_local();
+        let computer = (!local).then(|| self.render_computer(cx));
 
         div().id("settings-scroll").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(
             v_flex()
@@ -829,7 +851,8 @@ impl Render for SettingsView {
                 .py_8()
                 .gap_8()
                 .child(div().text_size(sz(tokens::text::XXL)).font_weight(FontWeight::SEMIBOLD).child("Settings"))
-                .child(group(
+                .children(computer)
+                .when(local, |d| d.child(group(
                     "Appearance",
                     "Theme follows your system unless you pick one.",
                     v_flex()
@@ -845,6 +868,7 @@ impl Render for SettingsView {
                     cx,
                 ))
                 .child(group("Colors and layout", "Make Mothr yours: its accent, its tone, and where the sidebar sits.", look, cx))
+                )
                 .child(group(
                     "Agents",
                     "Mothr talks to each agent over its native protocol — no terminal UI involved.",
@@ -1065,13 +1089,14 @@ impl Render for SettingsView {
                                 .outline()
                                 .icon(icon("plus"))
                                 .label("Add folder")
-                                .on_click(cx.listener(|this, _, _, cx| this.add_root(cx))),
+                                .on_click(cx.listener(|this, _, window, cx| this.add_root(window, cx))),
                         ),
                     ),
                     cx,
                 ))
-                .child(group("Background hub", "Your chats run in a small background process of their own, so they don’t depend on this window.", background, cx))
-                .child(group("Updates", "New versions come from Mothr’s GitHub releases.", updates, cx))
+                .when(local, |d| d
+                    .child(group("Background hub", "Your chats run in a small background process of their own, so they don’t depend on this window.", background, cx))
+                    .child(group("Updates", "New versions come from Mothr’s GitHub releases.", updates, cx)))
                 .child(remote),
         )
     }

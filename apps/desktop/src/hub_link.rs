@@ -14,6 +14,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 pub struct Linked {
     pub hub: Arc<HubClient>,
     pub snapshot: HubSnapshot,
+    /// The chats are outlines (a hub on another computer): transcripts come when asked for.
+    pub on_demand: bool,
     pub feed: UnboundedReceiver<Feed>,
 }
 
@@ -21,7 +23,7 @@ pub struct Linked {
 pub fn options() -> Options {
     #[cfg(debug_assertions)]
     build_hub_for_development();
-    Options { version: env!("CARGO_PKG_VERSION").to_string(), binary: mothr_client::local::find_hub_binary() }
+    Options::local(env!("CARGO_PKG_VERSION").to_string(), mothr_client::local::find_hub_binary())
 }
 
 /// Connect to the hub, starting it if none runs; `replace` also stops one that has chats running
@@ -31,15 +33,15 @@ pub async fn connect(rt: tokio::runtime::Handle, options: Options, replace: bool
     // The hub sends everything as it is, first.
     let first = tokio::time::timeout(Duration::from_secs(30), async {
         while let Some(item) = feed.recv().await {
-            if let Feed::Snapshot(snapshot) = item {
-                return Some(*snapshot);
+            if let Feed::Snapshot(snapshot, on_demand) = item {
+                return Some((*snapshot, on_demand));
             }
         }
         None
     })
     .await;
     match first {
-        Ok(Some(snapshot)) => Ok(Linked { hub, snapshot, feed }),
+        Ok(Some((snapshot, on_demand))) => Ok(Linked { hub, snapshot, on_demand, feed }),
         _ => Err(StartError::Failed("the background hub didn't send its chats".into())),
     }
 }

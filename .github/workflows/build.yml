@@ -14,6 +14,8 @@ name: Build (Linux x64, Windows x64, macOS, Android)
 # The desktop builds each carry the web view helper (crates/mothr-webview, built with its
 # `window` feature) next to the main binary: the Design studio window and other web pages open in
 # it, and the app falls back to the system browser without it.
+#   mothr_hubd_<version>_linux_x64.tar.gz    only the background hub (mothr-hubd, no GUI), for a
+#   mothr_hubd_<version>_macos_arm64.tar.gz  server or dev box; install.sh --hub installs from it
 #
 # Secrets (pass them with `secrets: inherit`):
 #   ANDROID_KEYSTORE_BASE64                  Mothr's release keystore, base64 encoded
@@ -88,6 +90,13 @@ jobs:
           install -m 644 apps/desktop/assets/fonts/OFL.txt "$DIR/licenses/OFL-Geist.txt"
           install -m 644 apps/desktop/assets/logos/NOTICE.md "$DIR/licenses/NOTICE-logos.md"
           tar -czf "$DIR.tar.gz" "$DIR"
+          # The hub alone, for machines without a display (install.sh --hub). Keep its name and
+          # shape: mothr_hubd_<version>_linux_x64/{mothr-hubd,LICENSE}.
+          HUB="mothr_hubd_${VER}_linux_x64"
+          mkdir -p "$HUB"
+          install -m 755 target/release/mothr-hubd "$HUB/mothr-hubd"
+          install -m 644 LICENSE "$HUB/LICENSE"
+          tar -czf "$HUB.tar.gz" "$HUB"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -203,6 +212,14 @@ jobs:
           lipo -info "$WEBVIEW"
           # bundle.sh takes mothr-hubd (the background hub) from next to the app's binary.
           WEBVIEW_BINARY="$WEBVIEW" apps/desktop/macos/bundle.sh "${{ inputs.version }}" ${{ matrix.arch }} "$BIN" .
+          # The hub alone, for Macs that only run it (install.sh --hub). Keep its name and
+          # shape: mothr_hubd_<version>_macos_<arch>/{mothr-hubd,LICENSE}.
+          HUB="mothr_hubd_${{ inputs.version }}_macos_${{ matrix.arch }}"
+          mkdir -p "$HUB"
+          install -m 755 "target/${{ matrix.target }}/release/mothr-hubd" "$HUB/mothr-hubd"
+          install -m 644 LICENSE "$HUB/LICENSE"
+          COPYFILE_DISABLE=1 tar -czf "$HUB.tar.gz" "$HUB"
+          tar -tzvf "$HUB.tar.gz"
 
       - uses: actions/upload-artifact@v4
         with:

@@ -2,6 +2,7 @@
 //! through the same reducer ([`SessionState::apply`]) the desktop and web client use, plus
 //! flattened, UI-friendly views of it for the mobile app.
 
+use crate::pages::Pages;
 use crate::views::*;
 use chrono::{DateTime, Local, Utc};
 use mothr_core::{
@@ -10,7 +11,7 @@ use mothr_core::{
     ToolStatus, Unloaded, UsageLevel,
 };
 use serde::Deserialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// Messages the remote server pushes over the WebSocket.
 #[derive(Debug, Deserialize)]
@@ -46,12 +47,7 @@ pub enum ServerMsg {
     },
 }
 
-/// A transcript page to ask the desktop for: the newest, or the one ending before an entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PageRequest {
-    pub session_id: SessionId,
-    pub before: Option<String>,
-}
+pub use crate::pages::PageRequest;
 
 /// Longest tool output / diff shown on the phone; the desktop has the rest.
 const MAX_OUTPUT: usize = 6_000;
@@ -81,22 +77,8 @@ pub struct Store {
     /// The last commit message or pull request text the desktop drafted for each chat; its
     /// `seq` goes up each time, so the screen notices a new one.
     pub pr_drafts: HashMap<SessionId, crate::pr::PrDraftView>,
-    /// The desktop sends chats as outlines, and a transcript when asked.
-    on_demand: bool,
-    /// This connection takes transcript requests (its snapshot has arrived and said so).
-    serving: bool,
-    /// The chat last looked at, whose transcript is wanted.
-    open: Option<SessionId>,
-    /// Chats whose transcript this connection has asked for.
-    asked: HashSet<SessionId>,
-    /// Chats whose newest transcript page has arrived, with what's above the entries held
-    /// (`None`: nothing, the transcript is whole).
-    shown: HashMap<SessionId, Option<Unloaded>>,
-    /// Chats waiting for an older page.
-    paging: HashSet<SessionId>,
-    /// The open chat as it was before a reconnect, shown until its transcript is back, and
-    /// whether it was whole. Only for the screen: `sessions` has what the desktop says now.
-    previous: Option<(SessionState, bool)>,
+    /// Which transcripts are held, when the desktop sends chats as outlines.
+    pages: Pages,
 }
 
 impl Store {
@@ -119,51 +101,17 @@ impl Store {
         match msg {
             ServerMsg::Snapshot { data, computer, on_demand } => {
                 // The chat on screen stays readable while its transcript is fetched again.
-                let previous = self.open.and_then(|id| match self.shown.get(&id).map(Option::is_none) {
-                    _ if !self.on_demand => self.sessions.remove(&id).map(|s| (s, true)),
-                    Some(whole) => self.sessions.remove(&id).map(|s| (s, whole)),
-                    None => self.previous.take().filter(|(p, _)| p.meta.id == id),
-                });
+                let taken = self.pages.open_ids().iter().filter_map(|id| self.sessions.remove(id)).collect();
                 self.load(*data);
                 self.computer = computer;
-                self.on_demand = on_demand;
-                self.serving = on_demand;
-                self.asked.clear();
-                self.shown.clear();
-                self.paging.clear();
-                self.previous = previous.filter(|_| on_demand);
+                self.pages.snapshot(on_demand, taken);
                 None
             }
             ServerMsg::Event { data } => self.apply_event(*data),
-            ServerMsg::Transcript { session_id, state, mut entries, mut unloaded } => {
+            ServerMsg::Transcript { session_id, state, entries, unloaded } => {
                 // A chat that has since been removed stays removed.
                 let s = self.sessions.get_mut(&session_id)?;
-                // Only an older page that was waited for continues what's held.
-                let waited = self.paging.remove(&session_id);
-                match state {
-                    Some(state) => {
-                        *s = SessionState { entries, ..*state };
-                        // After a reconnect, the older pages already read stay.
-                        if let Some((before, whole)) = self.previous.take_if(|(p, _)| p.meta.id == session_id)
-                            && s.keep_earlier(before)
-                            && whole
-                        {
-                            unloaded = None;
-                        }
-                    }
-                    None if waited => {
-                        // An entry that changed while it was up there may have been added at
-                        // the end; the page has it where it belongs.
-                        let ids: HashSet<&str> = entries.iter().map(Entry::id).collect();
-                        s.entries.retain(|e| !ids.contains(e.id()));
-                        drop(ids);
-                        entries.append(&mut s.entries);
-                        s.entries = entries;
-                    }
-                    None => return None,
-                }
-                self.shown.insert(session_id, unloaded);
-                Some(session_id)
+                self.pages.transcript(s, state, entries, unloaded).then_some(session_id)
             }
             ServerMsg::Ack { .. } => None,
         }
@@ -171,56 +119,37 @@ impl Store {
 
     /// `id` is on screen: its transcript is the one to fetch.
     pub fn open(&mut self, id: SessionId) {
-        self.open = Some(id);
+        self.pages.open(id);
     }
 
     /// The newest page to ask the desktop for now, if any: the open chat's, once a connection.
     pub fn next_request(&mut self) -> Option<PageRequest> {
-        let id = self.open.filter(|id| self.serving && self.sessions.contains_key(id))?;
-        self.asked.insert(id).then_some(PageRequest { session_id: id, before: None })
+        let sessions = &self.sessions;
+        self.pages.next_requests(|id| sessions.contains_key(&id)).into_iter().next()
     }
 
     /// The page above what's held of a chat, if there is one and it isn't on its way.
     pub fn earlier_request(&mut self, id: SessionId) -> Option<PageRequest> {
-        if !self.serving || !matches!(self.shown.get(&id), Some(Some(_))) {
-            return None;
-        }
-        let before = self.sessions.get(&id)?.entries.first()?.id().to_string();
-        self.paging.insert(id).then_some(PageRequest { session_id: id, before: Some(before) })
+        let first = self.sessions.get(&id)?.entries.first()?.id().to_string();
+        self.pages.earlier_request(id, Some(first))
     }
 
     /// The connection is gone: nothing can be asked until the next snapshot.
     pub fn disconnected(&mut self) {
-        self.serving = false;
-    }
-
-    /// An outline replaced whatever was known of this chat.
-    fn forget_transcript(&mut self, id: SessionId) {
-        self.asked.remove(&id);
-        self.shown.remove(&id);
-        self.paging.remove(&id);
+        self.pages.disconnected();
     }
 
     pub fn apply_event(&mut self, ev: HubEvent) -> Option<SessionId> {
         match ev {
             HubEvent::SessionCreated { state } => {
                 let id = state.meta.id;
-                self.forget_transcript(id);
+                self.pages.forget(id);
                 self.sessions.insert(id, *state);
                 Some(id)
             }
             HubEvent::Session { id, event } => {
-                let mut rewritten = false;
                 if let Some(s) = self.sessions.get_mut(&id) {
-                    match self.shown.get(&id) {
-                        Some(Some(unloaded)) => rewritten = !s.apply_partial(&event, unloaded),
-                        _ => {
-                            s.apply(&event);
-                        }
-                    }
-                }
-                if rewritten {
-                    self.forget_transcript(id);
+                    self.pages.apply(s, &event);
                 }
                 Some(id)
             }
@@ -235,7 +164,7 @@ impl Store {
                 Some(id)
             }
             HubEvent::SessionRemoved { id } => {
-                self.forget_transcript(id);
+                self.pages.forget(id);
                 self.sessions.remove(&id);
                 Some(id)
             }
@@ -522,11 +451,7 @@ impl Store {
         let s = self.sessions.get(&id)?;
         let m = &s.meta;
         // An outline's few entries aren't the chat.
-        let transcript = if !self.on_demand || self.shown.contains_key(&id) {
-            Some(s)
-        } else {
-            self.previous.as_ref().map(|(p, _)| p).filter(|p| p.meta.id == id)
-        };
+        let transcript = if self.pages.has_transcript(id) { Some(s) } else { self.pages.previous(id) };
         let own_models = transcript.map(|t| t.models.as_slice()).unwrap_or_default();
         let models = if own_models.is_empty() { self.agent_models.get(&m.agent).map(Vec::as_slice).unwrap_or_default() } else { own_models };
         let ctx = m.context;
@@ -562,7 +487,7 @@ impl Store {
             entries,
             steps,
             loading: transcript.is_none(),
-            has_earlier: matches!(self.shown.get(&id), Some(Some(_))),
+            has_earlier: self.pages.has_earlier(id),
             context_fraction: ctx.fraction(),
             context_label: if ctx.window_tokens > 0 {
                 format!(
@@ -1263,7 +1188,7 @@ mod tests {
         // A cut above what's held means fetching again.
         st.disconnected();
         st.apply_msg(outline(&full));
-        st.previous = None;
+        st.pages.drop_previous();
         assert!(st.next_request().is_some());
         st.apply_msg(page(&full, 1, 3, true));
         st.apply_event(HubEvent::Session { id, event: SessionEvent::Truncate { from_entry_id: "a1".into() } });

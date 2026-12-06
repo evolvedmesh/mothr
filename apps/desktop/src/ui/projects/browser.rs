@@ -346,6 +346,20 @@ impl ProjectBrowser {
 
     /// Open whatever is at `path`: a folder or a file.
     fn go_to(&mut self, path: String, anchor: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        // Another computer's repo can't be looked at from here: open the path, and the hub says
+        // if it isn't a file.
+        if !self.hub(cx).is_local() {
+            let path = path.trim_start_matches("./").to_string();
+            if path.ends_with('/') {
+                self.browse(path.trim_end_matches('/').to_string(), window, cx);
+            } else {
+                self.open_file(path.clone(), window, cx);
+                if let Some(a) = anchor {
+                    self.reveal_anchor_later(path, a, window, cx);
+                }
+            }
+            return;
+        }
         let full = match resolve_inside(&self.root(), &path) {
             Some(p) => p,
             None => {
