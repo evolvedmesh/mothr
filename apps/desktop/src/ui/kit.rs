@@ -263,20 +263,19 @@ pub fn empty_state(icon_name: &'static str, title: &'static str, body: impl Into
         .child(div().text_sm().text_color(cx.theme().muted_foreground).text_center().child(body.into()))
 }
 
-/// Mothr's mark: a flat monogram tile.
+/// Mothr's mark: the app icon, a dark rounded tile with the "M" monogram and its violet dot. The
+/// tile is the same in both appearances; in dark mode a hairline keeps its edge from melting into
+/// the chrome.
 pub fn logo_mark(size: f32, pal: &super::tokens::Palette) -> Div {
+    // The icon's tile fills 824 of its 1024 px canvas (apps/desktop/macos/icon.svg).
+    const TILE: f32 = 824. / 1024.;
+    let full = size / TILE;
     div()
         .flex_none()
+        .relative()
         .size(sz(size))
-        .rounded(sz(size * 0.28))
-        .bg(pal.text)
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_color(pal.bg)
-        .text_size(sz(size * 0.62))
-        .font_weight(FontWeight::BOLD)
-        .child("M")
+        .child(img("mothr.svg").absolute().left(sz((size - full) / 2.)).top(sz((size - full) / 2.)).size(sz(full)))
+        .child(div().absolute().size_full().rounded(sz(size * 0.225)).border_1().border_color(if pal.dark { pal.border_strong } else { pal.text.opacity(0.0) }))
 }
 
 /// The track behind a set of [`segment`]s.

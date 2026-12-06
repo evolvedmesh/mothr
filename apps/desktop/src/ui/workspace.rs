@@ -165,15 +165,6 @@ impl Workspace {
             SidebarEvent::DiscardDraft(id) => this.discard_draft(*id, window, cx),
             SidebarEvent::OpenWorkspaces => this.open_workspaces(window, cx),
             SidebarEvent::OpenSkills => this.open_skills(window, cx),
-            SidebarEvent::SwitchWorkspace(id) => this.switch_workspace(*id, window, cx),
-            SidebarEvent::NewWorkspace => {
-                this.open_workspaces(window, cx);
-                this.workspaces.update(cx, |w, cx| w.create(window, cx));
-            }
-            SidebarEvent::RenameWorkspace(id) => {
-                this.open_workspaces(window, cx);
-                this.workspaces.update(cx, |w, cx| w.rename(*id, window, cx));
-            }
         }));
         subs.push(cx.subscribe_in(&workspaces, window, |this, _, ev: &WorkspacesEvent, window, cx| match ev {
             WorkspacesEvent::OpenChat(id) => this.open_session(*id, window, cx),
@@ -1106,8 +1097,9 @@ impl Workspace {
                     }
                 }
             }
-            Some("agents") => {
-                let (lead, sessions) = super::agent_map::demo_sessions();
+            // MOTHR_OPEN=agents[:<count>]: the subagent map with made-up agents (more than six repeat them with long names).
+            Some(o) if o == "agents" || o.starts_with("agents:") => {
+                let (lead, sessions) = super::agent_map::demo_sessions(o.strip_prefix("agents:").and_then(|n| n.parse().ok()));
                 this.store.update(cx, |s, cx| {
                     s.sessions.extend(sessions);
                     cx.notify();

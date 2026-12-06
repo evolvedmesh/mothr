@@ -47,7 +47,7 @@ body.in-session #session-pane{transform:none}
 /* ---------- top bar ---------- */
 .topbar{display:flex;align-items:center;gap:10px;padding:calc(10px + env(safe-area-inset-top)) 14px 10px;border-bottom:1px solid var(--line)}
 .brand{display:flex;align-items:center;gap:8px;font-weight:650;font-size:17px;letter-spacing:-.01em}
-.brand .logo{width:26px;height:26px;border-radius:8px;background:var(--acc);display:grid;place-items:center;color:#fff;font-size:14px;font-weight:700}
+.brand .logo{width:26px;height:26px;flex:none}
 .conn{width:8px;height:8px;border-radius:50%;background:var(--warn);transition:background .3s}
 .conn.online{background:var(--ok)}.conn.offline{background:var(--crit)}
 .conn.connecting{animation:pulse 1.2s infinite}
@@ -323,7 +323,7 @@ textarea.field{resize:vertical;min-height:84px}
 <div id="app">
   <aside id="list-pane">
     <header class="topbar">
-      <div class="brand"><span class="logo">M</span>Mothr</div>
+      <div class="brand"><svg class="logo" viewBox="18 18 72 72" aria-hidden="true"><rect x="18" y="18" width="72" height="72" rx="16.2" fill="#0B0C0F"/><path d="M38,68 L38,40 L54,58 L70,40 L70,68" fill="none" stroke="#ECECF1" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="54" cy="72" r="3.5" fill="#8B7CF6"/></svg>Mothr</div>
       <span class="conn connecting" id="conn" title="Connecting"></span>
       <div class="pills" id="pills"></div>
     </header>

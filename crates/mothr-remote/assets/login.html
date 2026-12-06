@@ -19,12 +19,12 @@ input:focus{outline:2px solid var(--acc);outline-offset:1px}
 button{margin-top:14px;width:100%;padding:12px;border:0;border-radius:12px;background:var(--acc);color:#fff;font-weight:600;font-size:15px;cursor:pointer}
 .err{color:var(--err);font-size:14px;margin-bottom:12px;min-height:0}
 .err:empty{display:none}
-.logo{width:44px;height:44px;border-radius:12px;background:var(--acc);display:grid;place-items:center;color:#fff;font-weight:700;font-size:22px;margin-bottom:16px}
+.logo{display:block;width:44px;height:44px;margin-bottom:16px}
 </style>
 </head>
 <body>
 <form class="card" method="get" action="/" id="f">
-  <div class="logo">M</div>
+  <svg class="logo" viewBox="18 18 72 72" aria-hidden="true"><rect x="18" y="18" width="72" height="72" rx="16.2" fill="#0B0C0F"/><path d="M38,68 L38,40 L54,58 L70,40 L70,68" fill="none" stroke="#ECECF1" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="54" cy="72" r="3.5" fill="#8B7CF6"/></svg>
   <h1>Pair with Mothr</h1>
   <p>Scan the QR code in Mothr's settings, or paste the pairing token (or the whole pairing link) below.</p>
   <div class="err">{{MESSAGE}}</div>

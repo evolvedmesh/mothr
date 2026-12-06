@@ -4,7 +4,8 @@
 //! to light/dark and Settings. Collapsed, the sidebar becomes a rail of the same controls.
 
 use super::*;
-use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
+use super::super::workspaces::{KEYS_NEXT, KEYS_OVERVIEW, KEYS_PREV};
+use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, menu::{ContextMenuExt as _, PopupMenuItem}};
 
 /// The open sidebar's width, and the collapsed rail's.
 pub(super) const SIDEBAR_W: f32 = 286.;
@@ -202,7 +203,7 @@ impl Workspace {
                     .gap(sz(8.))
                     .pl(sz(4.))
                     .items_center()
-                    .child(logo_mark(18., &pal))
+                    .child(logo_mark(22., &pal))
                     .child(div().text_size(sz(tokens::text::BASE)).font_weight(FontWeight::SEMIBOLD).child("Mothr")),
             )
             .child(
@@ -282,35 +283,136 @@ impl Workspace {
         )
     }
 
-    /// Limits, Mothr Remote, light/dark and Settings, along the sidebar's bottom edge.
+    /// The footer: which workspace you are in, then the account limits, Mothr Remote while it is
+    /// on, and light/dark and Settings. One hairline above, two quiet rows, no boxes.
     fn render_sidebar_footer(&mut self, right: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let pal = tokens::p(cx);
         let usage = self.usage_button(right, cx);
-        h_flex()
+        let workspace = self.render_workspace_row(cx);
+        v_flex()
             .flex_none()
-            .h(sz(46.))
             .px_3()
-            .gap(sz(6.))
-            .items_center()
+            .pt(sz(6.))
+            .pb(sz(8.))
+            .gap(sz(2.))
             .border_t_1()
             .border_color(pal.border)
-            .child(usage)
-            .child(div().flex_1())
-            .children(self.remote_indicator(false, cx))
+            .child(workspace)
             .child(
                 h_flex()
-                    .flex_none()
-                    .h(sz(28.))
-                    .px(sz(2.))
-                    .gap(sz(1.))
+                    .h(sz(34.))
+                    .gap(sz(2.))
                     .items_center()
-                    .rounded(sz(tokens::radius::MD + 2.))
-                    .border_1()
-                    .border_color(pal.border)
-                    .bg(pal.surface_hover.opacity(0.35))
+                    .child(usage)
+                    .children(self.remote_indicator(false, cx))
+                    .child(div().flex_1())
                     .child(self.theme_button(cx))
                     .child(self.settings_button(cx)),
             )
+    }
+
+    /// The open workspace's name (opens the overview) and one dot per workspace.
+    fn render_workspace_row(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let pal = tokens::p(cx);
+        let store = self.store.read(cx);
+        let dots = super::super::workspaces::dots(store);
+        let current = store.active_workspace().cloned();
+        let full = store.workspaces.len() >= MAX_WORKSPACES;
+        let can_delete = store.workspaces.len() > 1;
+        let (name, ws_icon) = match &current {
+            Some(w) => (w.name.clone(), super::super::workspaces::workspace_icon(w)),
+            None => (String::new(), "layers"),
+        };
+        let mut row = h_flex().flex_none().items_center();
+        for d in dots {
+            let id = d.id;
+            let tip = d.tooltip();
+            let me = cx.entity().downgrade();
+            let store = self.store.clone();
+            row = row.child(
+                div()
+                    .id(ElementId::Name(format!("ws-dot-{id}").into()))
+                    .h(sz(26.))
+                    .min_w(sz(18.))
+                    .px(sz(4.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(sz(tokens::radius::SM))
+                    .cursor_pointer()
+                    .hover(|x| x.bg(pal.surface_hover))
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                    .on_click(cx.listener(move |this, _, window, cx| this.switch_workspace(id, window, cx)))
+                    .child(super::super::workspaces::dot_mark(&d, &pal, false))
+                    .context_menu(move |menu, _, _| {
+                        let (rename, all) = (me.clone(), me.clone());
+                        let store = store.clone();
+                        menu.item(PopupMenuItem::new("Rename").icon(icon("pencil")).on_click(move |_, window, cx| {
+                            rename
+                                .update(cx, |this, cx| {
+                                    this.open_workspaces(window, cx);
+                                    this.workspaces.update(cx, |w, cx| w.rename(id, window, cx));
+                                })
+                                .ok();
+                        }))
+                        .item(PopupMenuItem::new("All workspaces").icon(icon("layers")).on_click(move |_, window, cx| {
+                            all.update(cx, |this, cx| this.open_workspaces(window, cx)).ok();
+                        }))
+                        .separator()
+                        .item(PopupMenuItem::new("Delete").icon(icon("trash")).disabled(!can_delete).on_click(move |_, window, cx| {
+                            store.update(cx, |s, cx| {
+                                s.dispatch(AppCommand::DeleteWorkspace { id }, window, cx);
+                            });
+                        }))
+                    }),
+            );
+        }
+        h_flex()
+            .h(sz(32.))
+            .gap(sz(4.))
+            .items_center()
+            .child(
+                h_flex()
+                    .id("ws-current")
+                    .flex_1()
+                    .min_w_0()
+                    .h(sz(30.))
+                    .px(sz(8.))
+                    .gap(sz(8.))
+                    .items_center()
+                    .rounded(sz(tokens::radius::MD))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(pal.surface_hover.opacity(0.6)))
+                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("All workspaces  ({KEYS_OVERVIEW})")).build(window, cx))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_workspaces(window, cx)))
+                    .child(icon(ws_icon).size(sz(14.)).text_color(pal.text_muted))
+                    .child(div().min_w_0().truncate().text_size(sz(tokens::text::SM)).font_weight(FontWeight::MEDIUM).text_color(pal.text_muted).child(name)),
+            )
+            .child(
+                div()
+                    .id("ws-dots")
+                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("Switch workspace  ({KEYS_PREV} / {KEYS_NEXT})")).build(window, cx))
+                    .child(row),
+            )
+            .when(!full, |d| {
+                d.child(
+                    div()
+                        .id("ws-add")
+                        .size(sz(26.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(sz(tokens::radius::SM))
+                        .cursor_pointer()
+                        .hover(|x| x.bg(pal.surface_hover))
+                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("New workspace").build(window, cx))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_workspaces(window, cx);
+                            this.workspaces.update(cx, |w, cx| w.create(window, cx));
+                        }))
+                        .child(icon("plus").size(sz(13.)).text_color(pal.text_faint)),
+                )
+            })
     }
 
     /// The collapsed sidebar: the same controls as icons, top and bottom.
@@ -508,22 +610,33 @@ impl Workspace {
         )
     }
 
+    /// A quiet icon button of the footer and the rail: muted until you hover it, tinted while its
+    /// page is open.
+    fn footer_button(&self, id: &'static str, name: &'static str, tip: SharedString, active: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let pal = tokens::p(cx);
+        div()
+            .id(id)
+            .flex_none()
+            .size(sz(30.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(sz(tokens::radius::MD))
+            .cursor_pointer()
+            .when(active, |d| d.bg(pal.surface_hover))
+            .hover(move |d| d.bg(pal.surface_hover))
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+            .child(icon(name).size(sz(16.)).text_color(if active { pal.text } else { pal.text_muted }))
+    }
+
     fn theme_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let dark = tokens::p(cx).dark;
-        Button::new("toggle-theme")
-            .ghost()
-            .small()
-            .icon(icon(if dark { "sun" } else { "moon" }))
-            .tooltip(if dark { "Light mode" } else { "Dark mode" })
+        self.footer_button("toggle-theme", if dark { "sun" } else { "moon" }, if dark { "Light mode" } else { "Dark mode" }.into(), false, cx)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx)))
     }
 
     fn settings_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        Button::new("open-settings")
-            .ghost()
-            .small()
-            .icon(icon("settings"))
-            .tooltip("Settings  (Ctrl+,)")
+        self.footer_button("open-settings", "settings", "Settings  (Ctrl+,)".into(), self.route == Route::Settings, cx)
             .on_click(cx.listener(|this, _, window, cx| this.navigate(Route::Settings, window, cx)))
     }
 }

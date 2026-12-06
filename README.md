@@ -161,11 +161,14 @@ background so they're ready to install.
   in red.
 - **Orchestrator chats and subagents.** When an agent spawns subagents (Claude Code's
   Agent/Task tool), the chat is marked as an orchestrator:
-  - the sidebar shows a running/total pill, with each subagent nested beneath it
+  - the sidebar shows a running/total pill; the subagents themselves are not listed there
   - the chat header shows one chip with how many subagents run, finished and wait for you;
     clicking it replaces the transcript with a map: the orchestrator on the left, its
-    subagents as cards on a canvas you drag around (or scroll). Waiting agents come first,
-    then running ones, then finished ones, folded to a title until you unfold them. A card
+    subagents as cards in columns on a canvas. Drag the canvas or scroll to move around;
+    Ctrl+scroll (Cmd on macOS) or a pinch zooms around the pointer, and the buttons in the
+    corner (or `+`, `-`, `0`) zoom, reset to 100% and fit the whole map to the view. Waiting
+    agents come first, then running ones, then finished ones, folded to a title until you
+    unfold them. A card
     shows the agent's type, its task, its latest message, what it is waiting for, its tools
     and tokens, and has Stop and Open chat
   - every subagent opens as a normal chat with its own transcript; there you can approve its
@@ -505,7 +508,7 @@ The workflows' headers list the secrets they need; the `release` skill has the d
 - `MOTHR_DEV_ACTIONS=open`: start the GitHub Actions popovers open (for screenshots).
 - `MOTHR_DEV_GRAPH=select|cleanup|switch:<branch>`: the git graph selects a commit and its first
   file, shows what Clean up would offer, or switches branch as a double-click does, when it opens (`MOTHR_OPEN=graph`, or `project:<path>:@graph`).
-- `MOTHR_OPEN=settings|remote|picker|resume|terminal|usage|latest|changes|designs|design|subagent|projects|workspaces|skills|agents|split|switcher|detach|graph|branchgate`:
+- `MOTHR_OPEN=settings|remote|picker|resume|terminal|usage|latest|changes|designs|design|subagent|projects|workspaces|skills|agents[:<count>]|split|switcher|detach|graph|branchgate`:
   open a view at startup (`MOTHR_OPEN_DELAY_MS` delays it). `resume:<agent id>:<session id>`
   resumes that past chat. `changes` opens the newest chat's Changes
   panel; `design` opens the newest design. `project:<path>[:<file>[:full]]` opens a repo, a
