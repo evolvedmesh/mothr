@@ -4570,6 +4570,7 @@ dependencies = [
  "parking_lot",
  "semver",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",

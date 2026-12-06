@@ -14,7 +14,7 @@ use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use serde_json::value::RawValue;
-use mothr_core::{AppCommand, Entry, HubApi, HubEvent, HubSnapshot, SessionId, SessionState, Unloaded};
+use mothr_core::{AppCommand, ChangesQuery, Entry, HubApi, HubEvent, HubSnapshot, SessionId, SessionState, Unloaded};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -42,6 +42,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/snapshot", get(snapshot))
         .route("/api/sessions/{id}", get(session))
         .route("/api/sessions/{id}/worktree", get(worktree_status))
+        .route("/api/sessions/{id}/changes", get(chat_changes))
         .route("/api/projects", get(projects))
         .route("/api/projects/files", get(project_files))
         .route("/api/projects/file", get(project_file))
@@ -224,6 +225,22 @@ async fn session(State(st): State<AppState>, Path(id): Path<SessionId>) -> Respo
 async fn worktree_status(State(st): State<AppState>, Path(id): Path<SessionId>) -> Response {
     let hub = st.hub.clone();
     browse(move || hub.worktree_status(id)).await
+}
+
+#[derive(Deserialize)]
+struct ChangesParams {
+    /// One file (relative to the checkout) with its patch; without it, the list of files.
+    path: Option<String>,
+    /// Only what isn't committed.
+    #[serde(default)]
+    uncommitted: bool,
+}
+
+/// The files changed in a chat's checkout, read from git: the list with counts, or one file with
+/// its patch. Fetched on demand: patches are too big for a snapshot.
+async fn chat_changes(State(st): State<AppState>, Path(id): Path<SessionId>, Query(q): Query<ChangesParams>) -> Response {
+    let hub = st.hub.clone();
+    browse(move || hub.chat_changes(id, ChangesQuery { patches: q.path.is_some(), only: q.path.as_deref(), uncommitted: q.uncommitted })).await
 }
 
 /// Serve a stored image (agent output or pasted screenshot) by file name. Only raster files

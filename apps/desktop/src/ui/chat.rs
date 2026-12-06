@@ -436,7 +436,7 @@ impl ChatView {
         self.graph_open = open;
         if open {
             // One side panel at a time.
-            self.changes_open = false;
+            self.set_changes_open(false, cx);
             self.artifact_open = false;
         }
         if open && self.graph.is_none() {
@@ -468,7 +468,7 @@ impl ChatView {
         let _ = window;
         self.artifact_open = true;
         // One side panel at a time.
-        self.changes_open = false;
+        self.set_changes_open(false, cx);
         self.graph_open = false;
         self.graph_full = false;
         match &self.artifact {
@@ -502,6 +502,9 @@ impl ChatView {
                 ChangesEvent::Close => this.set_changes_open(false, cx),
             }));
             self.changes = Some(panel);
+        }
+        if let Some(panel) = &self.changes {
+            panel.update(cx, |p, cx| p.set_visible(open, cx));
         }
         cx.notify();
     }
@@ -884,10 +887,11 @@ impl ChatView {
         let worktree = super::worktree::live(m).map(|w| w.path.clone());
         let rc = m.remote_control.clone();
         let pinned = m.pinned;
-        let changes = Some(self.refresh_change_summary(cx)).filter(|c| c.total > 0 && m.kind == SessionKind::Chat);
+        let is_repo = m.kind == SessionKind::Chat && !m.general && m.cwd().join(".git").exists();
+        // A chat in a repo can have changes the agent didn't make with its edit tool.
+        let changes = Some(self.refresh_change_summary(cx)).filter(|c| (c.total > 0 || is_repo) && m.kind == SessionKind::Chat);
         let changes_open = self.changes_open;
         let graph_open = self.graph_open;
-        let is_repo = m.kind == SessionKind::Chat && !m.general && m.cwd().join(".git").exists();
         // A chat in a repo can ship its work; once it has a pull request, the header chip does.
         let ships = is_repo && m.parent.is_none() && m.pr.is_none() && super::worktree::live(m).is_some() == m.worktree.is_some();
         let terminal_open = self.terminal_open;

@@ -171,7 +171,7 @@ fn a_chat_goes_from_edits_to_a_merged_pull_request() {
     assert_eq!((s.git.base.as_deref(), s.git.uncommitted, s.git.pushed), (Some("main"), 0, false));
     assert_eq!(s.git.github.as_deref(), Some("test/app"));
     assert!(s.pr.is_none());
-    let err = hub.dispatch(AppCommand::GitCommit { id, message: "  ".into() }).unwrap_err();
+    let err = hub.dispatch(AppCommand::GitCommit { id, message: "  ".into(), paths: None }).unwrap_err();
     assert!(err.to_string().contains("commit message"), "{err}");
 
     // The agent's edits; a commit message drafted from them, then committed.
@@ -182,7 +182,7 @@ fn a_chat_goes_from_edits_to_a_merged_pull_request() {
         _ => None,
     });
     assert_eq!((title.as_str(), body.as_str(), generated), ("feat(app): generated message", "What and why.", true));
-    hub.dispatch(AppCommand::GitCommit { id, message: format!("{title}\n\n{body}") }).unwrap();
+    hub.dispatch(AppCommand::GitCommit { id, message: format!("{title}\n\n{body}"), paths: None }).unwrap();
     let (level, text) = toast(&mut rx, "the commit");
     assert_eq!(level, NoticeLevel::Info, "{text}");
     assert!(text.starts_with("Committed ") && text.contains("feat(app): generated message"), "{text}");

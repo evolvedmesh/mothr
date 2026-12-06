@@ -1694,7 +1694,7 @@ impl HubApi for Hub {
                 self.broadcast(HubEvent::SessionRemoved { id });
             }
             AppCommand::RemoveWorktree { id, delete_branch, force } => self.remove_worktree(id, delete_branch, force)?,
-            AppCommand::GitCommit { id, message } => self.git_commit(id, message)?,
+            AppCommand::GitCommit { id, message, paths } => self.git_commit(id, message, paths)?,
             AppCommand::GitStartBranch { id, name } => self.git_start_branch(id, name)?,
             AppCommand::GitPush { id } => self.git_push(id)?,
             AppCommand::PrCreate { id, title, body, base, draft } => self.pr_create(id, title, body, base, draft)?,
@@ -1763,6 +1763,10 @@ impl HubApi for Hub {
 
     fn worktree_status(&self, id: SessionId) -> anyhow::Result<WorktreeStatus> {
         self.chat_worktree_status(id)
+    }
+
+    fn chat_changes(&self, id: SessionId, query: ChangesQuery<'_>) -> anyhow::Result<GitChanges> {
+        self.chat_git_changes(id, query)
     }
 
     fn list_dir(&self, project: &std::path::Path, dir: &str) -> anyhow::Result<DirListing> {

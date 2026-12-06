@@ -136,8 +136,14 @@ pub enum AppCommand {
         #[serde(default)]
         force: bool,
     },
-    /// Commit everything changed in a chat's checkout (`git add -A`, then commit) with `message`.
-    GitCommit { id: SessionId, message: String },
+    /// Commit changes in a chat's checkout with `message`: everything (`git add -A`) or, with
+    /// `paths` (relative to the checkout; a rename names both its paths), only those files.
+    GitCommit {
+        id: SessionId,
+        message: String,
+        #[serde(default)]
+        paths: Option<Vec<String>>,
+    },
     /// Make `name` a new branch from what the chat's checkout has now and switch to it. For a
     /// chat on the repo's main branch, before it commits.
     GitStartBranch { id: SessionId, name: String },
@@ -373,6 +379,14 @@ pub trait HubApi: Send + Sync + 'static {
     fn worktree_status(&self, id: SessionId) -> anyhow::Result<crate::WorktreeStatus> {
         let _ = id;
         anyhow::bail!("worktrees aren't available here")
+    }
+    /// The files that changed in a chat's checkout, read from git: a worktree against where its
+    /// branch started, else the checkout against its last commit (untracked files included).
+    /// The query says whether to include patches, to read one file only, or to list just what
+    /// isn't committed. Blocking: it starts `git`.
+    fn chat_changes(&self, id: SessionId, query: crate::ChangesQuery<'_>) -> anyhow::Result<crate::GitChanges> {
+        let _ = (id, query);
+        anyhow::bail!("a checkout's changes aren't available here")
     }
     /// List a folder of a known project (`dir` is relative, `""` for the root).
     fn list_dir(&self, project: &std::path::Path, dir: &str) -> anyhow::Result<crate::DirListing> {

@@ -31,3 +31,6 @@ mothr-terminal.workspace = true
 mothr-update.workspace = true
 mothr-artifacts.workspace = true
 semver = "1"
+
+[dev-dependencies]
+tempfile = "3"

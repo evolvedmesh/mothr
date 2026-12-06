@@ -571,15 +571,41 @@ fn hint(text: impl Into<SharedString>, tone: Hsla) -> Div {
 
 // ---- commit
 
+/// A changed file in the commit form, with whether it goes in.
+struct CommitFile {
+    file: GitFile,
+    picked: bool,
+}
+
 struct CommitForm {
     store: Entity<Store>,
     id: SessionId,
+    /// How many files the checkout says changed, until the list itself is read.
     files: usize,
+    /// The files that aren't committed; None while they are being read, or when they couldn't be.
+    list: Option<Vec<CommitFile>>,
     branch: Option<String>,
     message: Entity<TextareaState>,
     writing: bool,
     error: Option<String>,
     _sub: Subscription,
+    _read: Task<()>,
+}
+
+impl CommitForm {
+    /// The paths to commit, or None for everything (also while the list isn't there).
+    fn paths(&self) -> Option<Vec<String>> {
+        let list = self.list.as_ref()?;
+        if list.iter().all(|f| f.picked) {
+            return None;
+        }
+        // A rename goes in under both of its names.
+        Some(list.iter().filter(|f| f.picked).flat_map(|f| f.file.old_path.iter().cloned().chain([f.file.path.clone()])).collect())
+    }
+
+    fn picked(&self) -> usize {
+        self.list.as_ref().map_or(self.files, |l| l.iter().filter(|f| f.picked).count())
+    }
 }
 
 pub fn open_commit(store: Entity<Store>, id: SessionId, files: usize, branch: Option<String>, window: &mut Window, cx: &mut App) {
@@ -599,23 +625,104 @@ pub fn open_commit(store: Entity<Store>, id: SessionId, files: usize, branch: Op
             }
         });
         message.update(cx, |m, cx| m.focus(window, cx));
-        CommitForm { store: store.clone(), id, files, branch, message, writing: false, error: None, _sub: sub }
+        // The files that a commit would take, all of them ticked.
+        let hub = store.read(cx).hub.clone();
+        let read = cx.spawn(async move |this, cx| {
+            let list = cx.background_executor().spawn(async move { hub.chat_changes(id, ChangesQuery { uncommitted: true, ..Default::default() }) }).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(c) = list {
+                    this.list = Some(c.files.into_iter().map(|file| CommitFile { file, picked: true }).collect());
+                    cx.notify();
+                }
+            });
+        });
+        CommitForm { store: store.clone(), id, files, list: None, branch, message, writing: false, error: None, _sub: sub, _read: read }
     });
     open_form("Commit", 520., form, window, cx);
+}
+
+impl CommitForm {
+    /// The files with a checkbox each, and one to take or leave them all.
+    fn render_files(&self, list: &[CommitFile], cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let pal = tokens::p(cx);
+        let all = list.iter().all(|f| f.picked);
+        let mut rows = v_flex().p(sz(4.));
+        for (i, f) in list.iter().enumerate() {
+            let file = &f.file;
+            let name = file.path.rsplit('/').next().unwrap_or(&file.path).to_string();
+            let folder = file.path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
+            let (ic, color) = match file.status {
+                GitFileStatus::Added => ("file-plus", pal.success),
+                GitFileStatus::Deleted => ("file-minus", pal.danger),
+                GitFileStatus::Renamed => ("file-symlink", pal.text_muted),
+                GitFileStatus::Modified => ("file-pen", pal.text_muted),
+            };
+            rows = rows.child(
+                h_flex()
+                    .id(SharedString::from(format!("commit-file-{i}")))
+                    .h(sz(28.))
+                    .px(sz(8.))
+                    .gap(sz(8.))
+                    .items_center()
+                    .rounded(sz(tokens::radius::SM))
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(pal.surface_hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(f) = this.list.as_mut().and_then(|l| l.get_mut(i)) {
+                            f.picked = !f.picked;
+                        }
+                        cx.notify();
+                    }))
+                    .child(Checkbox::new(SharedString::from(format!("commit-pick-{i}"))).checked(f.picked))
+                    .child(icon(ic).flex_none().size(sz(13.)).text_color(color))
+                    .child(div().flex_none().max_w(relative(0.55)).truncate().text_size(sz(tokens::text::SM)).child(name))
+                    .child(div().flex_1().min_w_0().truncate().text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child(folder))
+                    .child(super::diff::stat_label(DiffStats { added: file.added, removed: file.removed }, &pal)),
+            );
+        }
+        v_flex()
+            .w_full()
+            .rounded(sz(tokens::radius::MD))
+            .border_1()
+            .border_color(pal.border)
+            .child(
+                h_flex()
+                    .id("commit-pick-all")
+                    .h(sz(30.))
+                    .px(sz(12.))
+                    .gap(sz(8.))
+                    .items_center()
+                    .cursor_pointer()
+                    .border_b_1()
+                    .border_color(pal.border)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(l) = this.list.as_mut() {
+                            l.iter_mut().for_each(|f| f.picked = !all);
+                        }
+                        cx.notify();
+                    }))
+                    .child(Checkbox::new("commit-pick-everything").checked(all))
+                    .child(div().text_size(sz(tokens::text::SM)).text_color(pal.text_muted).child("All files")),
+            )
+            .child(div().id("commit-files").max_h(sz(220.)).overflow_y_scroll().child(rows))
+    }
 }
 
 impl Render for CommitForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = tokens::p(cx);
         let id = self.id;
-        let empty = self.message.read(cx).value().trim().is_empty();
+        let picked = self.picked();
+        let nothing = picked == 0;
+        let empty = self.message.read(cx).value().trim().is_empty() || nothing;
+        let total = self.list.as_ref().map_or(self.files, Vec::len);
+        let on = self.branch.as_ref().map(|b| format!(" on {b}")).unwrap_or_default();
+        let summary = if picked == total { format!("{} will be committed{on}.", plural(picked, "changed file", "changed files")) } else { format!("{picked} of {total} files will be committed{on}.") };
         v_flex()
             .w_full()
             .gap(sz(10.))
-            .child(hint(
-                format!("{} will be committed{}.", plural(self.files, "changed file", "changed files"), self.branch.as_ref().map(|b| format!(" on {b}")).unwrap_or_default()),
-                pal.text_muted,
-            ))
+            .child(hint(summary, pal.text_muted))
+            .when_some(self.list.as_ref().filter(|l| l.len() > 1), |d, list| d.child(self.render_files(list, cx)))
             .child(div().w_full().p(sz(8.)).rounded(sz(tokens::radius::MD)).border_1().border_color(pal.border).bg(pal.surface).child(Textarea::new(&self.message).appearance(false)))
             .when_some(self.error.clone(), |d, e| d.child(hint(e, pal.warning)))
             .child(
@@ -642,7 +749,8 @@ impl Render for CommitForm {
                     .child(Button::new("commit-go").primary().label("Commit").disabled(empty).on_click(cx.listener(move |this, _, window, cx| {
                         let message = this.message.read(cx).value().to_string();
                         window.close_dialog(cx);
-                        dispatch(&this.store, AppCommand::GitCommit { id, message }, window, cx);
+                        let paths = this.paths();
+                        dispatch(&this.store, AppCommand::GitCommit { id, message, paths }, window, cx);
                     }))),
             )
     }

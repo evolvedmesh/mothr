@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod artifact;
+pub mod changes;
 pub mod config;
 pub mod diff;
 pub mod draft;
@@ -21,6 +22,7 @@ pub mod worktree;
 
 pub use agent::*;
 pub use artifact::*;
+pub use changes::*;
 pub use config::*;
 pub use diff::*;
 pub use draft::*;

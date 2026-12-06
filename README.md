@@ -271,8 +271,9 @@ background so they're ready to install.
   retitled.
 - **From a chat to a merged pull request.** A chat in a git repo has a pull request button in
   its header (and a chip, `#12 open` with a dot for its checks, once it has one). Its panel walks
-  the steps: *Commit…* (everything changed in the chat's checkout; *Write message* has a small
-  Claude model draft it from the diff, so it needs Claude Code installed), *Start a branch…*
+  the steps: *Commit…* (lists the files changed in the chat's checkout with a checkbox each, all
+  ticked, and commits only the ticked ones; *Write message* has a small Claude model draft it
+  from the diff, so it needs Claude Code installed), *Start a branch…*
   when the chat is on the repo's main branch, *Push* (`git push -u origin <branch>`) and *Create
   pull request…* (title and description drafted from the commits and diff, or from
   `.github/pull_request_template.md`; the base branch defaults to where a worktree chat started
@@ -284,7 +285,8 @@ background so they're ready to install.
   own. *Merge…* offers squash, merge commit or rebase, only what the repo allows, and asks first;
   after a merge the panel offers to remove the worktree, or to switch the checkout back to the
   base branch. Everything needs `gh` signed in (the panel shows the sign-in help otherwise);
-  the web client and the phone have the same panel.
+  the web client and the phone have the same panel (the phone lists the files with checkboxes
+  too; the web client's commit form commits everything).
 - **Resume any agent's chats.** "Resume a chat" under the new-chat box (`Ctrl+Shift+R`)
   lists the conversations every installed agent keeps on its own, newest first, with search
   and an agent filter. They include ones started in the agent's CLI, another app, or a Mothr
@@ -405,8 +407,22 @@ background so they're ready to install.
   released for Android (the iOS app builds from source on a Mac). It stays connected in the background and sends a notification when an agent needs a
   permission or an answer. Allow, Deny or an answer can be tapped right on the notification.
 - **Review agent changes.** Every file edit shows as a real line diff with syntax highlighting.
-  The **Changes** panel (the `+N −M` button in a chat's header) lists all of a chat's edits,
-  including its subagents', in unified or split view.
+  The **Changes** panel (the diff button in a chat's header) lists the chat's changes in unified
+  or split view:
+  - A chat in its own **worktree** shows every file git says differs from where its branch
+    started: edits made by scripts, formatters, code generators and shell commands, not only
+    the agent's edit tool; committed work on the branch; staged and unstaged edits; and new
+    files (ignored files stay out). Renames, deletions and mode changes are shown; binary files
+    say "binary" and aren't dumped; very large files are cut or left out. Each file says
+    whether the agent's edit tool touched it ("Agent edit") or something else did ("Other").
+    It re-reads the checkout when a turn or a tool call ends and when files in the worktree
+    change.
+  - A chat on the **main checkout** shows the agent's edits, with a switch to **All changes**
+    (the checkout against its last commit, untracked files included), which may hold your own
+    work too.
+  - Edits still waiting for your decision stay at the top with Accept and Reject; they aren't
+    on disk yet. The web client and the phone have a read-only Changes view (file, `+N −M`,
+    tap for the patch) fed by the same git data, fetched on demand.
   - When the permission mode asks before editing (Claude Code's **Manual**), the edit appears as a review card:
     nothing is written until you **Accept** it, and **Reject** tells the agent no.
     **Accept all edits** switches Claude Code to Accept edits for the rest of the chat.
@@ -590,7 +606,8 @@ The workflows' headers list the secrets they need; the `release` skill has the d
 - `cargo run -p mothr-artifacts --example export -- <document|slides|html> <file> <source|html|pdf|docx|pptx> <out>`:
   export a file without the app.
 - `MOTHR_DEV_REVIEW=accept|reject`: answer the first waiting edits from the Changes panel.
-  `MOTHR_DIFF_MODE=split` starts the panel in split view.
+  `MOTHR_DIFF_MODE=split` starts the panel in split view, `MOTHR_DEV_CHANGES=all` on "All
+  changes" for a chat on the main checkout.
 - `MOTHR_TRACE=<file>`: append every agent's raw protocol lines (Claude Code and ACP) to a file.
 - `MOTHR_PREFILL=<text>`: type text into the open chat's composer at startup.
   `MOTHR_OPEN=editor` then opens it in the prompt editor (of the open chat, or the new chat) (`MOTHR_EDITOR_LAYOUT=split|preview`),

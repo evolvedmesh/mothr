@@ -151,6 +151,10 @@ class AppModel(private val scope: CoroutineScope) {
     var prDraft: PrDraftView? by mutableStateOf(null)
         private set
 
+    /** The chat whose changes sheet is open (what git says changed in its checkout). */
+    var changesFor: String? by mutableStateOf(null)
+        private set
+
     var query by mutableStateOf("")
     var pairError: String? by mutableStateOf(null)
         private set
@@ -815,6 +819,23 @@ class AppModel(private val scope: CoroutineScope) {
         prFor = null
         prPanel = null
     }
+
+    // Changes: the files git says differ in a chat's checkout, read on demand.
+
+    fun showChanges(chatId: String) {
+        changesFor = chatId
+    }
+
+    fun hideChanges() {
+        changesFor = null
+    }
+
+    suspend fun chatChanges(chatId: String): Result<dev.mothr.client.ChangesView> = load { chatChanges(chatId) }
+
+    /** The files a commit would take: what isn't committed, even in a worktree. */
+    suspend fun uncommittedChanges(chatId: String): Result<dev.mothr.client.ChangesView> = load { chatUncommitted(chatId) }
+
+    suspend fun changePatch(chatId: String, path: String): Result<dev.mothr.client.PatchView> = load { chatChangePatch(chatId, path) }
 
     /** Run a client command off the main thread; failures become a toast. */
     fun act(onDone: (() -> Unit)? = null, block: MothrClient.() -> Unit) {

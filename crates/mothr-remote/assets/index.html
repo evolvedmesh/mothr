@@ -106,6 +106,13 @@ body.in-session #session-pane{transform:none}
 .pr-row input[type=checkbox]{margin-top:4px}
 .pr-form{display:flex;flex-direction:column;gap:8px;margin-top:10px}.pr-form .acts{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .btn.pri{background:var(--acc);color:var(--acc-fg);border-color:transparent}.pr-note{font-size:13px;color:var(--mut)}.pr-note.warn{color:var(--warn)}
+.chg-f{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:9px 2px;border-bottom:1px solid var(--line);font-size:14px}
+.chg-f .st{flex:none;width:20px;height:20px;border-radius:6px;display:grid;place-items:center;font:600 11px var(--mono);background:var(--card2);color:var(--mut)}
+.chg-f .st.added{color:var(--ok)}.chg-f .st.deleted{color:var(--crit)}
+.chg-f .nm{flex:1;min-width:0}.chg-f .nm b{font-weight:600;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.chg-f .nm .where{display:block;font-size:12px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chg-f .num{flex:none;font:12px var(--mono);display:flex;gap:6px}.num .a{color:var(--ok)}.num .d{color:var(--crit)}
+.chg-patch{margin:0 0 4px;padding:8px 0;background:var(--card2);border-radius:10px;overflow-x:auto;font:12px/1.5 var(--mono);white-space:pre}
+.chg-patch div{padding:0 10px;min-width:max-content}.chg-patch .a{background:color-mix(in srgb,var(--ok) 14%,transparent)}.chg-patch .d{background:color-mix(in srgb,var(--crit) 14%,transparent)}.chg-patch .h{color:var(--dim)}
 .wt{white-space:nowrap}.wt svg{vertical-align:-2px;margin-right:2px}.wt.gone{text-decoration:line-through}
 .st-label.needs_input{color:var(--warn)}.st-label.working,.st-label.starting{color:var(--ok)}.st-label.error{color:var(--crit)}
 #scroller{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;position:relative}
@@ -482,6 +489,7 @@ const P = {
   archive: '<path d="M3 5h18v4H3zM5 9v10h14V9M10 13h4"/>', play: '<path d="M7 5l12 7-12 7z"/>', pencil: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
   eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>', list: '<path d="M8 6h12M8 12h12M8 18h12M4 6v.01M4 12v.01M4 18v.01"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/>',
+  diff: '<path d="M6 3h8l4 4v14H6zM14 3v4h4M9 13h6M12 10v6"/>',
   pr: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="19" r="2"/><path d="M6 7v10M18 17V10a3 3 0 0 0-3-3h-4M13 4l-3 3 3 3"/>',
   branch: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-6 3-12 7"/>',
   expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>', shrink: '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>',
@@ -812,6 +820,7 @@ function onHubEvent(ev) {
       }
       mark({ list: true });
       if (S.current === ev.id) { mark({ chrome: true }); for (const id of touched) D.entries.add(id); }
+      if (CHG.id === ev.id) chgMaybe(ev.event);
       break;
     }
     case 'session_meta': {
@@ -1086,7 +1095,7 @@ function renderChrome() {
   const statusTxt = st === 'error' ? `Error${m.status.message ? ': ' + m.status.message : ''}` : statusOf(m);
   $('#shead').innerHTML = `<button class="iconbtn back" data-act="back" aria-label="Back">${ic('back')}</button>${badge(m.agent, 's', st)}
     <div class="t" data-act="m-rename" data-sid="${m.id}"><div class="t1">${esc(m.title)}</div><div class="t2">${esc(projectName(m.project))}${prChip(m)}${wtOf(m) ? ` · <span class="wt${wtOf(m).removed ? ' gone' : ''}" title="${esc(wtOf(m).path)}">${ic('branch', 'sm')}${esc(wtOf(m).removed ? 'worktree removed' : wtOf(m).branch)}</span>` : ''}${m.model ? ' · ' + esc(modelName(s.models, m.model)) : ''} · <span class="st-label ${st}">${esc(statusTxt)}</span></div></div>
-    ${termButton(m.id)}<button class="iconbtn" data-act="menu" data-sid="${m.id}" aria-label="Actions">${ic('more')}</button>`;
+    ${changesButton(m)}${termButton(m.id)}<button class="iconbtn" data-act="menu" data-sid="${m.id}" aria-label="Actions">${ic('more')}</button>`;
   const sel = $('#mode'), offered = chatModes(s), modes = offered.includes(m.permission_mode) ? offered : offered.concat([m.permission_mode]);
   const opts = modes.map((x) => `<option value="${x}"${x === m.permission_mode ? ' selected' : ''}>${esc(modeLabel(m.agent, x))}</option>`).join('');
   if (sel.dataset.html !== opts) { sel.innerHTML = opts; sel.dataset.html = opts; }
@@ -1692,8 +1701,94 @@ function onPrDraft(ev) {
 }
 const prDetails = () => { const st = S.prs.get(PRUI.id); return st && st.pr; };
 
+/* ======================= changes ======================= */
+/* What git says changed in the chat's checkout (scripts and formatters too, not only the agent's
+   edit tool), fetched on demand: patches are too big for the snapshot. */
+const CHG = { id: null, data: null, error: '', open: new Map(), timer: 0 };
+const CHG_LETTER = { added: 'A', modified: 'M', deleted: 'D', renamed: 'R' };
+const changesButton = (m) => (m.kind === 'chat' && !m.parent && !m.general ? `<button class="iconbtn" data-act="chg-open" data-sid="${m.id}" aria-label="Changes" title="Changes">${ic('diff')}</button>` : '');
+async function chgFetch(id, path) {
+  const r = await fetch(`/api/sessions/${encodeURIComponent(id)}/changes${path ? `?path=${encodeURIComponent(path)}` : ''}`, { credentials: 'same-origin', cache: 'no-store' });
+  if (r.status === 401) { checkAuth(); throw new Error('Sign in again'); }
+  const body = await r.json();
+  if (!r.ok) throw new Error(body.error || "Couldn't read the changes");
+  return body;
+}
+function chgNote(f) {
+  const bits = [];
+  if (f.old_path) bits.push(`from ${f.old_path}`);
+  if (f.untracked) bits.push('untracked');
+  if (f.binary) bits.push('binary');
+  if (f.mode) bits.push(`mode ${f.mode[0].replace(/^100/, '')} → ${f.mode[1].replace(/^100/, '')}`);
+  if (f.clipped) bits.push('too large to show in full');
+  return bits.join(' · ');
+}
+function chgPatchHtml(f, p) {
+  if (!p || p.loading) return '<div class="pr-note" style="padding:6px 2px">Loading…</div>';
+  if (p.error) return `<div class="pr-note warn" style="padding:6px 2px">${esc(p.error)}</div>`;
+  const i = p.patch.indexOf('\n@@ ');
+  if (i < 0) return `<div class="pr-note" style="padding:6px 2px">${f.binary ? 'A binary file: no lines to show.' : f.clipped ? 'Too large to show.' : 'No lines changed.'}</div>`;
+  const lines = p.patch.slice(i + 1).trimEnd().split('\n').map((l) => `<div class="${l[0] === '+' ? 'a' : l[0] === '-' ? 'd' : l[0] === '@' ? 'h' : ''}">${esc(l) || ' '}</div>`).join('');
+  return `<div class="chg-patch">${lines}</div>${f.clipped ? '<div class="pr-note" style="padding:2px">The rest of this file is cut.</div>' : ''}`;
+}
+function changesSheetHtml() {
+  const d = CHG.data, head = (sub) => `<div class="rowx" style="margin-bottom:4px"><span class="prchip">${ic('diff')}</span><b style="flex:1;min-width:0">Changes${sub ? ` <span class="pr-note" style="font-weight:400">${esc(sub)}</span>` : ''}</b><button class="iconbtn" data-act="chg-refresh" aria-label="Read the checkout again">${ic('refresh')}</button></div>`;
+  if (CHG.error) return head('') + `<div class="pr-note warn">${esc(CHG.error)}</div>`;
+  if (!d) return head('') + '<div class="pr-note">Reading the checkout…</div>';
+  const added = d.files.reduce((n, f) => n + f.added, 0), removed = d.files.reduce((n, f) => n + f.removed, 0);
+  let h = head(`vs ${d.against}`);
+  if (!d.files.length) return h + `<div class="pr-note">Nothing differs from ${esc(d.against === 'HEAD' ? 'the last commit' : d.against)} in this checkout.</div>`;
+  h += `<div class="pr-note" style="margin-bottom:6px">${plural(d.files.length + (d.omitted || 0), 'file', 'files')} · <span style="color:var(--ok)">+${added}</span> <span style="color:var(--crit)">−${removed}</span></div>`;
+  for (const f of d.files) {
+    const slash = f.path.lastIndexOf('/'), name = f.path.slice(slash + 1), dir = slash >= 0 ? f.path.slice(0, slash) : '', note = chgNote(f), open = CHG.open.has(f.path);
+    h += `<button class="chg-f" data-act="chg-file" data-p="${esc(f.path)}"><span class="st ${f.status}">${CHG_LETTER[f.status] || 'M'}</span><span class="nm"><b>${esc(name)}</b><span class="where">${esc([dir, note].filter(Boolean).join(' · '))}</span></span><span class="num">${f.added ? `<span class="a">+${f.added}</span>` : ''}${f.removed ? `<span class="d">−${f.removed}</span>` : ''}</span></button>`;
+    if (open) h += chgPatchHtml(f, CHG.open.get(f.path));
+  }
+  if (d.omitted) h += `<div class="pr-note" style="margin-top:8px">${plural(d.omitted, 'more changed file', 'more changed files')} aren't listed.</div>`;
+  return h;
+}
+function renderChangesSheet() {
+  if (!CHG.id || $('#sheet').dataset.kind !== 'changes' || !$('#sheet-wrap').classList.contains('open')) return;
+  const sc = $('#sheet').scrollTop;
+  $('#sheet').innerHTML = `<div class="grab"></div>${changesSheetHtml()}`;
+  $('#sheet').scrollTop = sc;
+}
+async function chgPatch(path) {
+  const id = CHG.id;
+  try {
+    const r = await chgFetch(id, path), f = r.files[0];
+    if (CHG.id === id && CHG.open.has(path)) CHG.open.set(path, f ? { patch: f.patch || '' } : { error: 'That file has no changes any more.' });
+  } catch (e) { if (CHG.id === id && CHG.open.has(path)) CHG.open.set(path, { error: e.message }); }
+  renderChangesSheet();
+}
+async function chgLoad() {
+  const id = CHG.id;
+  if (!id) return;
+  try {
+    const d = await chgFetch(id);
+    if (CHG.id !== id) return;
+    CHG.data = d; CHG.error = '';
+    for (const p of [...CHG.open.keys()]) { if (d.files.some((f) => f.path === p)) chgPatch(p); else CHG.open.delete(p); }
+  } catch (e) { if (CHG.id === id) CHG.error = e.message; }
+  renderChangesSheet();
+}
+/** The chat finished a tool call or a turn: read the checkout again, but not more than once in a while. */
+function chgMaybe(ev) {
+  const done = ev.event === 'status' || (ev.event === 'upsert' && ev.entry.type === 'tool' && (ev.entry.status === 'completed' || ev.entry.status === 'failed'));
+  if (!done || CHG.timer) return;
+  CHG.timer = setTimeout(() => { CHG.timer = 0; chgLoad(); }, 1200);
+}
+function openChanges(id) {
+  CHG.id = id; CHG.data = null; CHG.error = ''; CHG.open = new Map();
+  openSheet(changesSheetHtml());
+  $('#sheet').dataset.kind = 'changes';
+  chgLoad();
+}
+$('#sheet-wrap').addEventListener('transitionend', () => { if (!$('#sheet-wrap').classList.contains('open')) CHG.id = null; });
+
 /* ======================= sheet ======================= */
 function openSheet(html) {
+  $('#sheet').dataset.kind = '';
   $('#sheet').innerHTML = `<div class="grab"></div>${html}`;
   $('#sheet-wrap').classList.add('open');
 }
@@ -2191,6 +2286,16 @@ Object.assign(ACTIONS, {
   'gh-signin': () => send({ type: 'github_sign_in' }),
   'gh-grant': () => send({ type: 'github_grant_access' }),
   'gh-cancel': () => send({ type: 'github_cancel_auth' }),
+});
+/* Changes sheet actions (the sheet is above). */
+Object.assign(ACTIONS, {
+  'chg-open': (d) => openChanges(d.sid),
+  'chg-refresh': () => chgLoad(),
+  'chg-file': (d) => {
+    if (CHG.open.has(d.p)) CHG.open.delete(d.p);
+    else { CHG.open.set(d.p, { loading: true }); chgPatch(d.p); }
+    renderChangesSheet();
+  },
 });
 // The open chat keeps its checkout and pull request read while it's on screen.
 setInterval(() => {
