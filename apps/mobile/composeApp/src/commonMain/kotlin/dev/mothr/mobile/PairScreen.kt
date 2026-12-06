@@ -1,5 +1,6 @@
 package dev.mothr.mobile
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -30,7 +32,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -132,13 +140,25 @@ private fun Hint(n: String, text: String) {
     }
 }
 
-/** The flat "M" monogram (monochrome, like the desktop's logo mark). */
+/**
+ * Mothr's mark, as in the app icon (`apps/desktop/macos/icon.svg`): a dark rounded tile with the
+ * "M" monogram and its violet dot. The tile is the same in light and dark.
+ */
 @Composable
 fun Logo(sizeDp: Int) {
-    Box(
-        Modifier.size(sizeDp.dp).clip(Radius.lg).background(pal.text),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text("M", style = type.display.copy(color = pal.bg, fontSize = androidx.compose.ui.unit.TextUnit(sizeDp * 0.5f, androidx.compose.ui.unit.TextUnitType.Sp)))
+    Canvas(Modifier.size(sizeDp.dp).clip(RoundedCornerShape(percent = 22))) {
+        // The icon's 72 x 72 tile, from (18, 18) of its 108 x 108 launcher grid.
+        val k = size.width / 72f
+        fun at(x: Float, y: Float) = Offset((x - 18f) * k, (y - 18f) * k)
+        drawRect(Color(0xFF0B0C0F))
+        val m = Path().apply {
+            moveTo(at(38f, 68f).x, at(38f, 68f).y)
+            lineTo(at(38f, 40f).x, at(38f, 40f).y)
+            lineTo(at(54f, 58f).x, at(54f, 58f).y)
+            lineTo(at(70f, 40f).x, at(70f, 40f).y)
+            lineTo(at(70f, 68f).x, at(70f, 68f).y)
+        }
+        drawPath(m, Color(0xFFECECF1), style = Stroke(width = 6.5f * k, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawCircle(Color(0xFF8B7CF6), radius = 3.5f * k, center = at(54f, 72f))
     }
 }

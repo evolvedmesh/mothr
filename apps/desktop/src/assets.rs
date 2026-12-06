@@ -12,11 +12,14 @@ const LOGOS: &[(&str, &[u8])] = &[
     ("logos/hermes.svg", include_bytes!("../assets/logos/hermes.svg")),
 ];
 
+/// Mothr's own mark: the app icon (the one the macOS and Linux packages ship), served at `mothr.svg`.
+const MARK: (&str, &[u8]) = ("mothr.svg", include_bytes!("../macos/icon.svg"));
+
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if let Some((_, bytes)) = LOGOS.iter().find(|(p, _)| *p == path) {
+        if let Some((_, bytes)) = LOGOS.iter().chain([&MARK]).find(|(p, _)| *p == path) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
         gpui_kit::assets::AllAssets.load(path)
@@ -24,7 +27,7 @@ impl AssetSource for Assets {
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut out = gpui_kit::assets::AllAssets.list(path)?;
-        out.extend(LOGOS.iter().filter(|(p, _)| p.starts_with(path)).map(|(p, _)| SharedString::from(*p)));
+        out.extend(LOGOS.iter().chain([&MARK]).filter(|(p, _)| p.starts_with(path)).map(|(p, _)| SharedString::from(*p)));
         Ok(out)
     }
 }

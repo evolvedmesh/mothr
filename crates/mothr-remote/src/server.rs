@@ -23,7 +23,8 @@ use tokio::sync::{broadcast, mpsc, watch};
 const INDEX_HTML: &str = include_str!("../assets/index.html");
 const LOGIN_HTML: &str = include_str!("../assets/login.html");
 const PING_EVERY: Duration = Duration::from_secs(20);
-const ICON_SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='#16181d'/><path d='M20 44c0-9 5-16 12-16s12 7 12 16' fill='none' stroke='#D97757' stroke-width='5' stroke-linecap='round'/><circle cx='32' cy='21' r='6' fill='#e8e6e3'/><path d='M46 14v26' stroke='#e8e6e3' stroke-width='4' stroke-linecap='round'/><path d='M46 14c-5 0-7 4-7 7' fill='none' stroke='#e8e6e3' stroke-width='4' stroke-linecap='round'/></svg>";
+/// Mothr's app icon (apps/desktop/macos/icon.svg, cropped to its tile): the favicon and the installed app's icon.
+const ICON_SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='18 18 72 72'><rect x='18' y='18' width='72' height='72' rx='16.2' fill='#0B0C0F'/><path d='M38,68 L38,40 L54,58 L70,40 L70,68' fill='none' stroke='#ECECF1' stroke-width='6.5' stroke-linecap='round' stroke-linejoin='round'/><circle cx='54' cy='72' r='3.5' fill='#8B7CF6'/></svg>";
 const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
 #[derive(Clone)]
