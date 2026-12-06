@@ -463,7 +463,7 @@ impl Store {
             subs.sort_by_key(|c| (subagent_rank(&c.meta.status), std::cmp::Reverse(c.meta.created_at)));
             subs.into_iter().map(|c| self.summary(c)).collect()
         };
-        let entries: Vec<EntryView> = transcript.map(|t| t.entries.iter().map(entry_view).collect()).unwrap_or_default();
+        let entries: Vec<EntryView> = transcript.map(|t| entry_views(&t.entries)).unwrap_or_default();
         let steps = transcript.map(|t| steps_views(&t.entries, &entries)).unwrap_or_default();
         Some(ChatDetail {
             summary: self.summary(s),
@@ -856,6 +856,28 @@ pub fn steps_views(entries: &[Entry], views: &[EntryView]) -> Vec<StepsView> {
         .collect()
 }
 
+/// The views of a transcript. A permission request says what its tool call would do, so that
+/// call is `covered` (the phone doesn't show it) until the request is answered.
+pub fn entry_views(entries: &[Entry]) -> Vec<EntryView> {
+    let waiting: std::collections::HashSet<&str> = entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Permission(p) if p.resolved.is_none() => p.tool_call_id.as_deref(),
+            _ => None,
+        })
+        .collect();
+    entries
+        .iter()
+        .map(|e| {
+            let mut view = entry_view(e);
+            if let EntryView::Tool { id, covered, .. } = &mut view {
+                *covered = waiting.contains(id.as_str());
+            }
+            view
+        })
+        .collect()
+}
+
 pub fn entry_view(e: &Entry) -> EntryView {
     match e {
         Entry::User { id, text, attachments, at, .. } => EntryView::User {
@@ -909,6 +931,7 @@ pub fn entry_view(e: &Entry) -> EntryView {
                 added,
                 removed,
                 diff: (!diff.is_empty()).then_some(diff),
+                covered: false,
             }
         }
         Entry::Plan { id, items } => EntryView::Plan {
@@ -1337,6 +1360,42 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_tool_call_is_covered_while_its_permission_waits() {
+        use mothr_core::{PermissionOption, PermissionRequest, ToolCall};
+        let tool = |id: &str| {
+            Entry::Tool(ToolCall {
+                id: id.into(),
+                name: "Write".into(),
+                title: "Write TWO.md".into(),
+                kind: ToolKind::Edit,
+                status: ToolStatus::Pending,
+                input: None,
+                output: None,
+                diffs: vec![],
+                locations: vec![],
+            })
+        };
+        let perm = |resolved: Option<&str>| {
+            Entry::Permission(PermissionRequest {
+                id: "p".into(),
+                tool_call_id: Some("t1".into()),
+                title: "Write TWO.md".into(),
+                detail: None,
+                kind: ToolKind::Edit,
+                options: vec![PermissionOption { id: "y".into(), label: "Allow".into(), kind: PermissionOptionKind::AllowOnce }],
+                resolved: resolved.map(Into::into),
+                diffs: vec![],
+            })
+        };
+        let covered = |entries: &[Entry]| -> Vec<bool> {
+            entry_views(entries).iter().filter_map(|v| if let EntryView::Tool { covered, .. } = v { Some(*covered) } else { None }).collect()
+        };
+        // Only the call the request is for hides, and only until it is answered.
+        assert_eq!(covered(&[tool("t0"), tool("t1"), perm(None)]), [false, true]);
+        assert_eq!(covered(&[tool("t0"), tool("t1"), perm(Some("y"))]), [false, false]);
     }
 
     #[test]

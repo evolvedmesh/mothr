@@ -76,7 +76,7 @@ body.in-session #session-pane{transform:none}
 .kids-h{font-size:11px;opacity:.6;padding:2px 6px 4px}
 .row.kid{padding-top:6px;padding-bottom:6px}.row.kid .sd{width:8px;height:8px;border-radius:50%;flex:none;margin:0 4px}
 .sd.working,.sd.starting{background:var(--ok);animation:pulse 2s infinite}
-.sd.error{background:var(--crit)}.sd.ended{background:var(--dim)}.sd.idle{display:none}
+.sd.error{background:var(--crit)}.sd.ended{background:var(--dim)}.sd.idle{display:none}.row.kid .sd.idle{display:block;background:var(--dim)}
 .row-main{flex:1;min-width:0}
 .row-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
 .row.unread .row-title{font-weight:700}
@@ -106,7 +106,7 @@ body.in-session #session-pane{transform:none}
 .pr-row .place{font-family:var(--mono);font-size:12.5px}.pr-row .quote{color:var(--mut);font-size:13.5px;white-space:pre-wrap;max-height:4.6em;overflow:hidden}
 .pr-row input[type=checkbox]{margin-top:4px}
 .pr-form{display:flex;flex-direction:column;gap:8px;margin-top:10px}.pr-form .acts{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.btn.pri{background:var(--acc);color:var(--acc-fg);border-color:transparent}.pr-note{font-size:13px;color:var(--mut)}.pr-note.warn{color:var(--warn)}
+.btn.pri{background:var(--acc);color:var(--acc-fg);border-color:transparent}.pr-sec .lbl .btn{color:var(--fg);text-transform:none;letter-spacing:0;font-size:13px;padding:6px 12px}.pr-note{font-size:13px;color:var(--mut)}.pr-note.warn{color:var(--warn)}
 .chg-f{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:9px 2px;border-bottom:1px solid var(--line);font-size:14px}
 .chg-f .st{flex:none;width:20px;height:20px;border-radius:6px;display:grid;place-items:center;font:600 11px var(--mono);background:var(--card2);color:var(--mut)}
 .chg-f .st.added{color:var(--ok)}.chg-f .st.deleted{color:var(--crit)}
@@ -241,7 +241,8 @@ details.sub{border-top:1px solid var(--line)}
 .sel.danger{color:var(--crit)}
 .ctx{display:flex;align-items:center;gap:7px;margin-left:auto;white-space:nowrap;cursor:pointer;border-radius:9px;padding:3px 6px}
 .ctx:hover{background:var(--card2)}
-.meter{width:64px;height:5px;border-radius:9px;background:var(--card2);overflow:hidden}
+.comp-meta .iconbtn{flex:none}.comp-meta .ctx{min-width:0}.comp-meta .sel{min-width:0}
+.meter{flex:0 1 64px;width:64px;min-width:12px;height:5px;border-radius:9px;background:var(--card2);overflow:hidden}
 .meter i{display:block;height:100%;background:var(--ok);border-radius:9px;transition:width .4s var(--ease)}
 .meter.warn i{background:var(--warn)}.meter.crit i{background:var(--crit)}
 .comp-row{display:flex;align-items:flex-end;gap:8px}
@@ -276,8 +277,8 @@ details.sub{border-top:1px solid var(--line)}
 @media (min-width:700px){.sheet-wrap{align-items:center}.sheet{border-radius:22px;transform:translateY(24px) scale(.98)}.sheet .grab{display:none}.sheet{padding-top:18px}}
 .sheet h2{margin:0 0 12px;font-size:18px}
 .sheet .lbl{font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);margin:16px 0 7px}
-.menu button{display:flex;align-items:center;gap:12px;width:100%;padding:13px 6px;border-bottom:1px solid var(--line);text-align:left;font-size:15px}
-.menu button:last-child{border-bottom:0}
+.menu button,.menu a{display:flex;align-items:center;gap:12px;width:100%;padding:13px 6px;border-bottom:1px solid var(--line);text-align:left;font-size:15px;color:inherit;text-decoration:none}
+.menu button:last-child,.menu a:last-child{border-bottom:0}
 .menu button.danger{color:var(--crit)}
 .agents{display:flex;gap:8px;overflow-x:auto;padding-bottom:2px}
 .agent{flex:none;display:flex;align-items:center;gap:8px;padding:7px 12px 7px 7px;border-radius:13px;border:1px solid var(--line);background:var(--card);transition:all .15s}
@@ -1004,7 +1005,10 @@ function kidsHTML(id) {
   const kids = (S.kids && S.kids.get(id)) || [];
   if (!kids.length) return '';
   const running = kids.filter((k) => ['starting', 'working', 'needs_input'].includes(k.meta.status.state)).length;
-  return `<div class="kids"><div class="kids-h">Orchestrator · ${running}/${kids.length} subagents running</div>${kids.map((k) => {
+  // Only the live ones are listed, as on the phone: waiting on you first, then working, then idle.
+  const rank = (k) => { const st = k.meta.status.state; return st === 'needs_input' ? 0 : st === 'working' || st === 'starting' ? 1 : 2; };
+  const live = kids.filter((k) => ['starting', 'idle', 'working', 'needs_input'].includes(k.meta.status.state)).sort((a, b) => rank(a) - rank(b) || ts(b.meta.created_at) - ts(a.meta.created_at));
+  return `<div class="kids"><div class="kids-h">Orchestrator · ${running}/${kids.length} subagents running</div>${live.map((k) => {
     const st = k.meta.status.state, info = k.meta.subagent || {};
     const sub = st === 'needs_input' ? 'Needs you' : (STATUS[st] || st) + (info.tool_uses ? ` · ${info.tool_uses} tools` : '');
     return `<div class="row kid${S.current === k.meta.id ? ' active' : ''}" data-act="open" data-sid="${k.meta.id}"><span class="sd ${st}"></span><div class="row-main"><div class="row-title">${esc(k.meta.title)}</div><div class="row-sub">${esc(sub)}</div></div></div>`;
@@ -1020,9 +1024,9 @@ function sessionMenu(id) {
       <button data-act="m-rename" data-sid="${id}">${ic('pencil')} Rename</button>
       ${m.unread ? `<button data-act="m-read" data-sid="${id}">${ic('eye')} Mark as read</button>` : ''}
       ${!live ? `<button data-act="m-resume" data-sid="${id}">${ic('play')} Resume</button>` : ''}
-      ${m.remote_control && m.remote_control.url ? `<a class="btn" style="display:block;margin:8px 0" href="${esc(m.remote_control.url)}" target="_blank" rel="noopener noreferrer">Open agent remote-control link</a>` : ''}
+      ${m.remote_control && m.remote_control.url ? `<a href="${esc(m.remote_control.url)}" target="_blank" rel="noopener noreferrer">${ic('fetch')} Open agent remote-control link</a>` : ''}
       ${!m.parent && m.kind !== 'design' && !m.general ? `<button data-act="pr-open" data-sid="${id}">${ic('pr')} ${m.pr ? 'Pull request #' + m.pr.number : 'Commit, push and open a pull request'}</button>` : ''}
-      ${m.kind === 'design' && m.design_engine !== 'claude_design' && !m.parent ? `<a class="btn" style="display:block;margin:8px 0" href="/api/sessions/${esc(id)}/design" target="_blank" rel="noopener noreferrer">Open the design as a page</a>` : ''}
+      ${m.kind === 'design' && m.design_engine !== 'claude_design' && !m.parent ? `<a href="/api/sessions/${esc(id)}/design" target="_blank" rel="noopener noreferrer">${ic('fetch')} Open the design as a page</a>` : ''}
       <button data-act="m-detail">${ic('list')} ${S.compact ? 'Show every tool call' : 'Fold finished tool calls'}</button>
       ${wtLive(m) && !m.parent ? `<button data-act="m-wt-copy" data-sid="${id}">${ic('branch')} Copy worktree path</button><button data-act="m-wt-remove" data-sid="${id}">${ic('x')} Remove worktree…</button>` : ''}
       <button data-act="m-archive" data-sid="${id}">${ic('archive')} ${m.archived ? 'Unarchive' : 'Archive'}</button>

@@ -164,7 +164,7 @@ Then pair the Android emulator with `http://10.0.2.2:7979/?token=devtoken-devtok
 - **Designs:** a design made in Claude Design shows its claude.ai pages as cards that open in the
   phone's browser (`rememberOpenUrl`; claude.ai needs its own sign-in, so it isn't framed in a
   `WebView`). A design made as Mothr design files has a "Design preview" card at the top of its
-  chat: the computer's one-page HTML export (`MothrClient.designPage`) in the same `WebView`.
+  chat (also while the chat is still empty): the computer's one-page HTML export (`MothrClient.designPage`) in the same `WebView`.
   The live Storybook runs on the computer and isn't proxied. The design chat is a normal chat, so
   it stays promptable from the phone.
 - **Fonts:** Geist and Geist Mono, under the SIL OFL (`licenses/OFL-Geist.txt`). The terminal

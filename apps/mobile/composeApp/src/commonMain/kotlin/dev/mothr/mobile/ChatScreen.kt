@@ -70,6 +70,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import com.mikepenz.markdown.model.markdownPadding
 import com.mikepenz.markdown.model.rememberMarkdownState
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
@@ -387,13 +388,18 @@ private fun Transcript(model: AppModel, chat: ChatDetail) {
     }
     val entries = chat.entries
     if (entries.isEmpty()) {
-        Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
             val hint = when {
                 chat.loading -> "Loading chat…"
                 chat.summary.status == ChatStatus.STARTING -> "Starting ${chat.summary.agent.name}…"
                 else -> "Send a message to start"
             }
             Text(hint, style = type.body.copy(color = pal.textMuted))
+            // A design has its preview before the first message too.
+            if (chat.summary.designFiles && !chat.loading) {
+                Spacer(Modifier.height(24.dp))
+                DesignPreviewCard(chat.summary.id, model)
+            }
         }
         return
     }
@@ -498,7 +504,9 @@ private fun transcriptRows(entries: List<EntryView>, steps: List<StepsView>): Li
             i = end
             k++
         } else {
-            rows.add(TranscriptRow.One(entries[i]))
+            // A permission request waiting on you says what the call would do: show it instead.
+            val e = entries[i]
+            if (!(e is EntryView.Tool && e.covered)) rows.add(TranscriptRow.One(e))
             i++
         }
     }
@@ -811,6 +819,8 @@ fun MarkdownText(text: String, modifier: Modifier = Modifier) {
             codeBlock = { m -> MarkdownCodeBlock(m.content, m.node, m.typography.code) { code, language, _ -> CodeCard(code, language) } },
             codeFence = { m -> MarkdownCodeFence(m.content, m.node, m.typography.code) { code, language, _ -> CodeCard(code, language) } },
         ),
+        // The gap between blocks is what a blank line shows: lines of one paragraph sit evenly.
+        padding = markdownPadding(block = 8.dp),
         colors = markdownColor(text = p.text, codeBackground = p.codeBg, inlineCodeBackground = p.surfaceHover, dividerColor = p.border),
         typography = markdownTypography(
             h1 = t.title, h2 = t.title, h3 = t.heading, h4 = t.heading, h5 = t.label, h6 = t.label,
