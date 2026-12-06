@@ -63,7 +63,7 @@ pub enum Link {
 pub enum StartError {
     /// A hub with chats running that this version can't talk to: the user decides whether to
     /// stop it (see [`HubClient::replace`]).
-    NeedsRestart(HubInfo),
+    NeedsRestart(Box<HubInfo>),
     Failed(String),
 }
 
@@ -179,7 +179,7 @@ async fn attach(http: &reqwest::Client, options: &Options, replace_busy: bool) -
             Welcome::Connect | Welcome::ConnectOutdated => return Ok(ep),
             Welcome::Replace => {}
             Welcome::NeedsRestart if replace_busy => {}
-            Welcome::NeedsRestart => return Err(StartError::NeedsRestart(ep.info)),
+            Welcome::NeedsRestart => return Err(StartError::NeedsRestart(Box::new(ep.info))),
         }
         tracing::info!("replacing the background hub (Mothr {}, protocol {})", ep.info.version, ep.info.protocol);
         stop_hub(http, &ep).await?;
