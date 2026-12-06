@@ -34,6 +34,12 @@ merge (`commitChanges`, `startBranch`, `pushBranch`, `createPr`, `mergePr`, `fix
 `sendReviewComments`, `draftPrText`, `refreshPr`). The desktop does the work. Removing the worktree
 or switching the checkout back after a merge is done on the desktop or the web client.
 
+A chat's changes have a button in the header too (`ChangesSheet.kt`): the files git says differ in
+the chat's checkout (what scripts and formatters did too, not only the agent's edit tool), with
+`+N −M` each; tapping one fetches its patch (`chatChanges`, `chatChangePatch`). The PR sheet's
+commit form lists the files a commit would take (`chatUncommitted`) and passes the ticked ones to
+`commitChanges(chatId, message, paths)`; `paths = null` commits everything.
+
 ## Background and notifications
 
 When an agent stops to ask for a permission or to ask a question, the phone notifies you, even

@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.mothr.client.ChangedFileView
 import dev.mothr.client.PrChecksView
 import dev.mothr.client.PrDetailsView
 import dev.mothr.client.PrDraftKindView
@@ -251,18 +252,49 @@ private fun ShipSteps(model: AppModel, id: String, p: PrPanelView, withOpen: Boo
         detail = p.branch?.let { "on $it" },
         action = if (p.uncommitted > 0u) "Commit…" else null,
     ) { form = if (form == "commit") null else "commit" }
+    // The files the commit takes, all ticked until something is unticked by hand.
+    var files by remember(id) { mutableStateOf<List<ChangedFileView>>(emptyList()) }
+    var skipped by remember(id) { mutableStateOf<Set<String>>(emptySet()) }
     if (form == "commit") {
+        LaunchedEffect(id, p.uncommitted) {
+            model.uncommittedChanges(id).onSuccess { files = it.files }
+        }
+        if (files.size > 1) {
+            files.forEach { f ->
+                val on = f.path !in skipped
+                Row(
+                    Modifier.fillMaxWidth().tap { skipped = if (on) skipped + f.path else skipped - f.path }.padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        Modifier.size(18.dp).clip(Radius.sm).background(if (on) pal.text else pal.surfaceHover),
+                        contentAlignment = Alignment.Center,
+                    ) { if (on) Ico(Res.drawable.ic_check, tint = pal.bg, size = 14.dp) }
+                    ChangeBadge(f.kind)
+                    Column(Modifier.weight(1f)) {
+                        Text(f.name, style = type.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (f.folder.isNotEmpty()) Text(f.folder, style = type.caption.copy(color = pal.textFaint), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    ChangeCounts(f.added, f.removed)
+                }
+            }
+        }
         Field(message, "Commit message") { message = it }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Btn(if (writing == PrDraftKindView.COMMIT) "Writing…" else "Write it for me", enabled = writing == null) {
                 writing = PrDraftKindView.COMMIT
                 model.act { draftPrText(id, PrDraftKindView.COMMIT, true) }
             }
-            Btn("Commit", tone = Tone.Primary, enabled = message.isNotBlank()) {
+            val ticked = files.filter { it.path !in skipped }
+            Btn("Commit", tone = Tone.Primary, enabled = message.isNotBlank() && (files.size < 2 || ticked.isNotEmpty())) {
                 val m = message
+                // Everything goes in unless some files were left out; a rename goes in under both names.
+                val paths = if (skipped.none { s -> files.any { it.path == s } }) null else ticked.flatMap { listOfNotNull(it.oldPath, it.path) }
                 message = ""
                 form = null
-                model.act { commitChanges(id, m) }
+                skipped = emptySet()
+                model.act { commitChanges(id, m, paths) }
             }
         }
     }

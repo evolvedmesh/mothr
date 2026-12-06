@@ -6,6 +6,7 @@
 //! run with `--no-optional-locks`, so looking at a repo doesn't touch its index (and wake the
 //! watcher).
 
+pub mod changes;
 mod graph;
 mod run;
 pub mod ship;
@@ -13,7 +14,7 @@ mod watch;
 pub mod worktree;
 
 pub use graph::{GraphRow, Lane, layout};
-pub use watch::watch;
+pub use watch::{watch, watch_tree};
 
 use anyhow::{Context as _, Result, bail};
 use run::git;

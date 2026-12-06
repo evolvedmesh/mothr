@@ -93,6 +93,34 @@ pub fn commit_all(repo: &Path, message: &str) -> Result<String> {
     Ok(line.trim().to_string())
 }
 
+/// Commit only `paths` (relative to the checkout; a rename names both its old and new path):
+/// they are staged, and nothing else goes in, even what was staged before. The new commit's
+/// short hash and subject.
+pub fn commit_files(repo: &Path, message: &str, paths: &[String]) -> Result<String> {
+    let message = message.trim();
+    if message.is_empty() {
+        bail!("Write a commit message first");
+    }
+    if paths.is_empty() {
+        bail!("Pick at least one file to commit");
+    }
+    for p in paths {
+        crate::changes::check_path(p)?;
+    }
+    let with_paths = |head: &[&str]| -> Vec<String> { head.iter().map(|s| s.to_string()).chain(paths.iter().cloned()).collect() };
+    let run = |args: Vec<String>| git_write(repo, &args.iter().map(String::as_str).collect::<Vec<_>>());
+    // A path that is gone from both the folder and the index (the old name of a `git mv`) has
+    // nothing left to stage; the commit below still records its removal.
+    let stageable: Vec<String> = paths.iter().filter(|p| repo.join(p).symlink_metadata().is_ok() || git(repo, &["--literal-pathspecs", "ls-files", "--error-unmatch", "--", p]).is_ok()).cloned().collect();
+    if !stageable.is_empty() {
+        run(["--literal-pathspecs", "add", "-A", "--"].iter().map(|s| s.to_string()).chain(stageable).collect())?;
+    }
+    // `--only`: whatever else is staged stays out of this commit.
+    run(with_paths(&["--literal-pathspecs", "commit", "--quiet", "--only", "-m", message, "--"]))?;
+    let line = git(repo, &["log", "-1", "--format=%h %s"])?;
+    Ok(line.trim().to_string())
+}
+
 /// Publish `branch` to `origin` and make it track it.
 pub fn push(repo: &Path, branch: &str) -> Result<String> {
     check_ref(branch)?;

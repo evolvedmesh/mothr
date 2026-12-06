@@ -124,6 +124,7 @@ import dev.mothr.mobile.resources.ic_list_tree
 import dev.mothr.mobile.resources.ic_circle_alert
 import dev.mothr.mobile.resources.ic_copy
 import dev.mothr.mobile.resources.ic_corner_down_right
+import dev.mothr.mobile.resources.ic_file_diff
 import dev.mothr.mobile.resources.ic_git_pull_request
 import dev.mothr.mobile.resources.ic_globe
 import dev.mothr.mobile.resources.ic_info
@@ -228,6 +229,7 @@ private fun TopBar(model: AppModel, chat: ChatDetail?) {
             IconBtn(Res.drawable.ic_gauge, tint = pal.textMuted) { model.showUsage = true }
         }
         if (s.parentId == null && !s.design && !s.general) {
+            IconBtn(Res.drawable.ic_file_diff, tint = pal.textMuted) { model.showChanges(s.id) }
             // A chat with a pull request shows how its checks stand; the sheet has the rest.
             val tint = when (s.pr?.checks) {
                 PrChecksView.FAILING -> pal.danger
@@ -735,8 +737,8 @@ private fun CodeBlock(text: String) {
 }
 
 @Composable
-private fun DiffBlock(diff: String) {
-    Column(Modifier.fillMaxWidth().background(pal.codeBg).heightIn(max = 360.dp).horizontalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
+internal fun DiffBlock(diff: String, maxHeight: Dp = 360.dp) {
+    Column(Modifier.fillMaxWidth().background(pal.codeBg).heightIn(max = maxHeight).horizontalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
         diff.lineSequence().filter { it.isNotEmpty() }.forEach { line ->
             val (fg, bg) = when (line.first()) {
                 '+' -> pal.success to pal.success.copy(alpha = 0.08f)

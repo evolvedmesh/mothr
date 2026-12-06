@@ -28,7 +28,7 @@ Jump straight to what you changed instead of clicking there:
 | `MOTHR_DEV_PROMPT="<agent_id>\|<mode>\|<model>\|<chat\|design\|worktree>\|<prompt>"` | start a real chat in the current directory (`worktree`: in a git worktree of it) |
 | `MOTHR_OPEN=newchat` | the new-chat box with the current directory as its repo |
 | `MOTHR_PREFILL=<text>` | type into the open chat's composer |
-| `MOTHR_DEV_REVIEW=accept\|reject`, `MOTHR_DIFF_MODE=split` | drive the Changes panel |
+| `MOTHR_DEV_REVIEW=accept\|reject`, `MOTHR_DIFF_MODE=split`, `MOTHR_DEV_CHANGES=all` | drive the Changes panel |
 | `MOTHR_DESIGN_PAGE=…`, `MOTHR_DESIGN_EXPORT=menu\|html\|storybook`, `MOTHR_EXPORT_DIR=<dir>` | Design mode |
 | `MOTHR_TRACE=<file>` | append every agent protocol line (Claude Code and ACP) to a file |
 

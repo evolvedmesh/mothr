@@ -126,11 +126,24 @@ impl Hub {
 
     // ------------------------------------------------------------------ commit and push
 
-    pub(crate) fn git_commit(&self, id: SessionId, message: String) -> anyhow::Result<()> {
+    pub(crate) fn git_commit(&self, id: SessionId, message: String, paths: Option<Vec<String>>) -> anyhow::Result<()> {
         let t = self.pr_target(id)?;
         anyhow::ensure!(!message.trim().is_empty(), "Write a commit message first");
         let busy = self.pr_begin(id)?;
-        self.pr_run(id, busy, move |_| ship::commit_all(&t.cwd, &message).map(|done| format!("Committed {done}")))
+        self.pr_run(id, busy, move |_| {
+            let done = match &paths {
+                Some(paths) => ship::commit_files(&t.cwd, &message, paths)?,
+                None => ship::commit_all(&t.cwd, &message)?,
+            };
+            Ok(format!("Committed {done}"))
+        })
+    }
+
+    /// What differs in the chat's checkout, read from git (see [`HubApi::chat_changes`]).
+    pub(crate) fn chat_git_changes(&self, id: SessionId, query: ChangesQuery<'_>) -> anyhow::Result<GitChanges> {
+        let t = self.pr_target(id)?;
+        let base = t.meta.worktree.as_ref().map(|w| w.base.as_str()).filter(|_| !query.uncommitted);
+        mothr_git::changes::changes(&t.cwd, base, mothr_git::changes::Options { patches: query.patches, only: query.only })
     }
 
     pub(crate) fn git_start_branch(&self, id: SessionId, name: String) -> anyhow::Result<()> {

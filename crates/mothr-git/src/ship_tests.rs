@@ -95,6 +95,40 @@ fn switching_back_pulls_and_refuses_with_changes() {
 }
 
 #[test]
+fn only_the_picked_files_are_committed() {
+    let (_t, repo) = repo();
+    std::fs::write(repo.join("gone.txt"), "x\n").unwrap();
+    std::fs::write(repo.join("moved.txt"), "keep me\nand me\n").unwrap();
+    git_in(&repo, &["add", "-A"]);
+    git_in(&repo, &["commit", "-m", "more files"]);
+
+    std::fs::write(repo.join("a.txt"), "one\nchanged\n").unwrap(); // picked, tracked
+    std::fs::write(repo.join("new.txt"), "new\n").unwrap(); // picked, untracked
+    std::fs::remove_file(repo.join("gone.txt")).unwrap(); // picked, deleted
+    git_in(&repo, &["mv", "moved.txt", "renamed.txt"]); // picked, under both names
+    std::fs::write(repo.join("staged.txt"), "staged earlier\n").unwrap(); // not picked, but staged
+    git_in(&repo, &["add", "staged.txt"]);
+    std::fs::write(repo.join("other.txt"), "other\n").unwrap(); // not picked
+
+    assert!(commit_files(&repo, "msg", &[]).is_err());
+    assert!(commit_files(&repo, " ", &["a.txt".into()]).is_err());
+    assert!(commit_files(&repo, "msg", &["../outside".into()]).is_err());
+    assert!(commit_files(&repo, "msg", &["/etc/passwd".into()]).is_err());
+
+    let picked: Vec<String> = ["a.txt", "new.txt", "gone.txt", "moved.txt", "renamed.txt"].map(String::from).to_vec();
+    let done = commit_files(&repo, "fix: some of it", &picked).unwrap();
+    assert!(done.ends_with("fix: some of it"), "{done}");
+
+    let in_commit = git(&repo, &["show", "--name-status", "--format=", "HEAD"]).unwrap();
+    for want in ["a.txt", "new.txt", "gone.txt", "renamed.txt"] {
+        assert!(in_commit.contains(want), "{want} missing from:\n{in_commit}");
+    }
+    assert!(!in_commit.contains("staged.txt") && !in_commit.contains("other.txt"), "{in_commit}");
+    // What wasn't picked is still waiting.
+    assert_eq!(uncommitted_count(&repo), 2);
+}
+
+#[test]
 fn clip_cuts_at_a_line_and_a_char_boundary() {
     assert_eq!(clip("short", 10), "short");
     assert_eq!(clip("one\ntwo\nthree", 9), "one\ntwo\n[…cut]");

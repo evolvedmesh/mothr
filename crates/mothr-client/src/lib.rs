@@ -13,12 +13,14 @@ uniffi::setup_scaffolding!();
 mod update;
 pub use update::{AppUpdate, check_app_update, download_app_update};
 
+mod changes;
 pub mod model;
 mod pairing;
 mod pr;
 mod socket;
 mod views;
 
+pub use changes::*;
 pub use pairing::Pairing;
 pub use pr::*;
 pub use views::*;
@@ -663,10 +665,34 @@ impl MothrClient {
         self.command(&AppCommand::PrDraft { id, what, generate }).map(|_| ())
     }
 
-    /// Commit everything changed in the chat's checkout.
-    pub fn commit_changes(&self, chat_id: String, message: String) -> Result<(), ClientError> {
+    /// Commit changes in the chat's checkout: the files in `paths` (a rename lists both of its
+    /// paths), or everything when `paths` is None.
+    pub fn commit_changes(&self, chat_id: String, message: String, paths: Option<Vec<String>>) -> Result<(), ClientError> {
         let id = parse_id(&chat_id)?;
-        self.command(&AppCommand::GitCommit { id, message }).map(|_| ())
+        self.command(&AppCommand::GitCommit { id, message, paths }).map(|_| ())
+    }
+
+    /// The files that changed in the chat's checkout, read from git on the desktop (what a
+    /// script or formatter did too, not only the agent's edit tool): the checkout's own
+    /// worktree against where its branch started, else the checkout against its last commit.
+    pub fn chat_changes(&self, chat_id: String) -> Result<ChangesView, ClientError> {
+        let id = parse_id(&chat_id)?;
+        let changes: mothr_core::GitChanges = self.get(&format!("/api/sessions/{id}/changes"), &[])?;
+        Ok(changes_view(changes))
+    }
+
+    /// Only the files a commit would take: what isn't committed yet, even in a worktree.
+    pub fn chat_uncommitted(&self, chat_id: String) -> Result<ChangesView, ClientError> {
+        let id = parse_id(&chat_id)?;
+        let changes: mothr_core::GitChanges = self.get(&format!("/api/sessions/{id}/changes"), &[("uncommitted", "true")])?;
+        Ok(changes_view(changes))
+    }
+
+    /// One changed file of the chat's checkout with its patch (`path` as [`ChangedFileView::path`]).
+    pub fn chat_change_patch(&self, chat_id: String, path: String) -> Result<PatchView, ClientError> {
+        let id = parse_id(&chat_id)?;
+        let changes: mothr_core::GitChanges = self.get(&format!("/api/sessions/{id}/changes"), &[("path", &path)])?;
+        changes.files.into_iter().next().map(patch_view).ok_or_else(|| ClientError::Rejected { reason: "That file has no changes any more".into() })
     }
 
     /// Start a branch from the checkout and switch to it.
