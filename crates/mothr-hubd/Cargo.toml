@@ -1,0 +1,35 @@
+[package]
+name = "mothr-hubd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Mothr's background hub: the chats, agents, terminals and remote server in a process of their own, so they keep running when the desktop app closes."
+
+[lib]
+name = "mothr_hubd"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mothr-hubd"
+path = "src/main.rs"
+
+[dependencies]
+mothr-core.workspace = true
+mothr-hub.workspace = true
+mothr-remote.workspace = true
+mothr-terminal.workspace = true
+axum.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+futures.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+parking_lot.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+mothr-client.workspace = true
+reqwest.workspace = true

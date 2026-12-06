@@ -1,14 +1,14 @@
-//! UI-side mirror of the hub, kept in sync from the hub's broadcast stream.
+//! UI-side mirror of the hub, kept in sync from what the background hub sends.
 
 use gpui_kit::*;
+use mothr_client::local::{Feed, HubClient, Link};
 use mothr_core::*;
-use mothr_hub::Hub;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::mpsc::UnboundedReceiver;
 
 pub struct Store {
-    pub hub: Arc<Hub>,
+    pub hub: Arc<HubClient>,
     pub sessions: Vec<SessionState>,
     pub agents: Vec<AgentInstall>,
     pub agents_scanned: bool,
@@ -60,22 +60,18 @@ pub enum StoreEvent {
 impl EventEmitter<StoreEvent> for Store {}
 
 impl Store {
-    pub fn new(hub: Arc<Hub>, cx: &mut Context<Self>) -> Self {
-        let (snap, mut rx) = hub.snapshot_and_subscribe();
+    /// `snap` is the first snapshot of `feed`, which carries what follows.
+    pub fn new(hub: Arc<HubClient>, snap: HubSnapshot, mut feed: UnboundedReceiver<Feed>, cx: &mut Context<Self>) -> Self {
         let task = cx.spawn(async move |this, cx| {
-            loop {
-                match rx.recv().await {
-                    Ok(event) => {
-                        if this.update(cx, |s, cx| s.on_event(event, cx)).is_err() {
-                            break;
-                        }
-                    }
-                    Err(RecvError::Lagged(_)) => {
-                        if this.update(cx, |s, cx| s.resync(cx)).is_err() {
-                            break;
-                        }
-                    }
-                    Err(RecvError::Closed) => break,
+            while let Some(item) = feed.recv().await {
+                let alive = match item {
+                    Feed::Event(event) => this.update(cx, |s, cx| s.on_event(*event, cx)),
+                    // The hub says to start over (we fell behind, or it came back).
+                    Feed::Snapshot(snap) => this.update(cx, |s, cx| s.resync(*snap, cx)),
+                    Feed::Link(link) => this.update(cx, |s, cx| s.on_link(link, cx)),
+                };
+                if alive.is_err() {
+                    break;
                 }
             }
         });
@@ -101,7 +97,7 @@ impl Store {
             _task: task,
         };
         store.apply_snapshot(snap);
-        let n = store.hub.projects().len();
+        let n = store.hub.info().project_count;
         if n > 0 {
             store.project_count = Some(n);
         }
@@ -128,18 +124,27 @@ impl Store {
         self.pull_requests = snap.pull_requests.into_iter().map(|p| (p.chat, p)).collect();
     }
 
-    fn resync(&mut self, cx: &mut Context<Self>) {
-        let snap = self.hub.snapshot();
+    fn resync(&mut self, snap: HubSnapshot, cx: &mut Context<Self>) {
         self.apply_snapshot(snap);
         cx.emit(StoreEvent::Changed);
         cx.emit(StoreEvent::Drafts);
         cx.notify();
     }
 
+    fn on_link(&mut self, link: Link, cx: &mut Context<Self>) {
+        match link {
+            Link::Lost(why) => {
+                tracing::warn!("lost the background hub: {why}");
+                cx.emit(StoreEvent::Toast(NoticeLevel::Warning, "Lost the background hub. Reconnecting…".into()));
+            }
+            Link::Back => cx.emit(StoreEvent::Toast(NoticeLevel::Info, "Reconnected to the background hub".into())),
+        }
+    }
+
     fn on_event(&mut self, event: HubEvent, cx: &mut Context<Self>) {
         match event {
-            // The desktop reads the settings from the hub when it draws.
-            HubEvent::NewChatModes { .. } => {}
+            // The desktop reads the settings from the hub link when it draws, which has them already.
+            HubEvent::NewChatModes { .. } | HubEvent::Settings { .. } => {}
             HubEvent::SessionCreated { state } => {
                 let id = state.meta.id;
                 self.sessions.retain(|s| s.meta.id != id);
@@ -250,8 +255,8 @@ impl Store {
                 self.drafts.retain(|d| d.id != id);
                 cx.emit(StoreEvent::DraftRemoved(id));
             }
-            // Terminal views watch their terminal in the hub directly; these are for remote
-            // clients. Don't re-render the whole app for every burst of shell output.
+            // Terminal views follow their shell's raw bytes; these are for remote clients.
+            // Don't re-render the whole app for every burst of shell output.
             HubEvent::Terminal { .. } | HubEvent::TerminalClosed { .. } => return,
         }
         cx.notify();

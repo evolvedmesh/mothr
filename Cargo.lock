@@ -4558,12 +4558,13 @@ dependencies = [
  "chrono",
  "gpui-kit",
  "mothr-artifacts",
+ "mothr-client",
  "mothr-core",
  "mothr-design",
  "mothr-git",
- "mothr-hub",
  "mothr-projects",
  "mothr-remote",
+ "mothr-skills",
  "mothr-terminal",
  "mothr-update",
  "notify",
@@ -4624,6 +4625,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "dirs 6.0.0",
+ "libc",
  "serde",
  "serde_json",
  "similar",
@@ -4698,6 +4700,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "mothr-hubd"
+version = "0.4.1"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "futures",
+ "mothr-client",
+ "mothr-core",
+ "mothr-hub",
+ "mothr-remote",
+ "mothr-terminal",
+ "parking_lot",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "mothr-projects"
 version = "0.4.1"
 dependencies = [
@@ -4765,6 +4790,8 @@ dependencies = [
  "anyhow",
  "mothr-core",
  "parking_lot",
+ "polling",
+ "serde",
  "tokio",
  "tracing",
 ]

@@ -35,15 +35,21 @@ pub struct AppState {
     pub shutdown: watch::Receiver<bool>,
     /// This computer's name, so a phone paired with several can tell them apart.
     pub computer: Option<Arc<str>>,
+    /// The desktop app's own connection (see [`crate::LocalServer`]) rather than a phone's: it
+    /// also gets what is for this computer's user only (the settings).
+    pub admin: bool,
 }
 
-pub fn router(state: AppState) -> Router {
+/// The routes: the API a phone or the web client uses, and `extra` ones (with the same
+/// authentication) for whoever embeds the server.
+pub fn router(state: AppState, extra: Router<AppState>) -> Router {
     let api = Router::new()
         .route("/api/snapshot", get(snapshot))
         .route("/api/sessions/{id}", get(session))
         .route("/api/sessions/{id}/worktree", get(worktree_status))
         .route("/api/sessions/{id}/changes", get(chat_changes))
         .route("/api/projects", get(projects))
+        .route("/api/past_chats", get(past_chats))
         .route("/api/projects/files", get(project_files))
         .route("/api/projects/file", get(project_file))
         .route("/api/projects/find", get(project_find))
@@ -51,6 +57,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sessions/{id}/artifacts/{entry}", get(artifact))
         .route("/api/command", post(command))
         .route("/api/ws", get(ws_upgrade))
+        .merge(extra)
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
     Router::new()
         .route("/", get(index))
@@ -234,13 +241,27 @@ struct ChangesParams {
     /// Only what isn't committed.
     #[serde(default)]
     uncommitted: bool,
+    /// The list with every file's patch (one file's patch is `path`).
+    #[serde(default)]
+    patches: bool,
 }
 
 /// The files changed in a chat's checkout, read from git: the list with counts, or one file with
 /// its patch. Fetched on demand: patches are too big for a snapshot.
 async fn chat_changes(State(st): State<AppState>, Path(id): Path<SessionId>, Query(q): Query<ChangesParams>) -> Response {
     let hub = st.hub.clone();
-    browse(move || hub.chat_changes(id, ChangesQuery { patches: q.path.is_some(), only: q.path.as_deref(), uncommitted: q.uncommitted })).await
+    browse(move || hub.chat_changes(id, ChangesQuery { patches: q.patches || q.path.is_some(), only: q.path.as_deref(), uncommitted: q.uncommitted })).await
+}
+
+#[derive(Deserialize)]
+struct PastChatsQuery {
+    agent: mothr_core::AgentKind,
+}
+
+/// The conversations an agent keeps on its own.
+async fn past_chats(State(st): State<AppState>, Query(q): Query<PastChatsQuery>) -> Response {
+    let hub = st.hub.clone();
+    browse(move || hub.past_chats(q.agent)).await
 }
 
 /// Serve a stored image (agent output or pasted screenshot) by file name. Only raster files
@@ -584,6 +605,8 @@ async fn client_loop(st: AppState, socket: WebSocket, on_demand: bool) {
     'connected: loop {
         let outgoing = tokio::select! {
             ev = events.recv() => match ev {
+                // The settings are for the desktop's own connection: they hold the remote token.
+                Ok(HubEvent::Settings { .. }) if !st.admin => continue,
                 Ok(ev) => vec![event_msg(ev, on_demand)],
                 Err(broadcast::error::RecvError::Lagged(n)) => {
                     tracing::debug!("remote client lagged by {n} events; resending snapshot");

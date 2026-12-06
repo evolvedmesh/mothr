@@ -96,7 +96,7 @@ jobs:
         run: |
           $src = Join-Path $env:RUNNER_TEMP "mothr_0.0.0-dev.1_windows_x64"
           New-Item -ItemType Directory -Force "$src\licenses" | Out-Null
-          foreach ($f in "mothr.exe", "LICENSE.txt", "licenses\OFL-Geist.txt") { Set-Content (Join-Path $src $f) "placeholder" }
+          foreach ($f in "mothr.exe", "mothr-hubd.exe", "LICENSE.txt", "licenses\OFL-Geist.txt") { Set-Content (Join-Path $src $f) "placeholder" }
           ./apps/desktop/windows/build-installer.ps1 -Version 0.0.0-dev.1 -Source $src -OutDir $env:RUNNER_TEMP
 
   # Same lint for macOS (Apple silicon), and the app bundle and disk image build. Only for pull
@@ -129,6 +129,7 @@ jobs:
       - name: bundle
         run: |
           echo 'int main(void) { return 0; }' | cc -x c - -o "$RUNNER_TEMP/mothr"
+          cp "$RUNNER_TEMP/mothr" "$RUNNER_TEMP/mothr-hubd"
           apps/desktop/macos/bundle.sh 0.0.0-dev.1 arm64 "$RUNNER_TEMP/mothr" "$RUNNER_TEMP/out"
           hdiutil imageinfo "$RUNNER_TEMP/out/mothr_0.0.0-dev.1_macos_arm64.dmg" >/dev/null
           tar -tzf "$RUNNER_TEMP/out/mothr_0.0.0-dev.1_macos_arm64.tar.gz"

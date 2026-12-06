@@ -35,7 +35,7 @@ use gpui_kit::*;
 use super::tokens::sz;
 use gpui_kit::prelude::FluentBuilder as _;
 use mothr_core::*;
-use mothr_hub::Hub;
+use mothr_client::local::{Feed, HubClient};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -138,8 +138,8 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub fn new(hub: Arc<Hub>, remote: RemoteController, updater: Entity<Updater>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let store = cx.new(|cx| Store::new(hub, cx));
+    pub fn new(hub: Arc<HubClient>, snapshot: HubSnapshot, feed: tokio::sync::mpsc::UnboundedReceiver<Feed>, remote: RemoteController, updater: Entity<Updater>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let store = cx.new(|cx| Store::new(hub, snapshot, feed, cx));
         let sidebar = cx.new(|cx| Sidebar::new(store.clone(), window, cx));
         // Drafts kept from before: the newest is the box on screen, the others wait in the sidebar.
         let mut saved = store.read(cx).drafts.clone().into_iter();
@@ -195,10 +195,18 @@ impl Workspace {
         for h in &aside {
             subs.push(Self::watch_home(h, window, cx));
         }
-        // Whatever is still waiting to be saved is saved before the app goes.
+        // Whatever is still waiting to be saved is saved before the app goes. The background hub
+        // and its chats carry on, or stop with the app, as the setting says.
         subs.push(cx.on_app_quit(|this, cx| {
             for h in this.drafts.clone().into_iter().chain(std::iter::once(this.home.clone())) {
                 h.update(cx, |h, cx| h.flush(cx));
+            }
+            let store = this.store.read(cx);
+            let keep = store.hub.settings().keep_chats_running;
+            let busy = store.sessions.iter().filter(|s| s.meta.parent.is_none() && s.meta.status.is_busy()).count();
+            store.hub.quit(keep);
+            if keep && busy > 0 {
+                crate::hub_link::say_chats_keep_running(busy);
             }
             async {}
         }));
@@ -326,8 +334,7 @@ impl Workspace {
                         if own_folder {
                             let _ = this.store.read(cx).hub.dispatch(AppCommand::TerminalClose { id: draft });
                         } else if let Some(chat) = this.chats.get(id).cloned() {
-                            this.store.read(cx).hub.rekey_terminal(draft, *id);
-                            term.update(cx, |t, _| t.adopted());
+                            term.update(cx, |t, _| t.adopted(*id));
                             chat.update(cx, |c, cx| c.adopt_terminal(term, open, window, cx));
                         }
                     }
@@ -495,7 +502,15 @@ impl Workspace {
     /// Developer hooks for screenshots / smoke tests:
     /// `MOTHR_OPEN=settings|picker|resume|terminal|latest|changes|designs|design|projects|project:<path>[:<file>[:full]]` and
     /// `MOTHR_DEV_PROMPT="<agent_id>|<mode>|<model>|<chat|design>|<prompt>"` (project = cwd).
+    /// `MOTHR_DEV_QUIT_MS=<n>` quits the app (as Ctrl+Q does) after that long.
     fn dev_hooks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ms) = std::env::var("MOTHR_DEV_QUIT_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(Duration::from_millis(ms)).await;
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        }
         let open = std::env::var("MOTHR_OPEN").ok();
         let prompt = std::env::var("MOTHR_DEV_PROMPT").ok();
         if open.is_none() && prompt.is_none() {
@@ -1000,7 +1015,7 @@ impl Workspace {
             Some(p) if p.starts_with("resume:") => {
                 let mut parts = p.splitn(3, ':').skip(1);
                 let (Some(agent), Some(sid)) = (parts.next().and_then(AgentKind::from_id), parts.next()) else { return };
-                let chat = mothr_core::HubApi::past_chats(&*this.store.read(cx).hub, agent).ok().and_then(|cs| cs.into_iter().find(|c| c.id == sid));
+                let chat = this.store.read(cx).hub.past_chats(agent).ok().and_then(|cs| cs.into_iter().find(|c| c.id == sid));
                 if let Some(chat) = chat {
                     let cmd = AppCommand::ResumePast { agent, agent_session_id: chat.id, project: chat.cwd, title: Some(chat.title), workspace: None };
                     if let Some(id) = this.store.update(cx, |s, cx| s.dispatch(cmd, window, cx)) {
@@ -1035,7 +1050,7 @@ impl Workspace {
                 let path = PathBuf::from(parts.next().unwrap_or_default());
                 let file = parts.next().map(str::to_string).filter(|f| !f.is_empty());
                 let full = parts.next() == Some("full");
-                let project = this.store.read(cx).hub.projects().get(&path).unwrap_or_else(|| ProjectRef::from_path(path));
+                let project = this.store.read(cx).hub.project(&path).unwrap_or_else(|| ProjectRef::from_path(path));
                 this.open_project(project, window, cx);
                 this.projects.update(cx, |pp, cx| pp.dev_open(file, full, window, cx));
             }

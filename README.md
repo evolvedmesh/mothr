@@ -398,6 +398,15 @@ background so they're ready to install.
     every account's windows and reset times; click to pin the card open.
 - **Claude Remote Control.** A per-chat toggle that hands the session to claude.ai / the Claude
   app.
+- **Chats keep running when you close Mothr.** The chats, their agents, the terminals and the
+  Remote server live in a small background process (`mothr-hubd`) that the app starts and
+  connects to. Quit or close the window and the chats carry on (a notification says how many);
+  open Mothr again and it picks them up live, with the whole transcript. A **paired phone keeps
+  working while the desktop is closed**. The hub exits by itself a few minutes after the last
+  chat is done, when no app is connected and Remote is off. Settings → Background hub has
+  "Keep chats running after Mothr closes" (turn it off and quitting stops everything, as closing
+  an app does), the hub's start time and work, **Stop background chats** and **Restart hub**. Its
+  log is `hub.log` in the data folder. One hub runs per `MOTHR_HOME`.
 - **Mothr Remote.** Controls the whole app from a phone or another computer. It's a
   token-protected web client (installable as a PWA) with live streaming, approvals, answers,
   new chats and each chat's terminal (your shell on the computer, in the chat's repo). It can
@@ -500,8 +509,12 @@ crates/
   mothr-skills     skill library: installs from GitHub, git, links and folders; skills.sh search
   mothr-terminal   terminals beside chats: the user's shell on a pty (alacritty_terminal), shared
                    by the desktop view and remote clients
-  mothr-remote     axum server + embedded web client, tunnels, QR
-  mothr-client     remote-API client shared with the mobile app (UniFFI)
+  mothr-remote     axum server + embedded web client, tunnels, QR; the hub's own endpoint for
+                   the desktop app
+  mothr-hubd       the background hub: `mothr-hubd` runs the hub and the remote server in a
+                   process of its own (no GPU or display libraries needed)
+  mothr-client     remote-API client shared with the mobile app (UniFFI); `local` is the
+                   desktop app's link to the background hub
   mothr-update     updates: newest GitHub release, checksum-verified downloads, install layouts
   mothr-artifacts  what agents make: slide format, Markdown to PDF / Word / PowerPoint / HTML
   mothr-webview    `mothr-webview`: one page in a window of its own (wry; `--features window`)
@@ -537,7 +550,10 @@ bun run lint                   # clippy -D warnings + mobile lint
 ```
 
 Plain Cargo works too: `cargo run --release` builds and launches `mothr`, and
-`cargo test --workspace` runs the Rust tests. The mobile app's own build steps are in
+`cargo test --workspace` runs the Rust tests. The app starts the background hub from the program
+next to it, `mothr-hubd`: a debug `cargo run` builds that too before it connects (set
+`MOTHR_HUB_NO_BUILD=1` to skip, or `MOTHR_HUBD=<path>` to use another), and a release build
+needs `cargo build --release -p mothr-app -p mothr-hubd`. The mobile app's own build steps are in
 [apps/mobile/README.md](apps/mobile/README.md).
 
 Linux needs Rust (stable) and GPUI's system libraries. On Ubuntu/Debian:
@@ -588,7 +604,11 @@ The workflows' headers list the secrets they need; the `release` skill has the d
 
 ### Developer hooks
 
-- `MOTHR_HOME=<dir>`: isolated config and data.
+- `MOTHR_HOME=<dir>`: isolated config and data, and its own background hub. The hub outlives the
+  app: stop it with Settings → Background hub → Restart hub, `kill $(sed -n 's/.*"pid": *\([0-9]*\).*/\1/p' <dir>/data/hub.json)`,
+  or leave it to exit when idle. `MOTHR_HUB_IDLE_SECS=<n>` changes how long that takes,
+  `MOTHR_HUB_LOG=stderr` runs `mothr-hubd` logging to the terminal.
+- `MOTHR_DEV_QUIT_MS=<n>`: quit the app after `n` ms, as Ctrl+Q does (to try what quitting leaves running).
 - `MOTHR_DEV_ACTIONS=open`: start the GitHub Actions popovers open (for screenshots).
 - `MOTHR_DEV_GRAPH=select|cleanup|switch:<branch>`: the git graph selects a commit and its first
   file, shows what Clean up would offer, or switches branch as a double-click does, when it opens (`MOTHR_OPEN=graph`, or `project:<path>:@graph`).

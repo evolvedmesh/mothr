@@ -13,7 +13,8 @@ path = "src/main.rs"
 # syntect highlights code in chat replies and diffs.
 gpui-kit = { workspace = true, features = ["syntect"] }
 mothr-core.workspace = true
-mothr-hub.workspace = true
+mothr-client.workspace = true
+mothr-skills.workspace = true
 mothr-projects.workspace = true
 mothr-design.workspace = true
 mothr-git.workspace = true

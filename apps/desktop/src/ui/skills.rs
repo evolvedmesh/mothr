@@ -18,7 +18,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use mothr_core::*;
-use mothr_hub::{POPULAR_SKILLS, SkillCatalog};
+use mothr_skills::{POPULAR as POPULAR_SKILLS, SkillCatalog};
 use std::collections::HashMap;
 use std::time::Duration;
 

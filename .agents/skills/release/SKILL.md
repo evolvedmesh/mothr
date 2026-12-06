@@ -74,8 +74,9 @@ hotfix/0.2.2 (cut from main by Prepare release, kind hotfix) ──PR──▶ m
 - **build.yml** (called by the three above): checks out `ref`, runs `scripts/set-version.sh
   <version>` (a no-op on a release tag), builds and uploads each platform's files as workflow
   artifacts for the caller's publish job:
-   - `mothr_<v>_linux_x64.tar.gz`: `cargo build --release --locked -p mothr-app` on
-     ubuntu-24.04 (glibc 2.39+), with the `.desktop` entry and license files.
+   - `mothr_<v>_linux_x64.tar.gz`: `cargo build --release --locked -p mothr-app -p mothr-hubd`
+     on ubuntu-24.04 (glibc 2.39+), with `mothr-hubd` (the background hub, next to `mothr` in
+     every layout: the app starts it from there), the `.desktop` entry and license files.
    - `mothr_<v>_windows_x64.zip`: the same build on `windows-2025` (MSVC), one folder
      `mothr_<v>_windows_x64/` with `mothr.exe`, `LICENSE.txt` and `licenses/`. It must build on
      Windows: GPUI's build script compiles its HLSL shaders with the SDK's `fxc.exe` only on a
@@ -185,8 +186,11 @@ Users get releases these ways, all from the same GitHub release and all checked 
   `mothr.exe` to `mothr.exe.<n>.old` (Windows allows that), moves the new one in, and writes
   the version to `install.json` and the Apps & features entry. "Restart" starts the new exe
   with `MOTHR_WAIT_PID`, which waits for the old one to exit (`update::wait_for_previous`);
-  each start deletes the `.old` files (`Install::clean_up`). The portable zip has no marker
-  and only links the installer.
+  each start deletes the `.old` files (`Install::clean_up`). The background hub
+  (`mothr-hubd.exe`) can still be running then and Windows won't let a running exe be
+  overwritten, so it is renamed aside the same way; the running hub carries on from its old
+  file, and the next start replaces an idle hub of another version (`mothr_core::welcome`).
+  The portable zip has no marker and only links the installer.
 - macOS (`Layout::Bundle`): no marker. Any `<name>.app/Contents/MacOS/mothr` whose bundle and
   folder are writable updates itself (Mac apps are installed by copying), so a copy dragged
   from the disk image updates like one from `install.sh`; one on the disk image, in a

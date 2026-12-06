@@ -202,8 +202,7 @@ impl ProjectsPage {
                 && let Some(path) = paths.into_iter().next()
             {
                 let _ = this.update_in(cx, |this, window, cx| {
-                    let idx = this.store.read(cx).hub.projects().clone();
-                    let p = idx.add_manual(path.clone()).unwrap_or_else(|| ProjectRef::from_path(path));
+                    let p = this.store.read(cx).hub.add_project(path.clone()).unwrap_or_else(|| ProjectRef::from_path(path));
                     this.run_search(cx);
                     this.open_project(p, window, cx);
                 });
