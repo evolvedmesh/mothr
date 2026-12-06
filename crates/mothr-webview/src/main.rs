@@ -7,7 +7,8 @@
 //!
 //! - in: `navigate <address>`, `reload`, `title <text>`, `focus`, `bounds x,y,w,h`, `close`
 //! - out: `url <address>` after each page that loads, `title <text>` when the page's title
-//!   changes, `closed` when the window closes
+//!   changes, `auth in|out` after a claude.ai page loads (whether the profile is signed in there),
+//!   `closed` when the window closes
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -63,6 +64,29 @@ fn parse_command(line: &str) -> Option<Cmd> {
     })
 }
 
+/// Runs in every page and does something only on claude.ai: asks the site whether this profile
+/// is signed in, because a signed-out visit to an artifact stays at the artifact's own address
+/// (the sign-in prompt is drawn in the page, in the visitor's language).
+const AUTH_PROBE: &str = r#"(function () {
+  if (location.origin !== 'https://claude.ai' || !window.ipc) return;
+  var ask = function () {
+    fetch('/api/account', { credentials: 'include' }).then(function (r) {
+      if (r.status === 401 || r.status === 403) window.ipc.postMessage('auth out');
+      else if (r.ok) window.ipc.postMessage('auth in');
+    }).catch(function () {});
+  };
+  if (document.readyState === 'complete') ask(); else window.addEventListener('load', ask);
+})();"#;
+
+/// What a page may tell Mothr (through the probe above): nothing else gets through.
+fn page_message(body: &str) -> Option<&'static str> {
+    match body {
+        "auth in" => Some("auth in"),
+        "auth out" => Some("auth out"),
+        _ => None,
+    }
+}
+
 fn say(line: &str) {
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{line}");
@@ -107,6 +131,12 @@ fn run(url: &str, title: &str, profile: Option<PathBuf>, bounds: Option<Bounds>)
     let (on_title, on_new_window) = (proxy.clone(), proxy);
     let builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_url(url)
+        .with_initialization_script(AUTH_PROBE)
+        .with_ipc_handler(|request| {
+            if let Some(line) = page_message(request.body()) {
+                say(line);
+            }
+        })
         .with_on_page_load_handler(move |event, address| {
             if matches!(event, wry::PageLoadEvent::Finished) {
                 say(&format!("url {address}"));
@@ -179,5 +209,13 @@ mod tests {
         assert_eq!(parse_command("bounds 1,2,3,4"), None);
         assert_eq!(parse_command("navigate"), None);
         assert_eq!(parse_command("nope"), None);
+    }
+
+    #[test]
+    fn a_page_can_only_report_whether_it_is_signed_in() {
+        assert_eq!(page_message("auth out"), Some("auth out"));
+        assert_eq!(page_message("auth in"), Some("auth in"));
+        assert_eq!(page_message("closed"), None);
+        assert_eq!(page_message("auth out\nclosed"), None);
     }
 }

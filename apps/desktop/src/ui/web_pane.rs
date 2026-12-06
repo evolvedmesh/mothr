@@ -49,6 +49,8 @@ pub struct WebPane {
     current: Option<String>,
     loads: u64,
     signed_out: bool,
+    /// Whether the window was open at the last look, so the pane follows it opening and closing.
+    was_open: bool,
     _poll: Task<()>,
 }
 
@@ -62,7 +64,7 @@ impl WebPane {
                 }
             }
         });
-        Self { key, title, targets: vec![], selected: 0, note: None, auto_open, current: None, loads: 0, signed_out: false, _poll: poll }
+        Self { key, title, targets: vec![], selected: 0, note: None, auto_open, current: None, loads: 0, signed_out: false, was_open: false, _poll: poll }
     }
 
     pub fn set_note(&mut self, note: Option<Note>, cx: &mut Context<Self>) {
@@ -121,18 +123,29 @@ impl WebPane {
         cx.notify();
     }
 
-    /// Take in what the window reported.
+    /// Take in what the window reported, and whether it is open at all.
     fn sync(&mut self, cx: &mut Context<Self>) {
-        let Some(seen) = webview::seen(cx, &self.key) else {
-            if self.current.take().is_some() {
-                cx.notify();
+        let seen = webview::seen(cx, &self.key);
+        let open = seen.is_some();
+        let mut changed = std::mem::replace(&mut self.was_open, open) != open;
+        match seen {
+            Some(seen) => {
+                let signed_out = webview::needs_claude_sign_in(&seen);
+                if seen.loads != self.loads || signed_out != self.signed_out {
+                    self.loads = seen.loads;
+                    self.current = seen.url.clone();
+                    self.signed_out = signed_out;
+                    changed = true;
+                }
             }
-            return;
-        };
-        if seen.loads != self.loads {
-            self.loads = seen.loads;
-            self.current = seen.url.clone();
-            self.signed_out = seen.url.as_deref().is_some_and(webview::is_claude_sign_in);
+            None => {
+                if self.current.take().is_some() || std::mem::take(&mut self.signed_out) {
+                    changed = true;
+                }
+                self.loads = 0;
+            }
+        }
+        if changed {
             cx.notify();
         }
     }

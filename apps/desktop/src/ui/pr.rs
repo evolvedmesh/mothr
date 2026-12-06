@@ -13,7 +13,7 @@ use gpui_kit::component::{
     dialog::DialogContent,
     h_flex,
     input::{Input, InputState, Textarea, TextareaState},
-    popover::Popover,
+    popover::{Popover, PopoverState},
     switch::Switch,
     v_flex,
 };
@@ -134,12 +134,12 @@ fn popover(key: &'static str, trigger: Button, store: Entity<Store>, id: Session
         // Developer hook: screenshots can't click, so MOTHR_DEV_PR=open starts it open.
         .default_open(std::env::var("MOTHR_DEV_PR").is_ok_and(|v| v == "open"))
         .trigger(trigger)
-        .content(move |_, _, cx| panel(&store, id, cx))
+        .content(move |_, _, cx| panel(&store, id, cx.entity(), cx))
 }
 
 // ---------------------------------------------------------------------- the panel
 
-fn panel(store: &Entity<Store>, id: SessionId, cx: &App) -> AnyElement {
+fn panel(store: &Entity<Store>, id: SessionId, pop: Entity<PopoverState>, cx: &App) -> AnyElement {
     let pal = tokens::p(cx);
     let s = store.read(cx);
     let Some(meta) = s.session(id).map(|s| s.meta.clone()) else { return div().into_any_element() };
@@ -198,17 +198,17 @@ fn panel(store: &Entity<Store>, id: SessionId, cx: &App) -> AnyElement {
                 body = body.children(connect_body(store, &gh, &PULL_REQUESTS, &pal));
             } else if !merged_or_closed {
                 body = body.child(checks_section(store, id, pr, &pal)).child(threads_section(store, id, pr, cx));
-                footer = Some(merge_row(store, id, pr, &pal));
+                footer = Some(merge_row(store, &pop, id, pr, &pal));
             }
             if merged_or_closed {
-                footer = Some(after_row(store, id, &meta, pr, &pal));
+                footer = Some(after_row(store, &pop, id, &meta, pr, &pal));
             }
             // Local work still goes on: more commits go to the same pull request.
             if let Some(g) = git.as_ref().filter(|_| !merged_or_closed) {
-                body = body.child(ship_steps(store, id, g, None, ready, &gh, &pal));
+                body = body.child(ship_steps(store, &pop, id, g, None, &gh, &pal));
             }
         }
-        (None, Some(g)) => body = body.child(ship_steps(store, id, g, Some(&meta), ready, &gh, &pal)),
+        (None, Some(g)) => body = body.child(ship_steps(store, &pop, id, g, Some(&meta), &gh, &pal)),
         (None, None) => {}
     }
     v_flex()
@@ -412,8 +412,8 @@ fn threads_section(store: &Entity<Store>, id: SessionId, pr: &PrDetails, cx: &Ap
     v_flex().gap(sz(2.)).child(section_head("Review comments", Some(format!("{open} open")), Some(send), &pal)).child(list).into_any_element()
 }
 
-fn merge_row(store: &Entity<Store>, id: SessionId, pr: &PrDetails, pal: &tokens::Palette) -> AnyElement {
-    let store = store.clone();
+fn merge_row(store: &Entity<Store>, pop: &Entity<PopoverState>, id: SessionId, pr: &PrDetails, pal: &tokens::Palette) -> AnyElement {
+    let (store, pop) = (store.clone(), pop.clone());
     let pr = pr.clone();
     let blocked = pr.mergeable == Mergeable::Conflicting;
     h_flex()
@@ -429,19 +429,25 @@ fn merge_row(store: &Entity<Store>, id: SessionId, pr: &PrDetails, pal: &tokens:
                 .text_color(if blocked { pal.warning } else { pal.text_faint })
                 .child(if blocked { "Resolve the conflicts before merging".to_string() } else if pr.state == PrState::Draft { "Still a draft".to_string() } else { String::new() }),
         )
-        .child(Button::new("pr-merge").small().icon(icon("git-merge")).label("Merge…").disabled(blocked || pr.state == PrState::Draft).on_click(move |_, window, cx| open_merge(store.clone(), id, pr.clone(), window, cx)))
+        .child(Button::new("pr-merge").small().icon(icon("git-merge")).label("Merge…").disabled(blocked || pr.state == PrState::Draft).on_click(move |_, window, cx| {
+            close(&pop, window, cx);
+            open_merge(store.clone(), id, pr.clone(), window, cx);
+        }))
         .into_any_element()
 }
 
 /// After a merge (or a close): what can be tidied up.
-fn after_row(store: &Entity<Store>, id: SessionId, meta: &SessionMeta, pr: &PrDetails, pal: &tokens::Palette) -> AnyElement {
+fn after_row(store: &Entity<Store>, pop: &Entity<PopoverState>, id: SessionId, meta: &SessionMeta, pr: &PrDetails, pal: &tokens::Palette) -> AnyElement {
     let mut row = h_flex().px(sz(8.)).gap(sz(8.)).items_center().flex_wrap();
     let text = if pr.state == PrState::Merged { format!("Merged into {}.", pr.base) } else { "Closed without merging.".to_string() };
     row = row.child(div().flex_1().min_w_0().text_size(sz(tokens::text::SM)).text_color(pal.text_muted).child(text));
     if pr.state == PrState::Merged {
         if super::worktree::live(meta).is_some() {
-            let store = store.clone();
-            row = row.child(Button::new("pr-remove-worktree").small().icon(icon("folder-x")).label("Remove worktree…").on_click(move |_, window, cx| super::worktree::ask(store.clone(), id, false, window, cx)));
+            let (store, pop) = (store.clone(), pop.clone());
+            row = row.child(Button::new("pr-remove-worktree").small().icon(icon("folder-x")).label("Remove worktree…").on_click(move |_, window, cx| {
+                close(&pop, window, cx);
+                super::worktree::ask(store.clone(), id, false, window, cx);
+            }));
         } else if meta.worktree.is_none() && !pr.base.is_empty() {
             let store = store.clone();
             row = row.child(Button::new("pr-switch-base").small().icon(icon("git-branch")).label(format!("Switch to {}", pr.base)).tooltip("Check out the branch it merged into and pull it").on_click(move |_, window, cx| {
@@ -455,7 +461,7 @@ fn after_row(store: &Entity<Store>, id: SessionId, meta: &SessionMeta, pr: &PrDe
 }
 
 /// The steps from edits to a pull request: commit, branch, push, open.
-fn ship_steps(store: &Entity<Store>, id: SessionId, g: &GitState, meta: Option<&SessionMeta>, ready: bool, gh: &GithubSnapshot, pal: &tokens::Palette) -> AnyElement {
+fn ship_steps(store: &Entity<Store>, pop: &Entity<PopoverState>, id: SessionId, g: &GitState, meta: Option<&SessionMeta>, gh: &GithubSnapshot, pal: &tokens::Palette) -> AnyElement {
     let pal = *pal;
     let step = |key: &'static str, done: bool, title: String, detail: Option<String>, action: Option<Button>| {
         h_flex()
@@ -489,14 +495,17 @@ fn ship_steps(store: &Entity<Store>, id: SessionId, g: &GitState, meta: Option<&
     // Commit.
     let files = g.uncommitted;
     let commit = (files > 0).then(|| {
-        let store = store.clone();
+        let (store, pop) = (store.clone(), pop.clone());
         let branch = branch.clone();
-        Button::new("pr-commit").small().icon(icon("git-commit-horizontal")).label("Commit…").on_click(move |_, window, cx| open_commit(store.clone(), id, files, branch.clone(), window, cx))
+        Button::new("pr-commit").small().icon(icon("git-commit-horizontal")).label("Commit…").on_click(move |_, window, cx| {
+            close(&pop, window, cx);
+            open_commit(store.clone(), id, files, branch.clone(), window, cx);
+        })
     });
     col = col.child(step("pr-step-commit", files == 0, if files == 0 { "Everything is committed".to_string() } else { plural(files, "file changed", "files changed") }, branch.clone().map(|b| format!("on {b}")), commit));
     // Branch, when the checkout sits on the main branch.
     if g.on_default_branch() {
-        let store = store.clone();
+        let (store, pop) = (store.clone(), pop.clone());
         let suggested = g.suggested_branch.clone();
         let default = g.default_branch.clone().unwrap_or_default();
         col = col.child(step(
@@ -504,11 +513,14 @@ fn ship_steps(store: &Entity<Store>, id: SessionId, g: &GitState, meta: Option<&
             false,
             format!("On {default}, the main branch"),
             Some("Start a branch for this work before pushing".into()),
-            Some(Button::new("pr-branch").small().icon(icon("git-branch")).label("Start a branch…").on_click(move |_, window, cx| open_branch(store.clone(), id, suggested.clone(), window, cx))),
+            Some(Button::new("pr-branch").small().icon(icon("git-branch")).label("Start a branch…").on_click(move |_, window, cx| {
+                close(&pop, window, cx);
+                open_branch(store.clone(), id, suggested.clone(), window, cx);
+            })),
         ));
         return col.into_any_element();
     }
-    if !ready && let Some(connect) = connect_body(store, gh, &PULL_REQUESTS, &pal) {
+    if !gh.status.is_ready() && let Some(connect) = connect_body(store, gh, &PULL_REQUESTS, &pal) {
         return col.child(connect).into_any_element();
     }
     let can_push = g.remote && g.github.is_some() && g.branch.is_some();
@@ -541,8 +553,11 @@ fn ship_steps(store: &Entity<Store>, id: SessionId, g: &GitState, meta: Option<&
     if let Some(meta) = meta {
         let base = g.base.clone();
         let open = (can_push && pushed).then(|| {
-            let (store, title) = (store.clone(), meta.title.clone());
-            Button::new("pr-create").small().primary().icon(icon("git-pull-request")).label("Create pull request…").on_click(move |_, window, cx| open_create(store.clone(), id, base.clone().unwrap_or_default(), title.clone(), window, cx))
+            let (store, pop, title) = (store.clone(), pop.clone(), meta.title.clone());
+            Button::new("pr-create").small().primary().icon(icon("git-pull-request")).label("Create pull request…").on_click(move |_, window, cx| {
+                close(&pop, window, cx);
+                open_create(store.clone(), id, base.clone().unwrap_or_default(), title.clone(), window, cx);
+            })
         });
         col = col.child(step("pr-step-open", false, "No pull request yet".to_string(), g.base.clone().map(|b| format!("into {b}")), open));
     }
@@ -550,6 +565,13 @@ fn ship_steps(store: &Entity<Store>, id: SessionId, g: &GitState, meta: Option<&
 }
 
 // ---------------------------------------------------------------------- the forms
+
+/// Closes the panel before a button opens a dialog: a popover is drawn above the dialog layer, so
+/// left open it would cover the dialog.
+fn close(pop: &Entity<PopoverState>, window: &mut Window, cx: &mut App) {
+    pop.update(cx, |state, cx| state.dismiss(window, cx));
+    window.refresh();
+}
 
 /// A dialog around a form view; the form brings its own buttons.
 fn open_form<V: Render + 'static>(title: &'static str, width: f32, form: Entity<V>, window: &mut Window, cx: &mut App) {
