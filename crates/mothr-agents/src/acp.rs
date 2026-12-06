@@ -5,7 +5,7 @@
 
 use crate::claude::truncate;
 use crate::policy::{self, AutoDecision};
-use crate::{Emitter, OutputTx, SessionSpec};
+use crate::{Decline, Emitter, OutputTx, SessionSpec};
 use serde_json::{json, Value};
 use mothr_core::*;
 use std::collections::{HashMap, HashSet};
@@ -37,6 +37,8 @@ struct PendingPermission {
     /// For a tool permission: what the tool does and the agent's options, so a mode change can
     /// answer it.
     tool: Option<(ToolKind, Vec<(String, PermissionOptionKind)>)>,
+    /// The tool call this asks about.
+    tool_call_id: Option<String>,
 }
 
 struct Driver {
@@ -111,6 +113,8 @@ struct Driver {
     sub_stats: HashMap<String, (u64, Option<String>)>,
     tools: HashMap<String, ToolCall>,
     permissions: HashMap<EntryId, PendingPermission>,
+    /// Tool calls whose permission the user turned down or cut short, until the agent reports them.
+    declined: HashMap<String, Decline>,
     turn: u32,
     turn_started: Option<Instant>,
     queued: Vec<SessionCommand>,
@@ -242,6 +246,7 @@ pub async fn run(
         sub_stats: HashMap::new(),
         tools: HashMap::new(),
         permissions: HashMap::new(),
+        declined: HashMap::new(),
         turn: 0,
         turn_started: None,
         queued: vec![],
@@ -524,6 +529,10 @@ impl Driver {
             }
             SessionCommand::RespondPermission { entry_id, option_id } => {
                 if let Some(p) = self.permissions.remove(&entry_id) {
+                    let rejected = p.tool.as_ref().is_some_and(|(_, opts)| opts.iter().any(|(id, k)| *id == option_id && matches!(k, PermissionOptionKind::RejectOnce | PermissionOptionKind::RejectAlways)));
+                    if let Some(t) = p.tool_call_id.clone().filter(|_| rejected || option_id == "cancelled") {
+                        self.declined.insert(t, if rejected { Decline::Denied } else { Decline::Stopped });
+                    }
                     let outcome = if option_id == "cancelled" {
                         json!({"outcome": "cancelled"})
                     } else {
@@ -595,6 +604,7 @@ impl Driver {
         let pending: Vec<EntryId> = self.permissions.keys().cloned().collect();
         for eid in pending {
             if let Some(p) = self.permissions.remove(&eid) {
+                self.declined.extend(p.tool_call_id.clone().map(|t| (t, Decline::Stopped)));
                 match p.ask {
                     Some((_, tx)) => {
                         let _ = tx.send(None);
@@ -801,6 +811,7 @@ impl Driver {
                 for mut t in stale {
                     if matches!(t.status, ToolStatus::Pending | ToolStatus::Running) {
                         t.status = ToolStatus::Failed;
+                        self.decline(&mut t);
                         let target = self.tool_targets.get(&t.id).cloned();
                         if self.spawned.contains(&t.id) {
                             self.em.emit(SessionEvent::SubagentFinished { tool_use_id: t.id.clone(), status: "failed".into() });
@@ -1223,6 +1234,22 @@ impl Driver {
         });
     }
 
+    /// A call the user turned down or stopped, which the agent reports as failed, says so in a
+    /// few words instead of repeating the agent's own rejection text.
+    fn decline(&mut self, call: &mut ToolCall) {
+        match (self.declined.get(&call.id).copied(), call.status) {
+            (Some(why), ToolStatus::Failed) => {
+                self.declined.remove(&call.id);
+                call.declined = true;
+                call.output = Some(why.note().to_string());
+            }
+            (Some(_), ToolStatus::Completed) => {
+                self.declined.remove(&call.id);
+            }
+            _ => {}
+        }
+    }
+
     fn on_tool(&mut self, u: &Value, create: bool, target: Option<String>) {
         let Some(id) = u["toolCallId"].as_str().map(str::to_string) else { return };
         if u["title"].as_str().is_some_and(crate::ask_mcp::is_own_tool) {
@@ -1241,6 +1268,7 @@ impl Driver {
             output: None,
             diffs: vec![],
             locations: vec![],
+            declined: false,
         });
         let _ = create;
         if let Some(t) = &target {
@@ -1339,6 +1367,7 @@ impl Driver {
                 background: raw["mode"].as_str() == Some("background"),
             });
         }
+        self.decline(&mut call);
         self.out(&target, SessionEvent::Upsert { entry: Entry::Tool(call.clone()) });
         for entry in images {
             self.out(&target, SessionEvent::Upsert { entry });
@@ -1356,7 +1385,7 @@ impl Driver {
                 }
                 self.running_bg.insert(id.clone());
             } else {
-                let status = if call.status == ToolStatus::Failed { "failed" } else { "completed" };
+                let status = if call.status == ToolStatus::Completed { "completed" } else { "failed" };
                 self.em.emit(SessionEvent::SubagentFinished { tool_use_id: id.clone(), status: status.to_string() });
             }
         }
@@ -1477,7 +1506,7 @@ impl Driver {
         let proposed: Vec<FileDiff> = tc["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "diff").map(file_diff).collect();
         let diffs = if proposed.is_empty() { known.map(|k| k.diffs.clone()).unwrap_or_default() } else { proposed };
         let entry_id = new_entry_id();
-        self.permissions.insert(entry_id.clone(), PendingPermission { rpc_id: id, question: false, ask: None, tool: Some((kind, pairs)) });
+        self.permissions.insert(entry_id.clone(), PendingPermission { rpc_id: id, question: false, ask: None, tool: Some((kind, pairs)), tool_call_id: tool_id.clone() });
         self.out(
             &target,
             SessionEvent::Upsert {
@@ -1500,7 +1529,7 @@ impl Driver {
     /// The agent called Mothr's question tool: show a question card and hold the call open.
     fn on_ask(&mut self, req: crate::ask_mcp::AskRequest) {
         let entry_id = new_entry_id();
-        self.permissions.insert(entry_id.clone(), PendingPermission { rpc_id: Value::Null, question: true, ask: Some((req.questions.clone(), req.reply)), tool: None });
+        self.permissions.insert(entry_id.clone(), PendingPermission { rpc_id: Value::Null, question: true, ask: Some((req.questions.clone(), req.reply)), tool: None, tool_call_id: None });
         self.em.emit(SessionEvent::Upsert { entry: Entry::Question(QuestionRequest { id: entry_id, questions: req.questions, answers: None }) });
     }
 
@@ -1528,7 +1557,7 @@ impl Driver {
                 .unwrap_or_else(|| vec![Question { header: None, question: message.clone(), options: vec![], multi_select: false }]);
         }
         let entry_id = new_entry_id();
-        self.permissions.insert(entry_id.clone(), PendingPermission { rpc_id: id, question: true, ask: None, tool: None });
+        self.permissions.insert(entry_id.clone(), PendingPermission { rpc_id: id, question: true, ask: None, tool: None, tool_call_id: None });
         self.em.emit(SessionEvent::Upsert { entry: Entry::Question(QuestionRequest { id: entry_id, questions, answers: None }) });
     }
 }

@@ -168,6 +168,7 @@ mod tests {
             output: None,
             diffs: path.filter(|_| kind == ToolKind::Edit).map(|p| FileDiff { path: p.into(), old_text: Some("a".into()), new_text: "b".into(), start_line: None }).into_iter().collect(),
             locations: path.map(PathBuf::from).into_iter().collect(),
+            declined: false,
         })
     }
     fn done(id: &str, kind: ToolKind) -> Entry {

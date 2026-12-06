@@ -924,6 +924,7 @@ pub fn entry_view(e: &Entry) -> EntryView {
                     ToolStatus::Pending => ToolState::Pending,
                     ToolStatus::Running => ToolState::Running,
                     ToolStatus::Completed => ToolState::Done,
+                    ToolStatus::Failed if t.declined => ToolState::Declined,
                     ToolStatus::Failed => ToolState::Failed,
                 },
                 input: t.input.clone(),
@@ -1332,6 +1333,7 @@ mod tests {
             output: None,
             diffs: vec![FileDiff { path: "lib.rs".into(), old_text: Some("a\nb\n".into()), new_text: "a\nc\nd\n".into(), start_line: None }],
             locations: vec![],
+            declined: false,
         });
         match entry_view(&tool) {
             EntryView::Tool { added, removed, diff, .. } => {

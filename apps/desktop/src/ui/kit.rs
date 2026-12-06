@@ -119,8 +119,9 @@ pub fn clock(elapsed: Duration) -> String {
 }
 
 /// A chat's state as a pill. Live and attention states are tinted (with `elapsed` as the
-/// turn's running time); Ready and Ended stay quiet.
-pub fn status_pill(id: &str, status: &SessionStatus, elapsed: Option<Duration>, cx: &App) -> Stateful<Div> {
+/// turn's running time); Ready and Ended stay quiet. `short` keeps only the mark, for tight
+/// headers: the label moves to a tooltip.
+pub fn status_pill(id: &str, status: &SessionStatus, elapsed: Option<Duration>, short: bool, cx: &App) -> Stateful<Div> {
     let pal = super::tokens::p(cx);
     let tint = match status {
         SessionStatus::Working | SessionStatus::Starting => Some(pal.brand),
@@ -136,7 +137,7 @@ pub fn status_pill(id: &str, status: &SessionStatus, elapsed: Option<Duration>, 
         .id(ElementId::Name(format!("{id}-pill").into()))
         .flex_none()
         .h(sz(32.))
-        .px(sz(12.))
+        .px(sz(if short { 10. } else { 12. }))
         .gap(sz(7.))
         .items_center()
         .rounded_full()
@@ -147,7 +148,11 @@ pub fn status_pill(id: &str, status: &SessionStatus, elapsed: Option<Duration>, 
         .font_weight(FontWeight::MEDIUM)
         .text_color(tint.unwrap_or(pal.text_muted))
         .child(mark)
-        .child(status.label().to_string())
+        .when(short, |d| {
+            let label = status.label().to_string();
+            d.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx))
+        })
+        .when(!short, |d| d.child(status.label().to_string()))
         .when_some(elapsed, |d, e| {
             d.child(div().w(px(1.)).h(sz(12.)).bg(tint.unwrap_or(pal.border_strong).opacity(0.35)))
                 .child(div().font_family(super::tokens::FONT_MONO).font_weight(FontWeight::NORMAL).text_color(pal.text_muted).child(clock(e)))

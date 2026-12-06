@@ -562,6 +562,11 @@ pub struct ToolCall {
     pub output: Option<String>,
     pub diffs: Vec<FileDiff>,
     pub locations: Vec<PathBuf>,
+    /// Never ran: the user stopped the turn or turned the request down. The status stays
+    /// `Failed` so older apps still read the message, and the output is a short note ("Not run:
+    /// stopped"), not the agent's own rejection text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub declined: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -785,6 +790,7 @@ impl Entry {
                 output: None,
                 diffs: vec![],
                 locations: vec![],
+                declined: t.declined,
             }),
             Entry::Permission(p) => Entry::Permission(PermissionRequest {
                 id: p.id.clone(),
@@ -1520,7 +1526,7 @@ mod tests {
 
     fn tool(id: &str, status: ToolStatus) -> SessionEvent {
         SessionEvent::Upsert {
-            entry: Entry::Tool(ToolCall { id: id.into(), name: "Bash".into(), title: "Run".into(), kind: ToolKind::Execute, status, input: None, output: None, diffs: vec![], locations: vec![] }),
+            entry: Entry::Tool(ToolCall { id: id.into(), name: "Bash".into(), title: "Run".into(), kind: ToolKind::Execute, status, input: None, output: None, diffs: vec![], locations: vec![], declined: false }),
         }
     }
 
@@ -1665,5 +1671,28 @@ mod tests {
         assert!(serde_json::from_str::<Entry>(legacy).is_ok());
         let cmd: SessionCommand = serde_json::from_str(r#"{"command":"prompt","text":"hi"}"#).unwrap();
         assert!(matches!(cmd, SessionCommand::Prompt { delivery: Delivery::Normal, .. }));
+    }
+
+    #[test]
+    fn a_declined_tool_is_a_failed_one_older_apps_can_read() {
+        let mut s = state();
+        s.apply(&tool("w", ToolStatus::Running));
+        let SessionEvent::Upsert { entry: Entry::Tool(mut call) } = tool("w", ToolStatus::Failed) else { unreachable!() };
+        call.declined = true;
+        call.output = Some("Not run: stopped".into());
+        s.apply(&SessionEvent::Upsert { entry: Entry::Tool(call.clone()) });
+        assert_eq!(s.entries.len(), 1);
+        assert!(matches!(&s.entries[0], Entry::Tool(t) if t.declined && t.status == ToolStatus::Failed));
+        assert!(!s.entries[0].may_change());
+        // On the wire it is one more field; a tool that wasn't declined doesn't carry it.
+        let json = serde_json::to_value(&call).unwrap();
+        assert_eq!(json["status"], "failed");
+        assert_eq!(json["declined"], true);
+        assert_eq!(serde_json::from_value::<ToolCall>(json).unwrap(), call);
+        call.declined = false;
+        let plain = serde_json::to_value(&call).unwrap();
+        assert!(plain.get("declined").is_none());
+        // A call saved (or sent) before the field existed still loads.
+        assert!(!serde_json::from_value::<ToolCall>(plain).unwrap().declined);
     }
 }

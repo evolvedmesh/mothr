@@ -879,6 +879,7 @@ private fun ToolCard(e: EntryView.Tool) {
                     ToolState.RUNNING, ToolState.PENDING -> StatusDot(ChatStatus.WORKING, 7.dp)
                     ToolState.DONE -> Ico(Res.drawable.ic_check, tint = pal.success, size = 15.dp)
                     ToolState.FAILED -> Ico(Res.drawable.ic_x, tint = pal.danger, size = 15.dp)
+                    ToolState.DECLINED -> Ico(Res.drawable.ic_x, tint = pal.textFaint, size = 15.dp)
                 }
             }
             if (open) {

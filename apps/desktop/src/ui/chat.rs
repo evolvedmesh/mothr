@@ -31,8 +31,10 @@ use gpui_kit::*;
 use super::tokens::sz;
 use gpui_kit::prelude::FluentBuilder as _;
 use mothr_core::*;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Newest entries a chat builds at first, and how many more "Show earlier" adds.
@@ -67,6 +69,45 @@ fn stream_motion() -> gpui_kit::component::text::TextViewMotion {
         .with_stream_fade(Duration::from_millis(320))
         .with_stream_fade_stagger(Duration::from_millis(12))
         .with_stream_fade_easing(gpui_kit::base::Easing::EaseOut)
+}
+
+/// Design units the chat header's fixed parts take (padding, avatar, gaps), the width its title
+/// keeps beside the full toolbar, the narrowest it gets on a row of its own, and the state pill.
+const HEADER_FIXED: f32 = 32. + 34. + 12.;
+const HEADER_TITLE: f32 = 130.;
+const HEADER_TITLE_MIN: f32 = 100.;
+const HEADER_STATUS: f32 = 96.;
+/// A toolbar button, and the changes button's extra room for its "+12 -3" count.
+const HEADER_TOOL: f32 = 30.;
+const HEADER_CHANGES: f32 = 52.;
+
+/// How much of the chat header's toolbar fits beside the title.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum HeaderFit {
+    /// Title, state and every tool on one row.
+    Wide,
+    /// The tools wait on a second row; the title keeps its row with the state and the menu.
+    Narrow,
+    /// Not even that fits: the state shrinks to its dot.
+    Tight,
+}
+
+/// `room` is the header's width in design units; `buttons` counts the tools besides the pane's
+/// close button and the chat's "…" menu, which always stay on the title's row.
+fn header_fit(room: f32, timer: bool, buttons: usize, changes: bool, close: bool) -> HeaderFit {
+    if room <= 0. {
+        return HeaderFit::Wide;
+    }
+    let island = |n: usize| 4. + n as f32 * HEADER_TOOL;
+    let status = if timer { HEADER_STATUS + 24. } else { HEADER_STATUS };
+    let all = island(buttons + close as usize + 1) + if changes { HEADER_CHANGES } else { 0. };
+    if room >= HEADER_FIXED + HEADER_TITLE + status + 12. + all {
+        HeaderFit::Wide
+    } else if room >= HEADER_FIXED + HEADER_TITLE_MIN + HEADER_STATUS + 12. + island(close as usize + 1) {
+        HeaderFit::Narrow
+    } else {
+        HeaderFit::Tight
+    }
 }
 
 pub struct ChatView {
@@ -114,6 +155,9 @@ pub struct ChatView {
     graph_full: bool,
     /// Shown beside another chat, in a side pane.
     pane: bool,
+    /// The header's width in pixels as last painted (0 before the first frame): it decides how
+    /// much of the toolbar fits beside the title.
+    header_width: Rc<Cell<f32>>,
     /// The subagent map, created the first time it opens; it takes the transcript's place.
     agent_map: Option<Entity<AgentMap>>,
     agents_open: bool,
@@ -131,6 +175,29 @@ pub struct ChatView {
     /// Totals for the header button, recomputed when the session's edits change.
     change_summary: (u64, ChangeSummary),
     _subs: Vec<Subscription>,
+}
+
+/// The chat header's tools, before the header decides which row they go on.
+struct ChatTools {
+    /// Closes this pane, when the chat is one.
+    close: Option<AnyElement>,
+    /// Changes, git graph, pull request, Actions, terminal, Remote Control.
+    buttons: Vec<AnyElement>,
+    /// The chat's "…" menu: always last, always reachable.
+    more: AnyElement,
+    /// The changes button shows a count, so it is wider than the rest.
+    changes: bool,
+}
+
+impl ChatTools {
+    fn count(&self) -> usize {
+        self.buttons.len()
+    }
+}
+
+/// The hairline island the tools sit in.
+fn tool_island(pal: &tokens::Palette) -> Div {
+    h_flex().flex_none().p(sz(2.)).gap(sz(2.)).items_center().rounded(sz(tokens::radius::MD + 2.)).border_1().border_color(pal.border).bg(pal.surface_hover.opacity(0.35))
 }
 
 impl ChatView {
@@ -229,6 +296,7 @@ impl ChatView {
             graph_open: false,
             graph_full: false,
             pane: false,
+            header_width: Rc::new(Cell::new(0.)),
             agent_map: None,
             agents_open: false,
             terminal: None,
@@ -837,7 +905,13 @@ impl ChatView {
             _ => None,
         };
         let needs = m.status == SessionStatus::NeedsInput;
-        let status = status_pill(&format!("hdr-{id}"), &m.status, elapsed, cx)
+        let tools = self.render_tools(m, cx);
+        // What the toolbar needs beside the title, against the room the header had when last
+        // painted (unknown before the first frame: assume it fits).
+        let fit = header_fit(self.header_width.get() / f32::from(sz(1.)), elapsed.is_some(), tools.count(), tools.changes, tools.close.is_some());
+        // With no tools besides the menu there is no second row to make.
+        let (narrow, short) = (fit != HeaderFit::Wide && tools.count() > 0, fit == HeaderFit::Tight);
+        let status = status_pill(&format!("hdr-{id}"), &m.status, elapsed.filter(|_| !short), short, cx)
             .when_some(error, |d, e| d.tooltip(move |window, cx| Tooltip::new(e.clone()).build(window, cx)))
             // The request waits at the end of the transcript.
             .when(needs, |d| {
@@ -851,14 +925,26 @@ impl ChatView {
                     }))
             });
 
-        h_flex()
-            .flex_none()
-            .px(sz(16.))
-            .py(sz(10.))
+        let measure = {
+            let cell = self.header_width.clone();
+            canvas(
+                move |bounds, window, _| {
+                    let now = f32::from(bounds.size.width);
+                    if (now - cell.get()).abs() > 0.5 {
+                        cell.set(now);
+                        window.refresh();
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full()
+        };
+        let identity = h_flex()
+            .flex_1()
+            .min_w_0()
             .gap(sz(12.))
             .items_center()
-            .border_b_1()
-            .border_color(pal.border)
             .child(agent_avatar(m.agent, 34.))
             .child(
                 v_flex()
@@ -875,7 +961,7 @@ impl ChatView {
                             .items_center()
                             .text_size(sz(tokens::text::XS))
                             // Short on room, the avatar alone names the agent.
-                            .when(!self.compact(m.kind), |d| {
+                            .when(!self.compact(m.kind) && !narrow, |d| {
                                 d.child(div().flex_none().text_color(pal.text_muted).child(m.agent.display_name()))
                                     .child(div().flex_none().text_color(pal.text_faint).child("·"))
                             })
@@ -884,14 +970,42 @@ impl ChatView {
                             .when_some(m.pr.clone(), |d, pr| d.child(div().flex_none().child(super::pr::chip(self.store.clone(), id, &pr, Anchor::BottomLeft, cx))))
                             .when(multi, |d| d.child(self.render_projects_chip(&project, &extra, cx))),
                     ),
-            )
-            .child(status)
-            .child(self.render_tools(m, cx))
+            );
+        let ChatTools { close, buttons, more, .. } = tools;
+        if !narrow {
+            return v_flex()
+                .flex_none()
+                .relative()
+                .border_b_1()
+                .border_color(pal.border)
+                .child(measure)
+                .child(
+                    h_flex()
+                        .px(sz(16.))
+                        .py(sz(10.))
+                        .gap(sz(12.))
+                        .items_center()
+                        .child(identity)
+                        .child(status)
+                        .child(tool_island(&pal).children(close).children(buttons).child(more)),
+                );
+        }
+        // Too narrow for all of it on one line: the title keeps its row with the state and the
+        // chat's menu, and the rest of the tools take a row of their own.
+        let spare = !buttons.is_empty();
+        v_flex()
+            .flex_none()
+            .relative()
+            .border_b_1()
+            .border_color(pal.border)
+            .child(measure)
+            .child(h_flex().px(sz(16.)).py(sz(10.)).gap(sz(10.)).items_center().child(identity).child(status).child(tool_island(&pal).children(close).child(more)))
+            .when(spare, |d| d.child(h_flex().px(sz(16.)).pb(sz(10.)).child(tool_island(&pal).flex_wrap().children(buttons))))
     }
 
-    /// Changes, terminal, Remote Control and the chat's menu: one hairline island of equal
-    /// quiet buttons.
-    fn render_tools(&mut self, m: &SessionMeta, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Changes, terminal, Remote Control and the chat's menu: equal quiet buttons for one
+    /// hairline island. The header decides whether they share a row with the title.
+    fn render_tools(&mut self, m: &SessionMeta, cx: &mut Context<Self>) -> ChatTools {
         let pal = tokens::p(cx);
         let id = self.id;
         let store = self.store.clone();
@@ -912,75 +1026,75 @@ impl ChatView {
         let pane = self.pane;
         let me = cx.entity().downgrade();
 
-        h_flex()
-            .flex_none()
-            .p(sz(2.))
-            .gap(sz(2.))
-            .items_center()
-            .rounded(sz(tokens::radius::MD + 2.))
-            .border_1()
-            .border_color(pal.border)
-            .bg(pal.surface_hover.opacity(0.35))
-            .when(pane, |el| {
-                el.child(tool("close-pane").icon(icon("x")).tooltip("Close this pane  (Ctrl+Alt+W)").on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::ClosePane(id)))))
-            })
-            .when_some(changes, |el, c| {
-                let waiting = c.pending > 0;
-                el.child(
-                    tool("changes-toggle")
-                        .selected(changes_open)
-                        .when(waiting, |b| b.bg(pal.warning.opacity(0.12)))
-                        .child(
-                            h_flex()
-                                .gap(sz(7.))
-                                .px(sz(2.))
-                                .items_center()
-                                .text_size(sz(tokens::text::SM))
-                                .child(icon("file-diff").size(sz(14.)).text_color(if waiting { pal.warning } else { pal.text_muted }))
-                                .child(stat_label(c.stats, &pal)),
-                        )
-                        .tooltip(if waiting { format!("{} waiting for review", c.pending) } else { "File changes".to_string() })
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_changes_open(!changes_open, cx))),
-                )
-            })
-            .when(is_repo, |el| {
-                el.child(
-                    tool("git-graph-toggle")
-                        .selected(graph_open)
-                        .icon(icon("git-graph"))
-                        .tooltip(format!("Git graph of {}", tildify(&project)))
-                        .on_click(cx.listener(move |this, _, window, cx| this.set_graph_open(!graph_open, window, cx))),
-                )
-            })
-            .when(ships, |el| el.child(super::pr::ship_button(self.store.clone(), id, Anchor::BottomRight, cx)))
-            .children(super::github::actions_button("github-actions", m.project.clone(), self.store.clone(), Anchor::BottomRight, cx))
-            .child(
-                tool("terminal-toggle")
-                    .selected(terminal_open)
-                    .icon(icon("square-terminal"))
-                    .tooltip(format!("Terminal in {}  (Ctrl+`)", tildify(&project)))
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))),
-            )
-            .when(m.agent.supports_remote_control(), |el| {
-                el.child(
-                    tool("remote-control")
-                        .when(rc.enabled, |b| b.bg(pal.brand_soft).text_color(pal.brand))
-                        .loading(rc.pending)
-                        .icon(icon("smartphone"))
-                        .tooltip(rc.error.clone().unwrap_or_else(|| {
-                            if rc.enabled {
-                                rc.url.clone().unwrap_or_else(|| "Continue this chat from claude.ai or the Claude app".into())
-                            } else {
-                                "Continue this chat from your phone via Claude Remote Control".into()
-                            }
-                        }))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            let enabled = !this.store.read(cx).session(id).map(|s| s.meta.remote_control.enabled).unwrap_or(false);
-                            this.dispatch(SessionCommand::SetRemoteControl { enabled }, window, cx);
-                        })),
-                )
-            })
-            .child(tool("more").icon(icon("ellipsis")).tooltip("Chat options").dropdown_menu(move |menu, _, _| {
+        let has_changes = changes.is_some();
+        let close = pane.then(|| tool("close-pane").icon(icon("x")).tooltip("Close this pane  (Ctrl+Alt+W)").on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::ClosePane(id)))).into_any_element());
+        let mut buttons: Vec<AnyElement> = vec![];
+        if let Some(c) = changes {
+            let waiting = c.pending > 0;
+            buttons.push(
+                tool("changes-toggle")
+                    .selected(changes_open)
+                    .when(waiting, |b| b.bg(pal.warning.opacity(0.12)))
+                    .child(
+                        h_flex()
+                            .gap(sz(7.))
+                            .px(sz(2.))
+                            .items_center()
+                            .text_size(sz(tokens::text::SM))
+                            .child(icon("file-diff").size(sz(14.)).text_color(if waiting { pal.warning } else { pal.text_muted }))
+                            .child(stat_label(c.stats, &pal)),
+                    )
+                    .tooltip(if waiting { format!("{} waiting for review", c.pending) } else { "File changes".to_string() })
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_changes_open(!changes_open, cx)))
+                    .into_any_element(),
+            );
+        }
+        if is_repo {
+            buttons.push(
+                tool("git-graph-toggle")
+                    .selected(graph_open)
+                    .icon(icon("git-graph"))
+                    .tooltip(format!("Git graph of {}", tildify(&project)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.set_graph_open(!graph_open, window, cx)))
+                    .into_any_element(),
+            );
+        }
+        if ships {
+            buttons.push(super::pr::ship_button(self.store.clone(), id, Anchor::BottomRight, cx));
+        }
+        buttons.extend(super::github::actions_button("github-actions", m.project.clone(), self.store.clone(), Anchor::BottomRight, cx));
+        buttons.push(
+            tool("terminal-toggle")
+                .selected(terminal_open)
+                .icon(icon("square-terminal"))
+                .tooltip(format!("Terminal in {}  (Ctrl+`)", tildify(&project)))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)))
+                .into_any_element(),
+        );
+        if m.agent.supports_remote_control() {
+            buttons.push(
+                tool("remote-control")
+                    .when(rc.enabled, |b| b.bg(pal.brand_soft).text_color(pal.brand))
+                    .loading(rc.pending)
+                    .icon(icon("smartphone"))
+                    .tooltip(rc.error.clone().unwrap_or_else(|| {
+                        if rc.enabled {
+                            rc.url.clone().unwrap_or_else(|| "Continue this chat from claude.ai or the Claude app".into())
+                        } else {
+                            "Continue this chat from your phone via Claude Remote Control".into()
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let enabled = !this.store.read(cx).session(id).map(|s| s.meta.remote_control.enabled).unwrap_or(false);
+                        this.dispatch(SessionCommand::SetRemoteControl { enabled }, window, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let more = tool("more")
+            .icon(icon("ellipsis"))
+            .tooltip("Chat options")
+            .dropdown_menu(move |menu, _, _| {
                 let on_disk = local_hub;
                 let (s1, s2, s3, s4) = (store.clone(), store.clone(), store.clone(), store.clone());
                 let project = project.clone();
@@ -1020,7 +1134,9 @@ impl ChatView {
                     });
                 }))
                 .item(PopupMenuItem::new("Delete").icon(icon("delete")).on_click(move |_, w, cx| super::worktree::delete_chat(&s3, id, w, cx)))
-            }))
+            })
+            .into_any_element();
+        ChatTools { close, buttons, more, changes: has_changes }
     }
 
     /// Next to a side panel or a design the chat is narrow: its header and composer say less.
@@ -1551,6 +1667,7 @@ impl ChatView {
         let status: AnyElement = match t.status {
             ToolStatus::Pending | ToolStatus::Running => Spinner::new().small().into_any_element(),
             ToolStatus::Completed => icon("check").size(sz(14.)).text_color(theme.success).into_any_element(),
+            ToolStatus::Failed if t.declined => icon("ban").size(sz(14.)).text_color(tokens::p(cx).text_faint).into_any_element(),
             ToolStatus::Failed => icon("x").size(sz(14.)).text_color(theme.danger).into_any_element(),
         };
         let stats = self.diffs.stats(&t.diffs);
@@ -2892,7 +3009,7 @@ fn msg_action(id: ElementId, icon_name: &'static str, tip: &'static str, pal: &t
 
 #[cfg(test)]
 mod tests {
-    use super::soft_breaks;
+    use super::{HeaderFit, header_fit, soft_breaks};
 
     #[test]
     fn a_single_newline_becomes_a_line_break() {
@@ -2919,5 +3036,20 @@ mod tests {
     #[test]
     fn breaks_are_not_added_twice() {
         assert_eq!(soft_breaks("a  \nb\r\nc"), "a  \nb  \nc");
+    }
+
+    #[test]
+    fn the_header_gives_up_tools_before_the_title() {
+        // A repo chat in a pane: close, changes, graph, pull request, Actions, terminal, phone.
+        let fit = |room| header_fit(room, false, 6, true, true);
+        assert_eq!(fit(0.), HeaderFit::Wide, "unmeasured");
+        assert_eq!(fit(900.), HeaderFit::Wide);
+        assert_eq!(fit(500.), HeaderFit::Narrow);
+        assert_eq!(fit(260.), HeaderFit::Tight);
+        // A chat with nothing but its menu needs far less.
+        assert_eq!(header_fit(400., false, 0, false, false), HeaderFit::Wide);
+        // The timer widens the state, so it tips over sooner.
+        let edge = (300..700).map(|r| r as f32).find(|r| header_fit(*r, false, 6, true, true) == HeaderFit::Wide).unwrap();
+        assert_ne!(header_fit(edge, true, 6, true, true), HeaderFit::Wide);
     }
 }

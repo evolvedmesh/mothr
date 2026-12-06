@@ -135,6 +135,7 @@ pub enum ToolState {
     Running,
     Done,
     Failed,
+    Declined,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
