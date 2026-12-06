@@ -95,6 +95,17 @@ body.in-session #session-pane{transform:none}
 .shead .t{flex:1;min-width:0;cursor:pointer}
 .shead .t1{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .shead .t2{font-size:12.5px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.prchip{display:inline-flex;align-items:center;gap:4px;color:var(--mut);white-space:nowrap}.prchip svg{width:13px;height:13px}.prchip.open svg{color:var(--ok)}.prchip.merged svg{color:var(--acc)}.prchip.closed svg{color:var(--crit)}
+.pd{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--dim)}.pd.passing{background:var(--ok)}.pd.failing{background:var(--crit)}.pd.pending{background:var(--warn);animation:pulse 1.4s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.35}}
+.pr-sec{margin-top:16px}.pr-sec .lbl{margin:0 0 6px;display:flex;align-items:center;gap:8px}.pr-sec .lbl .sp{flex:1}
+.pr-row{display:flex;align-items:flex-start;gap:10px;padding:8px 2px;border-bottom:1px solid var(--line);font-size:14px}.pr-row:last-child{border-bottom:0}
+.pr-row .grow{flex:1;min-width:0}.pr-row .sub{font-size:12px;color:var(--dim)}.pr-row a{color:inherit;text-decoration:none}
+.pr-row .ck.passing{color:var(--ok)}.pr-row .ck.failing{color:var(--crit)}.pr-row .ck.pending{color:var(--warn)}.pr-row .ck.none{color:var(--dim)}
+.pr-row .place{font-family:var(--mono);font-size:12.5px}.pr-row .quote{color:var(--mut);font-size:13.5px;white-space:pre-wrap;max-height:4.6em;overflow:hidden}
+.pr-row input[type=checkbox]{margin-top:4px}
+.pr-form{display:flex;flex-direction:column;gap:8px;margin-top:10px}.pr-form .acts{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.btn.pri{background:var(--acc);color:var(--acc-fg);border-color:transparent}.pr-note{font-size:13px;color:var(--mut)}.pr-note.warn{color:var(--warn)}
 .wt{white-space:nowrap}.wt svg{vertical-align:-2px;margin-right:2px}.wt.gone{text-decoration:line-through}
 .st-label.needs_input{color:var(--warn)}.st-label.working,.st-label.starting{color:var(--ok)}.st-label.error{color:var(--crit)}
 #scroller{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;position:relative}
@@ -442,6 +453,7 @@ const P = {
   archive: '<path d="M3 5h18v4H3zM5 9v10h14V9M10 13h4"/>', play: '<path d="M7 5l12 7-12 7z"/>', pencil: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
   eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>', list: '<path d="M8 6h12M8 12h12M8 18h12M4 6v.01M4 12v.01M4 18v.01"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/>',
+  pr: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="19" r="2"/><path d="M6 7v10M18 17V10a3 3 0 0 0-3-3h-4M13 4l-3 3 3 3"/>',
   branch: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-6 3-12 7"/>',
   expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>', shrink: '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
@@ -489,6 +501,8 @@ const S = {
   qs: new Map(),        // question entryId -> { sel: Set[], other: string[], otherOn: bool[] }
   drafts: new Map(), els: new Map(), markRead: null, loaded: false,
   terms: new Map(),     // chat id -> TerminalScreen (kept apart from the session reducer)
+  prs: new Map(),       // chat id -> PrStatus (checkout + pull request, from the hub)
+  gh: { state: 'unknown' }, ghAuth: null,  // `gh` sign-in state and a sign-in in progress
   // Chats arrive as outlines; a transcript is fetched when its chat is opened, a page at a time.
   onDemand: false, fetchable: false,
   asked: new Set(),     // chats whose newest page this connection has asked for
@@ -736,6 +750,8 @@ function loadSnapshot(snap, onDemand) {
   S.agents = snap.agents || []; S.usage = snap.usage || []; S.newChatModes = snap.new_chat_modes || {};
   S.pinned = snap.pinned_projects || []; S.recent = snap.recent_projects || [];
   S.terms = new Map((snap.terminals || []).map((t) => [t.id, t]));
+  S.prs = new Map((snap.pull_requests || []).map((p) => [p.chat, p]));
+  S.gh = (snap.github && snap.github.status) || { state: 'unknown' }; S.ghAuth = (snap.github && snap.github.auth) || null;
   S.loaded = true;
   if (S.current && !S.sessions.has(S.current)) goList();
   mark({ list: true, usage: true, chrome: true, all: true, term: true });
@@ -786,6 +802,10 @@ function onHubEvent(ev) {
     case 'new_chat_modes': S.newChatModes = ev.modes; break;
     case 'projects': S.pinned = ev.pinned; S.recent = ev.recent; break;
     case 'toast': toast(ev.text, ev.level); break;
+    case 'pr_status': S.prs.set(ev.status.chat, ev.status); if (PRUI.id === ev.status.chat) renderPrSheet(); break;
+    case 'pr_draft': onPrDraft(ev); break;
+    case 'github_status': S.gh = ev.status; if (PRUI.id) renderPrSheet(); break;
+    case 'github_auth': S.ghAuth = ev.flow; if (PRUI.id) renderPrSheet(); break;
     case 'terminal': {
       const sc = ev.screen, old = S.terms.get(sc.id);
       S.terms.set(sc.id, sc);
@@ -940,6 +960,7 @@ function sessionMenu(id) {
       ${m.unread ? `<button data-act="m-read" data-sid="${id}">${ic('eye')} Mark as read</button>` : ''}
       ${!live ? `<button data-act="m-resume" data-sid="${id}">${ic('play')} Resume</button>` : ''}
       ${m.remote_control && m.remote_control.url ? `<a class="btn" style="display:block;margin:8px 0" href="${esc(m.remote_control.url)}" target="_blank" rel="noopener noreferrer">Open agent remote-control link</a>` : ''}
+      ${!m.parent && m.kind !== 'design' && !m.general ? `<button data-act="pr-open" data-sid="${id}">${ic('pr')} ${m.pr ? 'Pull request #' + m.pr.number : 'Commit, push and open a pull request'}</button>` : ''}
       <button data-act="m-detail">${ic('list')} ${S.compact ? 'Show every tool call' : 'Fold finished tool calls'}</button>
       ${wtLive(m) && !m.parent ? `<button data-act="m-wt-copy" data-sid="${id}">${ic('branch')} Copy worktree path</button><button data-act="m-wt-remove" data-sid="${id}">${ic('x')} Remove worktree…</button>` : ''}
       <button data-act="m-archive" data-sid="${id}">${ic('archive')} ${m.archived ? 'Unarchive' : 'Archive'}</button>
@@ -1029,7 +1050,7 @@ function renderChrome() {
   const m = s.meta, st = m.status.state, a = agentOf(m.agent);
   const statusTxt = st === 'error' ? `Error${m.status.message ? ': ' + m.status.message : ''}` : statusOf(m);
   $('#shead').innerHTML = `<button class="iconbtn back" data-act="back" aria-label="Back">${ic('back')}</button>${badge(m.agent, 's', st)}
-    <div class="t" data-act="m-rename" data-sid="${m.id}"><div class="t1">${esc(m.title)}</div><div class="t2">${esc(projectName(m.project))}${wtOf(m) ? ` · <span class="wt${wtOf(m).removed ? ' gone' : ''}" title="${esc(wtOf(m).path)}">${ic('branch', 'sm')}${esc(wtOf(m).removed ? 'worktree removed' : wtOf(m).branch)}</span>` : ''}${m.model ? ' · ' + esc(modelName(s.models, m.model)) : ''} · <span class="st-label ${st}">${esc(statusTxt)}</span></div></div>
+    <div class="t" data-act="m-rename" data-sid="${m.id}"><div class="t1">${esc(m.title)}</div><div class="t2">${esc(projectName(m.project))}${prChip(m)}${wtOf(m) ? ` · <span class="wt${wtOf(m).removed ? ' gone' : ''}" title="${esc(wtOf(m).path)}">${ic('branch', 'sm')}${esc(wtOf(m).removed ? 'worktree removed' : wtOf(m).branch)}</span>` : ''}${m.model ? ' · ' + esc(modelName(s.models, m.model)) : ''} · <span class="st-label ${st}">${esc(statusTxt)}</span></div></div>
     ${termButton(m.id)}<button class="iconbtn" data-act="menu" data-sid="${m.id}" aria-label="Actions">${ic('more')}</button>`;
   const sel = $('#mode'), offered = chatModes(s), modes = offered.includes(m.permission_mode) ? offered : offered.concat([m.permission_mode]);
   const opts = modes.map((x) => `<option value="${x}"${x === m.permission_mode ? ' selected' : ''}>${esc(modeLabel(m.agent, x))}</option>`).join('');
@@ -1512,6 +1533,127 @@ async function askRemoveWorktree(s, deleting) {
   await send({ type: 'remove_worktree', id: s.meta.id, delete_branch: branch, force: !!risk });
 }
 
+/* ======================= pull requests ======================= */
+// A chat's way out: commit, push, open a pull request, watch it, send its failing checks and
+// review comments back to the agent, merge. The hub does the work (git and gh on the computer);
+// this is the panel for it (mirrors apps/desktop/src/ui/pr.rs).
+const PRUI = { id: null, form: null, vals: {}, picks: new Map(), writing: null };
+const PR_STATE = { open: 'open', draft: 'draft', merged: 'merged', closed: 'closed' };
+function prChip(m) {
+  const p = m.pr;
+  if (!p) return '';
+  const c = p.state === 'open' || p.state === 'draft' ? p.checks : 'none';
+  return ` · <button class="prchip ${p.state}" data-act="pr-open" data-sid="${m.id}" title="Pull request #${p.number}">${ic('pr', 'sm')}#${p.number} ${PR_STATE[p.state] || p.state}${c !== 'none' ? `<i class="pd ${c}"></i>` : ''}</button>`;
+}
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const CHECK_WORD = { passing: 'Passed', failing: 'Failed', pending: 'Running', skipped: 'Skipped' };
+const REVIEW_WORD = { approved: 'Approved', changes_requested: 'Changes requested', review_required: 'Review required' };
+const METHOD_WORD = { squash: 'Squash and merge', merge: 'Create a merge commit', rebase: 'Rebase and merge' };
+/** The review threads ticked to send: until something is ticked, the open ones. */
+function prPicked(id, d) {
+  const set = PRUI.picks.get(id);
+  return set ? new Set([...set].filter((t) => d.threads.some((x) => x.id === t))) : new Set(d.threads.filter((t) => !t.resolved).map((t) => t.id));
+}
+function prConnectHtml() {
+  const g = S.gh, auth = S.ghAuth;
+  if (auth) return `<div class="pr-note">${esc(auth.purpose)}: ${auth.code ? `enter <b class="mono">${esc(auth.code)}</b> at <a href="${esc(auth.url)}" target="_blank" rel="noopener noreferrer">${esc(auth.url)}</a> on any device, then come back.` : 'starting…'}</div><div class="pr-form"><div class="acts"><button class="btn" data-act="gh-cancel">Cancel</button></div></div>`;
+  if (g.state === 'missing') return '<div class="pr-note warn">The GitHub CLI (gh) isn\'t installed on the computer running Mothr. It opens and merges pull requests.</div>';
+  if (g.state === 'signed_out') return `<div class="pr-note">Sign in to GitHub to open and merge pull requests from here.</div><div class="pr-form"><div class="acts"><button class="btn pri" data-act="gh-signin">Sign in with GitHub</button></div></div>`;
+  if (g.state === 'needs_access') return `<div class="pr-note">Signed in as ${esc(g.user)}, but the token needs the ${esc((g.missing || []).join(', '))} permission.</div><div class="pr-form"><div class="acts"><button class="btn pri" data-act="gh-grant">Grant access</button></div></div>`;
+  if (g.state !== 'ready') return '<div class="pr-note">Checking GitHub…</div>';
+  return '';
+}
+function prFormHtml(id, st) {
+  const v = PRUI.vals, g = st.git;
+  const field = (key, tag, ph, rows) => tag === 'ta' ? `<textarea class="field" data-prf="${key}" rows="${rows || 4}" placeholder="${ph}">${esc(v[key] || '')}</textarea>` : `<input class="field" data-prf="${key}" placeholder="${ph}" value="${esc(v[key] || '')}">`;
+  const write = (what) => `<button class="btn" data-act="pr-write" data-what="${what}"${PRUI.writing === what ? ' disabled' : ''}>${PRUI.writing === what ? 'Writing…' : 'Write it for me'}</button>`;
+  if (PRUI.form === 'commit') return `<div class="pr-form">${field('msg', 'ta', 'Commit message', 5)}<div class="acts">${write('commit')}<span style="flex:1"></span><button class="btn" data-act="pr-form" data-f="">Cancel</button><button class="btn pri" data-act="pr-commit">Commit</button></div></div>`;
+  if (PRUI.form === 'branch') return `<div class="pr-form"><div class="pr-note">The branch starts here and keeps your changes.</div>${field('branch', 'in', 'Branch name')}<div class="acts"><span style="flex:1"></span><button class="btn" data-act="pr-form" data-f="">Cancel</button><button class="btn pri" data-act="pr-branch-go">Start branch</button></div></div>`;
+  if (PRUI.form === 'create') return `<div class="pr-form">${field('title', 'in', 'Title')}${field('body', 'ta', 'Description', 7)}${field('base', 'in', 'Merge into')}<div class="acts"><label class="switch${v.draft ? ' on' : ''}" data-act="pr-draft-toggle"><i></i><span>Draft</span></label><span style="flex:1"></span>${write('pull_request')}</div><div class="acts"><span style="flex:1"></span><button class="btn" data-act="pr-form" data-f="">Cancel</button><button class="btn pri" data-act="pr-create-go">Create</button></div></div>`;
+  return '';
+}
+function prStepsHtml(id, m, st, ready, withOpen) {
+  const g = st.git, files = g.uncommitted, pushed = g.pushed && g.unpushed === 0;
+  const row = (done, title, sub, btn) => `<div class="pr-row"><span class="ck ${done ? 'passing' : 'none'}">${ic(done ? 'check' : 'info')}</span><div class="grow">${esc(title)}${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</div>${btn || ''}</div>`;
+  let h = `<div class="pr-sec"><div class="lbl">${withOpen ? 'Open a pull request' : 'More work'}</div>`;
+  if (!g.remote || !g.github) h += `<div class="pr-note">${g.remote ? 'The origin isn\'t a GitHub repo' : 'This checkout has no origin to push to'}</div>`;
+  h += row(files === 0, files === 0 ? 'Everything is committed' : plural(files, 'file changed', 'files changed'), g.branch ? `on ${g.branch}` : '', files ? '<button class="btn" data-act="pr-form" data-f="commit">Commit…</button>' : '');
+  const onMain = g.branch && g.default_branch && g.branch === g.default_branch;
+  if (onMain) {
+    h += row(false, `On ${g.default_branch}, the main branch`, 'Start a branch for this work before pushing', '<button class="btn" data-act="pr-form" data-f="branch">Start a branch…</button>');
+    return h + '</div>' + prFormHtml(id, st);
+  }
+  if (!ready) return h + '</div>' + prFormHtml(id, st) + prConnectHtml();
+  const can = g.remote && g.github && g.branch;
+  h += row(pushed, pushed ? 'Pushed' : g.pushed ? plural(g.unpushed, 'commit not pushed', 'commits not pushed') : g.unpushed ? `${plural(g.unpushed, 'commit', 'commits')} to publish` : 'Not pushed yet', pushed || !g.branch ? '' : `to origin/${g.branch}`, can && !pushed ? '<button class="btn" data-act="pr-push">Push</button>' : '');
+  if (withOpen) h += row(false, 'No pull request yet', g.base ? `into ${g.base}` : '', can && pushed ? '<button class="btn pri" data-act="pr-form" data-f="create">Create pull request…</button>' : '');
+  return h + '</div>' + prFormHtml(id, st);
+}
+function prSheetHtml(id) {
+  const s = S.sessions.get(id);
+  if (!s) return '';
+  const m = s.meta, st = S.prs.get(id), ready = S.gh.state === 'ready';
+  const d = st && st.pr;
+  const head = (title, state, url) => `<div class="rowx" style="margin-bottom:4px"><span class="prchip ${state || ''}">${ic('pr')}</span><b style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(title)}</b>${state ? `<span class="pr-note">${esc(PR_STATE[state])}</span>` : ''}<button class="iconbtn" data-act="pr-refresh" aria-label="Check GitHub now">${ic('refresh')}</button>${url ? `<a class="iconbtn" href="${esc(url)}" target="_blank" rel="noopener noreferrer" aria-label="Open on GitHub">${ic('chev')}</a>` : ''}</div>`;
+  if (!st) return head(m.pr ? `#${m.pr.number}` : 'Pull request', m.pr && m.pr.state, m.pr && m.pr.url) + '<div class="pr-note">Reading the checkout…</div>';
+  let h = '';
+  if (st.error) h += `<div class="pr-note warn">${esc(st.error)}</div>`;
+  if (!d) return head('Pull request', null, null) + h + prStepsHtml(id, m, st, ready, true);
+  const live = d.state === 'open' || d.state === 'draft';
+  h = head(`#${d.number} ${d.title}`, d.state, d.url) + h;
+  h += `<div class="pr-note">${ic('branch', 'sm')} ${esc(d.head)} → ${esc(d.base)}${d.review !== 'none' ? ` · ${esc(REVIEW_WORD[d.review] || d.review)}` : ''}${d.mergeable === 'conflicting' ? ' · <span style="color:var(--warn)">Has conflicts</span>' : ''}</div>`;
+  if (live && !ready) return h + prConnectHtml();
+  if (live) {
+    const failing = d.checks.filter((c) => c.state === 'failing').length, running = d.checks.filter((c) => c.state === 'pending').length, passed = d.checks.filter((c) => c.state === 'passing').length;
+    const parts = [failing && `${failing} failing`, running && `${running} running`, passed && `${passed} passed`].filter(Boolean).join(' · ');
+    h += `<div class="pr-sec"><div class="lbl">Checks <span style="text-transform:none;letter-spacing:0;font-weight:400">${esc(parts)}</span><span class="sp"></span>${failing ? '<button class="btn" data-act="pr-fix">Fix failing checks</button>' : ''}</div>`;
+    h += d.checks.length ? d.checks.map((c) => `<div class="pr-row"><span class="ck ${c.state === 'skipped' ? 'none' : c.state}">${ic(c.state === 'passing' ? 'check' : c.state === 'failing' ? 'x' : 'info')}</span><div class="grow">${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">` : ''}${esc(c.workflow && c.workflow !== c.name ? c.workflow + ' / ' + c.name : c.name)}${c.url ? '</a>' : ''}</div><span class="sub">${CHECK_WORD[c.state] || c.state}</span></div>`).join('') : '<div class="pr-note">No checks reported</div>';
+    h += '</div>';
+    const picked = prPicked(id, d), open = d.threads.filter((t) => !t.resolved).length;
+    h += `<div class="pr-sec"><div class="lbl">Review comments <span style="text-transform:none;letter-spacing:0;font-weight:400">${open} open</span><span class="sp"></span>${d.threads.length ? `<button class="btn" data-act="pr-send"${picked.size ? '' : ' disabled'}>Send ${picked.size || ''} to the agent</button>` : ''}</div>`;
+    h += d.threads.length ? d.threads.map((t) => {
+      const c = t.comments[0] || {}, by = [...new Set(t.comments.map((x) => x.author))].join(', ');
+      const place = t.path ? (t.line ? `${t.path}:${t.line}` : t.path) : 'Pull request';
+      return `<div class="pr-row"><input type="checkbox" data-act="pr-pick" data-t="${esc(t.id)}"${picked.has(t.id) ? ' checked' : ''}><div class="grow"><div class="place">${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc(place)}</a>` : esc(place)}${t.resolved ? ' <span style="color:var(--ok)">resolved</span>' : t.outdated ? ' <span class="sub">outdated</span>' : ''}</div><div class="quote">${esc((c.body || '').trim())}</div><div class="sub">${esc(by)}${t.comments.length > 1 ? ' · ' + plural(t.comments.length, 'comment', 'comments') : ''}</div></div></div>`;
+    }).join('') : '<div class="pr-note">No comments yet</div>';
+    h += '</div>';
+    const blocked = d.mergeable === 'conflicting' || d.state === 'draft';
+    const methods = d.merge_methods.length ? d.merge_methods : ['squash', 'merge', 'rebase'];
+    h += `<div class="pr-sec"><div class="pr-form"><div class="acts"><span class="pr-note${blocked ? ' warn' : ''}" style="flex:1">${d.mergeable === 'conflicting' ? 'Resolve the conflicts before merging' : d.state === 'draft' ? 'Still a draft' : ''}</span><select class="field" id="pr-method" style="width:auto">${methods.map((x) => `<option value="${x}">${esc(METHOD_WORD[x] || x)}</option>`).join('')}</select><button class="btn pri" data-act="pr-merge"${blocked ? ' disabled' : ''}>Merge…</button></div></div></div>`;
+    h += prStepsHtml(id, m, st, ready, false);
+  } else {
+    const tidy = d.state === 'merged' && !m.worktree && d.base ? `<button class="btn" data-act="pr-switch">Switch to ${esc(d.base)}</button>` : d.state === 'merged' && wtLive(m) ? '<button class="btn" data-act="m-wt-remove" data-sid="' + id + '">Remove worktree…</button>' : '';
+    h += `<div class="pr-sec"><div class="acts pr-form"><span class="pr-note" style="flex:1">${d.state === 'merged' ? 'Merged into ' + esc(d.base) + '.' : 'Closed without merging.'}</span>${tidy}</div></div>`;
+  }
+  return h;
+}
+function renderPrSheet() {
+  if (!PRUI.id || !$('#sheet-wrap').classList.contains('open')) return;
+  // Don't pull the form from under someone typing.
+  const a = document.activeElement;
+  if (a && $('#sheet').contains(a) && a.matches('input[type=text],input:not([type]),textarea')) return;
+  const sc = $('#sheet').scrollTop;
+  $('#sheet').innerHTML = `<div class="grab"></div>${prSheetHtml(PRUI.id)}`;
+  $('#sheet').scrollTop = sc;
+}
+function openPrSheet(id) {
+  PRUI.id = id; PRUI.form = null; PRUI.vals = {}; PRUI.writing = null;
+  openSheet(prSheetHtml(id));
+  send({ type: 'pr_refresh', id }, true);
+}
+$('#sheet-wrap').addEventListener('transitionend', () => { if (!$('#sheet-wrap').classList.contains('open')) PRUI.id = null; });
+function onPrDraft(ev) {
+  if (ev.id !== PRUI.id) return;
+  const asked = PRUI.writing === ev.what;
+  PRUI.writing = null;
+  if (ev.error) toast(ev.error, 'warning');
+  if (!ev.error && ev.what === 'commit') PRUI.vals.msg = ev.body ? `${ev.title}\n\n${ev.body}` : ev.title;
+  if (!ev.error && ev.what === 'pull_request' && ev.title && (asked || !PRUI.vals.title || !PRUI.vals.body)) { PRUI.vals.title = ev.title; PRUI.vals.body = ev.body; }
+  const a = document.activeElement; if (a) a.blur();
+  renderPrSheet();
+}
+const prDetails = () => { const st = S.prs.get(PRUI.id); return st && st.pr; };
+
 /* ======================= sheet ======================= */
 function openSheet(html) {
   $('#sheet').innerHTML = `<div class="grab"></div>${html}`;
@@ -1974,6 +2116,48 @@ const ACTIONS = {
     }
   },
 };
+/* Pull request actions (the panel is above). */
+Object.assign(ACTIONS, {
+  'pr-open': (d) => openPrSheet(d.sid),
+  'pr-refresh': () => { send({ type: 'pr_refresh', id: PRUI.id }); toast('Checking GitHub…'); },
+  'pr-form': (d) => {
+    PRUI.form = d.f || null;
+    const st = S.prs.get(PRUI.id);
+    if (d.f === 'create' && st) { PRUI.vals.base = PRUI.vals.base || st.git.base || ''; send({ type: 'pr_draft', id: PRUI.id, what: 'pull_request', generate: false }, true); }
+    if (d.f === 'branch' && st && !PRUI.vals.branch) PRUI.vals.branch = st.git.suggested_branch || '';
+    renderPrSheet();
+  },
+  'pr-write': (d) => { PRUI.writing = d.what; send({ type: 'pr_draft', id: PRUI.id, what: d.what, generate: true }); renderPrSheet(); },
+  'pr-draft-toggle': () => { PRUI.vals.draft = !PRUI.vals.draft; renderPrSheet(); },
+  'pr-commit': () => { const message = (PRUI.vals.msg || '').trim(); if (!message) return toast('Write a commit message first', 'warning'); send({ type: 'git_commit', id: PRUI.id, message }); PRUI.form = null; PRUI.vals.msg = ''; renderPrSheet(); },
+  'pr-branch-go': () => { const name = (PRUI.vals.branch || '').trim(); if (!name) return; send({ type: 'git_start_branch', id: PRUI.id, name }); PRUI.form = null; renderPrSheet(); },
+  'pr-push': () => send({ type: 'git_push', id: PRUI.id }),
+  'pr-create-go': () => {
+    const v = PRUI.vals;
+    if (!(v.title || '').trim()) return toast('Give the pull request a title', 'warning');
+    send({ type: 'pr_create', id: PRUI.id, title: v.title.trim(), body: v.body || '', base: (v.base || '').trim() || null, draft: !!v.draft });
+    PRUI.form = null; renderPrSheet();
+  },
+  'pr-pick': (d, el) => { const d2 = prDetails(); if (!d2) return; const set = prPicked(PRUI.id, d2); if (set.has(d.t)) set.delete(d.t); else set.add(d.t); PRUI.picks.set(PRUI.id, set); renderPrSheet(); },
+  'pr-fix': () => send({ type: 'pr_fix_checks', id: PRUI.id }),
+  'pr-send': () => { const d = prDetails(); if (d) send({ type: 'pr_send_comments', id: PRUI.id, threads: [...prPicked(PRUI.id, d)] }); },
+  'pr-merge': () => {
+    const d = prDetails(), method = $('#pr-method') ? $('#pr-method').value : 'squash';
+    if (!d || !window.confirm(`Merge #${d.number} into ${d.base} (${METHOD_WORD[method] || method})? Mothr can't undo it.`)) return;
+    send({ type: 'pr_merge', id: PRUI.id, method });
+  },
+  'pr-switch': () => send({ type: 'pr_switch_to_base', id: PRUI.id }),
+  'gh-signin': () => send({ type: 'github_sign_in' }),
+  'gh-grant': () => send({ type: 'github_grant_access' }),
+  'gh-cancel': () => send({ type: 'github_cancel_auth' }),
+});
+// The open chat keeps its checkout and pull request read while it's on screen.
+setInterval(() => {
+  const s = cur();
+  if (document.hidden || !s || s.meta.parent || s.meta.general || s.meta.kind === 'design') return;
+  send({ type: 'pr_refresh', id: s.meta.id }, true);
+}, 45000);
+
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
   if (!el) return;
@@ -1986,6 +2170,7 @@ document.addEventListener('click', (e) => {
 document.addEventListener('input', (e) => {
   const t = e.target;
   if (t.id === 'nc-q') { NC.q = t.value; searchProjects(); }
+  else if (t.dataset && t.dataset.prf) PRUI.vals[t.dataset.prf] = t.value;
   else if (t.classList.contains('qother')) {
     const q = findEntry(t.dataset.eid);
     if (q) { qState(q).other[+t.dataset.q] = t.value; const b = $('#qnext'); if (b) b.disabled = !dockReady(q); }

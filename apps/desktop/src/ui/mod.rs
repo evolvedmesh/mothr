@@ -10,6 +10,7 @@ pub mod detached;
 pub mod diff;
 pub mod git_graph;
 pub mod github;
+pub mod pr;
 pub mod home;
 pub mod kit;
 pub mod lightbox;

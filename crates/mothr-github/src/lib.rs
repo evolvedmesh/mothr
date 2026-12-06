@@ -9,6 +9,8 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
+
+pub mod pr;
 use std::time::{Duration, Instant};
 
 /// The scopes Mothr needs: `repo` reads the runs of private repos.
@@ -38,7 +40,7 @@ pub fn gh_path() -> Option<PathBuf> {
     which::which_in("gh", Some(path), cwd).ok()
 }
 
-fn gh(program: &Path) -> Command {
+pub(crate) fn gh(program: &Path) -> Command {
     let mut cmd = Command::new(program);
     cmd.env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
@@ -49,14 +51,18 @@ fn gh(program: &Path) -> Command {
     cmd
 }
 
-struct Output {
-    ok: bool,
-    stdout: String,
-    stderr: String,
+pub(crate) struct Output {
+    pub(crate) ok: bool,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
 }
 
 /// Run to the end, or kill after `TIMEOUT` (a hung network shouldn't hang Mothr).
-fn run(mut cmd: Command) -> Option<Output> {
+pub(crate) fn run(cmd: Command) -> Option<Output> {
+    run_for(cmd, TIMEOUT)
+}
+
+pub(crate) fn run_for(mut cmd: Command, timeout: Duration) -> Option<Output> {
     let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
     let mut out = child.stdout.take()?;
     let mut err = child.stderr.take()?;
@@ -74,7 +80,7 @@ fn run(mut cmd: Command) -> Option<Output> {
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
-            Ok(None) if start.elapsed() > TIMEOUT => {
+            Ok(None) if start.elapsed() > timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
                 return None;

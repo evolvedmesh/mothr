@@ -313,6 +313,9 @@ pub struct SessionMeta {
     /// The chat's own git worktree of `project`, where the agent runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<crate::worktree::Worktree>,
+    /// The pull request the chat opened (or that Mothr found for its branch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<crate::pr::PullRequest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -387,6 +390,7 @@ impl SessionMeta {
             workspace: None,
             extra_projects: Vec::new(),
             worktree: None,
+            pr: None,
         }
     }
 

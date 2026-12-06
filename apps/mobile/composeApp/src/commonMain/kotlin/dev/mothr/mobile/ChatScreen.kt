@@ -106,6 +106,7 @@ import dev.mothr.client.ChatStatus
 import dev.mothr.client.ConnectionState
 import dev.mothr.client.Delivery
 import dev.mothr.client.EntryView
+import dev.mothr.client.PrChecksView
 import dev.mothr.client.StepsView
 import dev.mothr.client.ToolState
 import dev.mothr.mobile.resources.Res
@@ -123,6 +124,7 @@ import dev.mothr.mobile.resources.ic_list_tree
 import dev.mothr.mobile.resources.ic_circle_alert
 import dev.mothr.mobile.resources.ic_copy
 import dev.mothr.mobile.resources.ic_corner_down_right
+import dev.mothr.mobile.resources.ic_git_pull_request
 import dev.mothr.mobile.resources.ic_globe
 import dev.mothr.mobile.resources.ic_info
 import dev.mothr.mobile.resources.ic_list_checks
@@ -144,6 +146,16 @@ import org.jetbrains.compose.resources.DrawableResource
 @Composable
 fun ChatScreen(model: AppModel) {
     val chat = model.openChat
+    // The desktop keeps a chat's checkout and pull request read while a view keeps asking.
+    val shipId = chat?.summary?.takeIf { it.parentId == null && !it.design && !it.general }?.id
+    LaunchedEffect(shipId) {
+        if (shipId != null) {
+            while (true) {
+                model.act { refreshPr(shipId) }
+                delay(45_000)
+            }
+        }
+    }
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
         if (chat == null) {
             TopBar(model, null)
@@ -183,6 +195,7 @@ private fun TopBar(model: AppModel, chat: ChatDetail?) {
                         listOfNotNull(
                             s.statusLabel,
                             s.projectName,
+                            s.pr?.let { "#${it.number} ${it.state.name.lowercase()}" },
                             s.worktree?.let { if (it.removed) "worktree removed" else it.branch.removePrefix("mothr/") },
                             chat.modelName ?: s.agent.shortName,
                         ).joinToString(" · "),
@@ -213,6 +226,16 @@ private fun TopBar(model: AppModel, chat: ChatDetail?) {
             }
         } else {
             IconBtn(Res.drawable.ic_gauge, tint = pal.textMuted) { model.showUsage = true }
+        }
+        if (s.parentId == null && !s.design && !s.general) {
+            // A chat with a pull request shows how its checks stand; the sheet has the rest.
+            val tint = when (s.pr?.checks) {
+                PrChecksView.FAILING -> pal.danger
+                PrChecksView.PENDING -> pal.warning
+                PrChecksView.PASSING -> pal.success
+                else -> pal.textMuted
+            }
+            IconBtn(Res.drawable.ic_git_pull_request, tint = tint) { model.showPr(s.id) }
         }
         IconBtn(Res.drawable.ic_terminal, tint = pal.textMuted) { model.showTerminal(s.id) }
     }

@@ -102,40 +102,56 @@ fn panel(store: &Entity<Store>, project: &std::path::Path, cx: &App) -> AnyEleme
         .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(repo.repo.clone()))
         .child(refresh);
 
-    let body = if let Some(flow) = gh.auth.clone() {
-        auth_flow(store, flow, &pal)
-    } else {
-        match &gh.status {
-            GithubStatus::Ready { .. } => runs_list(&repo, &pal),
-            GithubStatus::Unknown => note("Checking GitHub…", None, &pal).into_any_element(),
-            GithubStatus::Missing => v_flex()
-                .gap(sz(8.))
-                .child(note("The GitHub CLI (gh) isn't installed. Mothr uses it to read your Actions runs.", None, &pal))
-                .child(
-                    h_flex()
-                        .px(sz(8.))
-                        .gap(sz(8.))
-                        .child(Button::new("gh-get").small().icon(icon("external-link")).label("Get the GitHub CLI").on_click(|_, _, cx| cx.open_url("https://cli.github.com")))
-                        .child(command_button(store, "gh-recheck", "I've installed it", AppCommand::GithubRefresh { project: None })),
-                )
-                .into_any_element(),
-            GithubStatus::SignedOut => v_flex()
-                .gap(sz(8.))
-                .child(note("Sign in to GitHub to see the Actions runs of this repo and hear when they finish.", None, &pal))
-                .child(h_flex().px(sz(8.)).child(command_button(store, "gh-signin", "Sign in with GitHub", AppCommand::GithubSignIn).primary()))
-                .into_any_element(),
-            GithubStatus::NeedsAccess { user, missing } => v_flex()
-                .gap(sz(8.))
-                .child(note(
-                    format!("Signed in as {user}, but the token can't read workflow runs. It needs the {} permission.", missing.join(", ")),
-                    None,
-                    &pal,
-                ))
-                .child(h_flex().px(sz(8.)).child(command_button(store, "gh-grant", "Grant access", AppCommand::GithubGrantAccess).primary()))
-                .into_any_element(),
-        }
-    };
+    let body = connect_body(store, &gh, &ACTIONS, &pal).unwrap_or_else(|| runs_list(&repo, &pal));
     v_flex().w(sz(400.)).max_h(sz(420.)).child(head).child(body).into_any_element()
+}
+
+/// Why Mothr wants GitHub, in the words the sign-in help uses.
+pub struct Need {
+    /// "Mothr uses it to …"
+    uses: &'static str,
+    /// "Sign in to GitHub to …"
+    goal: &'static str,
+    /// "the token can't …"
+    cant: &'static str,
+}
+
+const ACTIONS: Need = Need { uses: "read your Actions runs", goal: "see the Actions runs of this repo and hear when they finish", cant: "read workflow runs" };
+
+/// What opening, watching and merging pull requests needs.
+pub const PULL_REQUESTS: Need = Need { uses: "open, watch and merge pull requests", goal: "open and merge pull requests from here", cant: "open pull requests" };
+
+/// What stands in the way of using GitHub: a sign-in under way, `gh` missing, signed out, or
+/// missing access, each with its button. None when it's ready.
+pub fn connect_body(store: &Entity<Store>, gh: &GithubSnapshot, need: &Need, pal: &tokens::Palette) -> Option<AnyElement> {
+    if let Some(flow) = gh.auth.clone() {
+        return Some(auth_flow(store, flow, pal));
+    }
+    Some(match &gh.status {
+        GithubStatus::Ready { .. } => return None,
+        GithubStatus::Unknown => note("Checking GitHub…", None, pal).into_any_element(),
+        GithubStatus::Missing => v_flex()
+            .gap(sz(8.))
+            .child(note(format!("The GitHub CLI (gh) isn't installed. Mothr uses it to {}.", need.uses), None, pal))
+            .child(
+                h_flex()
+                    .px(sz(8.))
+                    .gap(sz(8.))
+                    .child(Button::new("gh-get").small().icon(icon("external-link")).label("Get the GitHub CLI").on_click(|_, _, cx| cx.open_url("https://cli.github.com")))
+                    .child(command_button(store, "gh-recheck", "I've installed it", AppCommand::GithubRefresh { project: None })),
+            )
+            .into_any_element(),
+        GithubStatus::SignedOut => v_flex()
+            .gap(sz(8.))
+            .child(note(format!("Sign in to GitHub to {}.", need.goal), None, pal))
+            .child(h_flex().px(sz(8.)).child(command_button(store, "gh-signin", "Sign in with GitHub", AppCommand::GithubSignIn).primary()))
+            .into_any_element(),
+        GithubStatus::NeedsAccess { user, missing } => v_flex()
+            .gap(sz(8.))
+            .child(note(format!("Signed in as {user}, but the token can't {}. It needs the {} permission.", need.cant, missing.join(", ")), None, pal))
+            .child(h_flex().px(sz(8.)).child(command_button(store, "gh-grant", "Grant access", AppCommand::GithubGrantAccess).primary()))
+            .into_any_element(),
+    })
 }
 
 fn command_button(store: &Entity<Store>, id: &'static str, label: &'static str, command: AppCommand) -> Button {

@@ -20,6 +20,8 @@ import dev.mothr.client.FileView
 import dev.mothr.client.ModelSettings
 import dev.mothr.client.MothrClient
 import dev.mothr.client.ProjectView
+import dev.mothr.client.PrDraftView
+import dev.mothr.client.PrPanelView
 import dev.mothr.client.TerminalView
 import dev.mothr.client.UsageView
 import kotlinx.coroutines.CancellationException
@@ -139,6 +141,14 @@ class AppModel(private val scope: CoroutineScope) {
     var terminalFor: String? by mutableStateOf(null)
         private set
     var terminal: TerminalView? by mutableStateOf(null)
+        private set
+
+    /** The chat whose pull request sheet is open, what the desktop says about it, and the last text it drafted. */
+    var prFor: String? by mutableStateOf(null)
+        private set
+    var prPanel: PrPanelView? by mutableStateOf(null)
+        private set
+    var prDraft: PrDraftView? by mutableStateOf(null)
         private set
 
     var query by mutableStateOf("")
@@ -651,11 +661,13 @@ class AppModel(private val scope: CoroutineScope) {
         }
         val id = stack.lastOrNull()
         val termId = terminalFor
+        val prId = prFor
         val q = query
         val snapshot = withContext(Dispatchers.Default) {
             Snapshot(
                 c.connection(), c.chatGroups(q), c.usage(), c.agents(), c.projects(), id?.let { c.chat(it) },
                 termId?.let { c.terminal(it) }, c.takeToasts(), c.attention(), c.drafts(),
+                prId?.let { c.prPanel(it) }, prId?.let { c.prDraft(it) },
             )
         }
         if (computer.client !== c) return
@@ -669,6 +681,10 @@ class AppModel(private val scope: CoroutineScope) {
         drafts = snapshot.drafts
         if (id == stack.lastOrNull()) openChat = snapshot.chat
         if (termId != null && termId == terminalFor) terminal = snapshot.terminal
+        if (prId != null && prId == prFor) {
+            prPanel = snapshot.prPanel
+            prDraft = snapshot.prDraft
+        }
         snapshot.toasts.lastOrNull()?.let { toast = it.text }
     }
 
@@ -683,6 +699,8 @@ class AppModel(private val scope: CoroutineScope) {
         val toasts: List<dev.mothr.client.Toast>,
         val attention: List<Attention>,
         val drafts: List<DraftView>,
+        val prPanel: PrPanelView?,
+        val prDraft: PrDraftView?,
     )
 
     private fun update(computer: Computer, conn: ConnectionInfo, items: List<Attention>) {
@@ -781,6 +799,21 @@ class AppModel(private val scope: CoroutineScope) {
         hideTerminal()
         stack = stack.dropLast(1)
         openChat = stack.lastOrNull()?.let { client?.chat(it) }
+    }
+
+    // Pull request: the desktop commits, pushes, opens and merges; the phone asks and shows.
+
+    /** Open the pull request sheet of a chat and have the desktop read it now. */
+    fun showPr(chatId: String) {
+        prFor = chatId
+        prPanel = client?.prPanel(chatId)
+        prDraft = client?.prDraft(chatId)
+        act { refreshPr(chatId) }
+    }
+
+    fun hidePr() {
+        prFor = null
+        prPanel = null
     }
 
     /** Run a client command off the main thread; failures become a toast. */

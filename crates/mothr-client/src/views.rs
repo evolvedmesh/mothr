@@ -1,5 +1,7 @@
 //! Flat, UI-ready records exported to Kotlin/Swift. Everything here is plain data.
 
+use crate::pr::PrChipView;
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct AgentRef {
     /// Stable id: "claude_code", "codex", "copilot", "open_code", "hermes".
@@ -47,6 +49,8 @@ pub struct ChatSummary {
     pub parent_id: Option<String>,
     /// The git worktree the chat runs in, if it has one.
     pub worktree: Option<WorktreeView>,
+    /// The pull request the chat opened, if it has one.
+    pub pr: Option<PrChipView>,
 }
 
 /// A chat's own git worktree.

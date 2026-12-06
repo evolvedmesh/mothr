@@ -23,7 +23,7 @@ const STATUS_NOT_READY_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 pub(crate) struct GithubState {
-    status: GithubStatus,
+    pub(crate) status: GithubStatus,
     status_at: Option<Instant>,
     /// By project folder.
     repos: BTreeMap<PathBuf, RepoRuns>,
@@ -78,6 +78,7 @@ impl Hub {
         loop {
             if self.settings.read().github_actions {
                 self.github_tick().await;
+                self.pr_tick().await;
             }
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(10)) => {}
@@ -198,7 +199,7 @@ impl Hub {
         slug
     }
 
-    fn set_github_status(&self, status: GithubStatus) {
+    pub(crate) fn set_github_status(&self, status: GithubStatus) {
         let changed = {
             let mut st = self.state.write();
             st.github.status_at = Some(Instant::now());
