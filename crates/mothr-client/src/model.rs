@@ -511,9 +511,11 @@ impl Store {
         let models = if own_models.is_empty() { self.agent_models.get(&m.agent).map(Vec::as_slice).unwrap_or_default() } else { own_models };
         let ctx = m.context;
         let (efforts, contexts) = model_settings(models, m.model.as_deref());
+        // Subagents still running: the ones waiting on the user first, then working, then idle;
+        // newest first within each. Finished ones aren't listed.
         let subagents = {
-            let mut subs: Vec<&SessionState> = self.sessions.values().filter(|c| c.meta.parent == Some(id)).collect();
-            subs.sort_by_key(|c| c.meta.created_at);
+            let mut subs: Vec<&SessionState> = self.sessions.values().filter(|c| c.meta.parent == Some(id) && c.meta.status.is_live()).collect();
+            subs.sort_by_key(|c| (subagent_rank(&c.meta.status), std::cmp::Reverse(c.meta.created_at)));
             subs.into_iter().map(|c| self.summary(c)).collect()
         };
         let entries: Vec<EntryView> = transcript.map(|t| t.entries.iter().map(entry_view).collect()).unwrap_or_default();
@@ -777,6 +779,15 @@ fn chat_status(s: &SessionStatus) -> ChatStatus {
         SessionStatus::NeedsInput => ChatStatus::NeedsYou,
         SessionStatus::Error(_) => ChatStatus::Error,
         SessionStatus::Ended => ChatStatus::Ended,
+    }
+}
+
+/// Where a live subagent sits in its orchestrator's list: waiting on the user, busy, then idle.
+fn subagent_rank(s: &SessionStatus) -> u8 {
+    match s {
+        SessionStatus::NeedsInput => 0,
+        SessionStatus::Starting | SessionStatus::Working => 1,
+        _ => 2,
     }
 }
 
@@ -1245,6 +1256,33 @@ mod tests {
         assert_eq!((busy.subagents_running, busy.subagents_total), (1, 1));
         assert_eq!(st.groups("approv").len(), 1);
         assert_eq!(st.needs_you_count(), 1);
+    }
+
+    #[test]
+    fn a_chat_lists_its_running_subagents_most_urgent_first() {
+        let parent = session("Orchestrator", SessionStatus::Working);
+        let pid = parent.meta.id;
+        let mut sessions = vec![parent];
+        let start = chrono::Utc::now();
+        for (i, (title, status)) in [
+            ("old working", SessionStatus::Working),
+            ("done", SessionStatus::Ended),
+            ("idle", SessionStatus::Idle),
+            ("failed", SessionStatus::Error("boom".into())),
+            ("new working", SessionStatus::Working),
+            ("asking", SessionStatus::NeedsInput),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut s = session(title, status);
+            s.meta.parent = Some(pid);
+            s.meta.created_at = start + chrono::Duration::seconds(i as i64);
+            sessions.push(s);
+        }
+        let st = store(sessions);
+        let titles: Vec<_> = st.detail(pid).unwrap().subagents.into_iter().map(|s| s.title).collect();
+        assert_eq!(titles, ["asking", "new working", "old working", "idle"]);
     }
 
     #[test]
