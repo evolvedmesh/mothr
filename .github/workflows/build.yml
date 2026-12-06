@@ -63,7 +63,7 @@ jobs:
           key: linux-release
 
       - name: Build
-        run: cargo build --release --locked -p mothr-app
+        run: cargo build --release --locked -p mothr-app -p mothr-hubd
 
       - name: Package
         run: |
@@ -71,6 +71,8 @@ jobs:
           DIR="mothr_${VER}_linux_x64"
           mkdir -p "$DIR/licenses"
           install -m 755 target/release/mothr "$DIR/mothr"
+          # The background hub the app starts (chats keep running when the app closes).
+          install -m 755 target/release/mothr-hubd "$DIR/mothr-hubd"
           install -m 644 LICENSE "$DIR/LICENSE"
           install -m 644 apps/desktop/linux/dev.mothr.Mothr.desktop "$DIR/"
           # The menu entry's icon (install.sh points the entry's Icon= at it): the macOS icon's SVG.
@@ -109,7 +111,7 @@ jobs:
           key: windows-release
 
       - name: Build
-        run: cargo build --release --locked -p mothr-app
+        run: cargo build --release --locked -p mothr-app -p mothr-hubd
 
       # A portable folder: unzip and run mothr.exe. Chats and settings live in %APPDATA%\mothr,
       # so replacing the folder with a newer one keeps them. Installed copies update from this
@@ -121,6 +123,7 @@ jobs:
           DIR="mothr_${VER}_windows_x64"
           mkdir -p "$DIR/licenses"
           cp target/release/mothr.exe "$DIR/mothr.exe"
+          cp target/release/mothr-hubd.exe "$DIR/mothr-hubd.exe"
           cp LICENSE "$DIR/LICENSE.txt"
           cp apps/desktop/assets/fonts/OFL.txt "$DIR/licenses/OFL-Geist.txt"
           cp apps/desktop/assets/logos/NOTICE.md "$DIR/licenses/NOTICE-logos.md"
@@ -176,12 +179,13 @@ jobs:
           key: macos-${{ matrix.arch }}-release
 
       - name: Build
-        run: cargo build --release --locked -p mothr-app --target ${{ matrix.target }}
+        run: cargo build --release --locked -p mothr-app -p mothr-hubd --target ${{ matrix.target }}
 
       - name: Package
         run: |
           BIN="target/${{ matrix.target }}/release/mothr"
           lipo -info "$BIN"
+          # bundle.sh takes mothr-hubd (the background hub) from next to the app's binary.
           apps/desktop/macos/bundle.sh "${{ inputs.version }}" ${{ matrix.arch }} "$BIN" .
 
       - uses: actions/upload-artifact@v4

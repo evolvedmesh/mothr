@@ -301,6 +301,10 @@ pub enum HubEvent {
     /// The permission mode a new chat starts in changed for some agent (a setting, or the mode
     /// last chosen with "remember" on).
     NewChatModes { modes: BTreeMap<AgentKind, PermissionMode> },
+    /// The hub changed the settings itself (not for a view that asked for it): the mode last
+    /// chosen, remembered. Only the desktop's own connection gets it (the settings hold the
+    /// remote token), so remote clients ignore it.
+    Settings { settings: Box<crate::Settings> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

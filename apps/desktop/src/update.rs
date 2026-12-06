@@ -12,7 +12,7 @@
 
 use chrono::{DateTime, Utc};
 use gpui_kit::*;
-use mothr_hub::Hub;
+use mothr_client::local::HubClient;
 use mothr_update::install::Install;
 use mothr_update::{Client, Release};
 use std::sync::Arc;
@@ -50,7 +50,7 @@ pub enum UpdateEvent {
 
 pub struct Updater {
     rt: Handle,
-    hub: Arc<Hub>,
+    hub: Arc<HubClient>,
     install: Option<Install>,
     client: Option<Client>,
     state: UpdateState,
@@ -64,7 +64,7 @@ pub struct Updater {
 impl EventEmitter<UpdateEvent> for Updater {}
 
 impl Updater {
-    pub fn new(rt: Handle, hub: Arc<Hub>, cx: &mut Context<Self>) -> Self {
+    pub fn new(rt: Handle, hub: Arc<HubClient>, cx: &mut Context<Self>) -> Self {
         let install = Install::detect();
         // What an update left behind (on Windows the binary it replaced, now that it's stopped;
         // on macOS the bundle), and on Linux a menu entry from before this version.

@@ -8,7 +8,7 @@ use crate::remote::{RemoteController, TunnelAvailability, detect_tunnels, genera
 use crate::store::Store;
 use crate::update::{UpdateState, Updater};
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -216,19 +216,11 @@ impl SettingsView {
     }
 
     fn update(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Settings)) {
+        // The hub saves the settings, and starts or stops the phone server to match them.
         let hub = self.store.read(cx).hub.clone();
         let mut s = hub.settings();
-        let before = s.remote.clone();
         f(&mut s);
-        let after = s.remote.clone();
         hub.update_settings(s);
-        if before != after {
-            if after.enabled {
-                self.remote.start(after);
-            } else if before.enabled {
-                self.remote.stop();
-            }
-        }
         cx.notify();
     }
 
@@ -251,6 +243,68 @@ impl SettingsView {
     }
 
     /// The running version, whether a newer one exists, and installing it.
+    /// The background hub the chats run in: since when, how busy, and the ways to stop it.
+    fn render_hub(&mut self, s: &Settings, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let pal = tokens::p(cx);
+        let hub = self.store.read(cx).hub.clone();
+        let info = hub.info();
+        let busy = self.store.read(cx).sessions.iter().filter(|c| c.meta.parent.is_none() && c.meta.status.is_busy()).count();
+        let since = info.started_at.with_timezone(&chrono::Local).format("%b %-d, %H:%M");
+        let work = match busy {
+            0 => "no chats working".to_string(),
+            1 => "1 chat working".to_string(),
+            n => format!("{n} chats working"),
+        };
+        let outdated = hub.hub_is_outdated();
+        let (stop_hub, restart_hub) = (hub.clone(), hub.clone());
+        let row = |title: &'static str, detail: &'static str| {
+            v_flex().w(sz(300.)).child(div().text_sm().child(title)).child(div().text_xs().text_color(pal.text_muted).child(detail))
+        };
+        v_flex()
+            .gap_3()
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .child(row("Keep chats running after Mothr closes", "Quitting leaves them working, and a paired phone keeps connecting. The hub exits a few minutes after the last chat is done."))
+                    .child(Switch::new("keep-running").checked(s.keep_chats_running).on_change(cx.listener(|this, v: &bool, _, cx| {
+                        let v = *v;
+                        this.update(cx, |s| s.keep_chats_running = v);
+                    }))),
+            )
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        v_flex()
+                            .w(sz(300.))
+                            .child(div().text_sm().child(format!("Running since {since}")))
+                            .child(div().text_xs().text_color(pal.text_muted).child(format!("{work} · Mothr {}", info.version)))
+                            .when(outdated, |d| d.child(div().text_xs().text_color(pal.warning).child("An older version than this app: restart it to update."))),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(Button::new("stop-chats").small().outline().icon(icon("square")).label("Stop background chats").disabled(busy == 0).on_click(cx.listener(move |_, _, _, cx| {
+                                let hub = stop_hub.clone();
+                                let task = cx.background_spawn(async move { hub.stop_chats() });
+                                cx.spawn(async move |this, cx| {
+                                    if let Err(e) = task.await {
+                                        let _ = this.update(cx, |this, cx| this.store.update(cx, |_, cx| cx.emit(crate::store::StoreEvent::Toast(NoticeLevel::Error, format!("Couldn't stop the chats: {e:#}")))));
+                                    }
+                                })
+                                .detach();
+                            })))
+                            .child(Button::new("restart-hub").small().outline().icon(icon("refresh-cw")).label("Restart hub").on_click(move |_, _, cx| {
+                                let hub = restart_hub.clone();
+                                cx.background_spawn(async move { hub.restart_hub() }).detach();
+                            })),
+                    ),
+            )
+            .child(div().text_xs().text_color(pal.text_faint).child(format!("Its log is {}", tildify(&mothr_core::HubState::log_path()))))
+    }
+
     fn render_updates(&mut self, s: &Settings, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let pal = tokens::p(cx);
         let u = self.updater.read(cx);
@@ -762,6 +816,7 @@ impl Render for SettingsView {
         }
 
         let updates = self.render_updates(&s, cx);
+        let background = self.render_hub(&s, cx);
         let remote = self.render_remote(&s, cx);
         let store_e = self.store.clone();
 
@@ -1000,6 +1055,7 @@ impl Render for SettingsView {
                     ),
                     cx,
                 ))
+                .child(group("Background hub", "Your chats run in a small background process of their own, so they don’t depend on this window.", background, cx))
                 .child(group("Updates", "New versions come from Mothr’s GitHub releases.", updates, cx))
                 .child(remote),
         )

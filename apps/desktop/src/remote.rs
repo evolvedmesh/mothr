@@ -1,93 +1,46 @@
-//! Glue between the UI and the Mothr Remote server (runs on the tokio runtime).
+//! What the settings show of the phone and web server. The server runs in the background hub
+//! (so a paired phone works with the app closed) and follows the remote settings; this only
+//! reads how it is doing.
 
+use mothr_client::local::HubClient;
+use mothr_core::RemoteState;
+pub use mothr_core::RemoteStatus;
+pub use mothr_remote::{TunnelAvailability, detect_tunnels, generate_token, qr_matrix};
 use parking_lot::Mutex;
-use mothr_core::{HubApi, RemoteSettings};
-use mothr_hub::Hub;
-pub use mothr_remote::{RemoteStatus, TunnelAvailability, detect_tunnels, generate_token, qr_matrix};
 use std::sync::Arc;
-use tokio::runtime::Handle;
+use std::time::Duration;
 
 #[derive(Clone)]
 pub struct RemoteController {
-    rt: Handle,
-    hub: Arc<Hub>,
-    server: Arc<Mutex<Option<mothr_remote::RemoteServer>>>,
-    status: Arc<Mutex<RemoteStatus>>,
-    pairing: Arc<Mutex<Option<String>>>,
-    busy: Arc<Mutex<bool>>,
+    state: Arc<Mutex<RemoteState>>,
 }
 
 impl RemoteController {
-    pub fn new(rt: Handle, hub: Arc<Hub>) -> Self {
-        let this = Self {
-            rt,
-            hub: hub.clone(),
-            server: Default::default(),
-            status: Default::default(),
-            pairing: Default::default(),
-            busy: Default::default(),
-        };
-        let settings = hub.settings().remote;
-        if settings.enabled {
-            this.start(settings);
-        }
-        this
+    pub fn new(hub: Arc<HubClient>) -> Self {
+        let state: Arc<Mutex<RemoteState>> = Default::default();
+        let (shared, link) = (state.clone(), Arc::downgrade(&hub));
+        hub.runtime().spawn(async move {
+            loop {
+                let Some(hub) = link.upgrade() else { return };
+                if let Ok(now) = hub.remote_state().await {
+                    *shared.lock() = now;
+                }
+                drop(hub);
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        });
+        Self { state }
     }
 
     pub fn status(&self) -> RemoteStatus {
-        self.status.lock().clone()
+        self.state.lock().status.clone()
     }
 
     pub fn pairing_url(&self) -> Option<String> {
-        self.pairing.lock().clone()
+        self.state.lock().pairing_url.clone()
     }
 
     pub fn is_busy(&self) -> bool {
-        *self.busy.lock()
-    }
-
-    pub fn start(&self, settings: RemoteSettings) {
-        let this = self.clone();
-        *self.busy.lock() = true;
-        self.rt.spawn(async move {
-            let old = this.server.lock().take();
-            if let Some(old) = old {
-                old.stop().await;
-            }
-            let hub: Arc<dyn HubApi> = this.hub.clone();
-            match mothr_remote::RemoteServer::start(hub, settings).await {
-                Ok(server) => {
-                    let mut rx = server.subscribe_status();
-                    *this.status.lock() = server.status();
-                    *this.pairing.lock() = server.pairing_url();
-                    *this.server.lock() = Some(server);
-                    *this.busy.lock() = false;
-                    while rx.changed().await.is_ok() {
-                        let st = rx.borrow().clone();
-                        *this.status.lock() = st;
-                        let url = this.server.lock().as_ref().and_then(|s| s.pairing_url());
-                        *this.pairing.lock() = url;
-                    }
-                }
-                Err(e) => {
-                    *this.status.lock() = RemoteStatus { error: Some(e.to_string()), ..Default::default() };
-                    *this.busy.lock() = false;
-                }
-            }
-        });
-    }
-
-    pub fn stop(&self) {
-        let this = self.clone();
-        *self.busy.lock() = true;
-        self.rt.spawn(async move {
-            let server = this.server.lock().take();
-            if let Some(s) = server {
-                s.stop().await;
-            }
-            *this.status.lock() = RemoteStatus::default();
-            *this.pairing.lock() = None;
-            *this.busy.lock() = false;
-        });
+        self.state.lock().busy
     }
 }

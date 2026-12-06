@@ -12,3 +12,5 @@ parking_lot.workspace = true
 tokio.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
+polling = "3"
+serde.workspace = true

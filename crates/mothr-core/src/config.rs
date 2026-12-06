@@ -427,6 +427,10 @@ pub struct Settings {
     /// Watch the GitHub Actions runs of your repos and the pull requests of running chats
     /// through the `gh` CLI, and tell the chats working in a repo when a run finishes.
     pub github_actions: bool,
+    /// Quitting Mothr leaves the background hub and the chats working in it running, so they
+    /// carry on (and a paired phone keeps working). Off, quitting stops them, as closing an app
+    /// does.
+    pub keep_chats_running: bool,
 }
 
 impl Default for Settings {
@@ -472,6 +476,7 @@ impl Default for Settings {
             base_branches: vec!["main".into(), "master".into(), "dev".into(), "develop".into()],
             worktree_by_default: false,
             github_actions: true,
+            keep_chats_running: true,
         }
     }
 }
@@ -629,6 +634,14 @@ mod tests {
         assert_eq!(mine.base_branches, vec!["trunk", "release/next"]);
         let none: Settings = toml::from_str("base_branches = []").unwrap();
         assert!(none.base_branches.is_empty());
+    }
+
+    #[test]
+    fn chats_keep_running_unless_told_not_to() {
+        let old: Settings = toml::from_str("theme = \"dark\"").unwrap();
+        assert!(old.keep_chats_running);
+        let off: Settings = toml::from_str("keep_chats_running = false").unwrap();
+        assert!(!off.keep_chats_running);
     }
 
     #[test]

@@ -18,6 +18,14 @@ They're serialized as JSON to the web client and the phone, and `SessionState` (
 reducer) is what transcripts on disk contain. A change that compiles in Rust can still break
 the web client (plain JS) or old transcripts, so walk the whole list.
 
+The desktop is a client of the background hub process (`mothr-hubd`): it gets these over the
+hub's loopback endpoint through `mothr-client`'s `local.rs`, so anything it must call that isn't an
+`AppCommand` or on `HubApi` needs a route (`mothr-hubd/src/admin.rs` for desktop-only things) and a
+method on `HubClient`. A change an older hub or desktop can't understand raises `PROTOCOL` in
+`mothr-core/src/daemon.rs`. `HubEvent::Settings` goes to the desktop's endpoint only (the settings
+hold the remote token): a new event with data like that must be filtered in `mothr-remote`'s
+`client_loop` too.
+
 Start with `codegraph explore "<the type> <variant you're touching>"` to see every match arm.
 
 ## SessionEvent (or Entry)

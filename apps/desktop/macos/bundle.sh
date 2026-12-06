@@ -3,6 +3,9 @@
 #
 #   apps/desktop/macos/bundle.sh <version> <arch> <mothr binary> [out dir]
 #
+# The background hub's program, mothr-hubd, is taken from the folder of <mothr binary> and goes
+# next to it in the bundle.
+#
 # <arch> is arm64 (Apple silicon) or x64 (Intel). Writes, in <out dir> (default .):
 #   mothr_<version>_macos_<arch>.tar.gz   one folder mothr_<version>_macos_<arch>/ with Mothr.app;
 #                                         install.sh and the in-app updater install it
@@ -31,6 +34,9 @@ trap 'rm -rf "$work"' EXIT
 app="$work/$name/Mothr.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/licenses"
 install -m 755 "$binary" "$app/Contents/MacOS/mothr"
+hub="$(dirname "$binary")/mothr-hubd"
+[ -f "$hub" ] || { echo "no mothr-hubd next to $binary" >&2; exit 2; }
+install -m 755 "$hub" "$app/Contents/MacOS/mothr-hubd"
 sed "s/@VERSION@/$version/g" "$here/Info.plist" > "$app/Contents/Info.plist"
 printf 'APPL????' > "$app/Contents/PkgInfo"
 install -m 644 "$here/Mothr.icns" "$app/Contents/Resources/Mothr.icns"

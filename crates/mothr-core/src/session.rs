@@ -53,6 +53,12 @@ impl SessionStatus {
             SessionStatus::Starting | SessionStatus::Idle | SessionStatus::Working | SessionStatus::NeedsInput
         )
     }
+
+    /// Doing something, or waiting for an answer: what a background hub stays alive for. A chat
+    /// that is only ready for the next message isn't.
+    pub fn is_busy(&self) -> bool {
+        matches!(self, SessionStatus::Starting | SessionStatus::Working | SessionStatus::NeedsInput)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

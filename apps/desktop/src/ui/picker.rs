@@ -95,8 +95,7 @@ impl ProjectPicker {
             if let Ok(Ok(Some(paths))) = rx.await
                 && let Some(path) = paths.into_iter().next() {
                     let _ = this.update(cx, |this, cx| {
-                        let idx = this.store.read(cx).hub.projects().clone();
-                        let p = idx.add_manual(path.clone()).unwrap_or_else(|| ProjectRef::from_path(path));
+                        let p = this.store.read(cx).hub.add_project(path.clone()).unwrap_or_else(|| ProjectRef::from_path(path));
                         cx.emit(PickerEvent::Picked(p));
                     });
                 }

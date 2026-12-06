@@ -14,6 +14,7 @@ mod update;
 pub use update::{AppUpdate, check_app_update, download_app_update};
 
 mod changes;
+pub mod local;
 pub mod model;
 mod pairing;
 mod pr;

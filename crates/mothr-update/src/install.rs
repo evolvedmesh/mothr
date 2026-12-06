@@ -28,7 +28,11 @@
 //! Windows has no symlink to swap, but it lets a running exe be renamed. An update unpacks the
 //! release zip next to it, renames the running `mothr.exe` to `mothr.exe.<n>.old`, moves the new
 //! one in and records its version (in `install.json` and the Apps & features entry). The next
-//! start runs it and deletes the `.old` files ([`Install::clean_up`]).
+//! start runs it and deletes the `.old` files ([`Install::clean_up`]). The background hub
+//! (`mothr-hubd.exe`) can be running too, long after the app quit, and Windows doesn't let a
+//! running exe be overwritten either: it moves aside the same way, the running hub carries on
+//! from its old file, and the app replaces that hub with the new one when it starts and finds it
+//! idle, or when the user restarts it.
 //!
 //! **macOS** ([`Layout::Bundle`], made by `install.sh` or by dragging `Mothr.app` from the disk
 //! image to Applications):
@@ -59,6 +63,11 @@ pub const BINARY: &str = "mothr";
 pub const WINDOWS_BINARY: &str = "mothr.exe";
 /// The binary inside a macOS app bundle.
 pub const MACOS_BINARY: &str = "Contents/MacOS/mothr";
+/// The background hub's program, which sits next to the app's in every layout. It keeps running
+/// when the app quits, so an update has to cope with it being in use (see [`Install::swap_in`]).
+pub const HUB_BINARY: &str = "mothr-hubd";
+pub const WINDOWS_HUB_BINARY: &str = "mothr-hubd.exe";
+pub const MACOS_HUB_BINARY: &str = "Contents/MacOS/mothr-hubd";
 /// Next to a macOS bundle while it updates (see the module docs).
 pub const MACOS_WORK_DIR: &str = ".mothr-update";
 /// Linux: a release's menu entry. install.sh copies it into `$XDG_DATA_HOME/applications`
@@ -284,6 +293,9 @@ impl Install {
             bail!("the update has no {BINARY} binary");
         }
         set_executable(&binary)?;
+        if unpacked.join(HUB_BINARY).is_file() {
+            set_executable(&unpacked.join(HUB_BINARY))?;
+        }
         let dest = versions.join(version);
         let _ = tokio::fs::remove_dir_all(&dest).await;
         tokio::fs::rename(&unpacked, &dest).await?;
@@ -343,15 +355,39 @@ impl Install {
         if !new_binary.is_file() {
             bail!("the update has no {WINDOWS_BINARY}");
         }
-        let binary = self.root.join(WINDOWS_BINARY);
-        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
-        let aside = self.root.join(format!("{WINDOWS_BINARY}.{nonce}.old"));
-        if binary.exists() {
-            std::fs::rename(&binary, &aside).context("couldn't move the running Mothr aside")?;
-        }
-        if let Err(e) = std::fs::rename(&new_binary, &binary) {
-            let _ = std::fs::rename(&aside, &binary);
-            return Err(anyhow::Error::from(e).context("couldn't put the new Mothr in place"));
+        // The hub's program first (it's optional: an older release has none), then the app's.
+        let mut swapped: Vec<(PathBuf, Option<PathBuf>)> = vec![];
+        for name in [WINDOWS_HUB_BINARY, WINDOWS_BINARY] {
+            let new_file = unpacked.join(name);
+            if !new_file.is_file() {
+                continue;
+            }
+            let dest = self.root.join(name);
+            let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
+            let aside = dest.exists().then(|| self.root.join(format!("{name}.{nonce}.old")));
+            let moved = match &aside {
+                Some(aside) => std::fs::rename(&dest, aside).context("couldn't move the running Mothr aside"),
+                None => Ok(()),
+            }
+            .and_then(|()| {
+                std::fs::rename(&new_file, &dest).map_err(|e| {
+                    if let Some(aside) = &aside {
+                        let _ = std::fs::rename(aside, &dest);
+                    }
+                    anyhow::Error::from(e).context("couldn't put the new Mothr in place")
+                })
+            });
+            if let Err(e) = moved {
+                // Back to what was there: the first one moved may already have gone.
+                for (dest, aside) in swapped.into_iter().rev() {
+                    let _ = std::fs::remove_file(&dest);
+                    if let Some(aside) = aside {
+                        let _ = std::fs::rename(aside, dest);
+                    }
+                }
+                return Err(e);
+            }
+            swapped.push((dest, aside));
         }
         // Licenses and the like; the binary already moved.
         copy_over(&unpacked, &self.root)?;
@@ -401,6 +437,9 @@ impl Install {
             bail!("the update has no {MACOS_BINARY}");
         }
         set_executable(&binary)?;
+        if new_bundle.join(MACOS_HUB_BINARY).is_file() {
+            set_executable(&new_bundle.join(MACOS_HUB_BINARY))?;
+        }
         let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
         let aside = self.work_dir().join(format!("replaced-{nonce}"));
         std::fs::rename(&self.root, &aside).context("couldn't move the running Mothr aside")?;
@@ -697,6 +736,8 @@ mod in_place_tests {
         let top = format!("mothr_{version}_windows_x64");
         zip.start_file(format!("{top}/{WINDOWS_BINARY}"), opts).unwrap();
         zip.write_all(format!("mothr {version}").as_bytes()).unwrap();
+        zip.start_file(format!("{top}/{WINDOWS_HUB_BINARY}"), opts).unwrap();
+        zip.write_all(format!("hub {version}").as_bytes()).unwrap();
         zip.start_file(format!("{top}/licenses/NOTICE.md"), opts).unwrap();
         zip.write_all(version.as_bytes()).unwrap();
         zip.finish().unwrap();
@@ -706,6 +747,7 @@ mod in_place_tests {
     fn installed(name: &str) -> Install {
         let root = scratch(name);
         std::fs::write(root.join(WINDOWS_BINARY), "mothr 0.1.0").unwrap();
+        std::fs::write(root.join(WINDOWS_HUB_BINARY), "hub 0.1.0").unwrap();
         std::fs::write(root.join(MARKER), r#"{"installer":"setup","version":"0.1.0"}"#).unwrap();
         Install::in_place_for_binary(&root.join(WINDOWS_BINARY)).expect("the setup's folder is an install")
     }
@@ -730,6 +772,8 @@ mod in_place_tests {
 
         install.swap_in(&release_zip(&root, "0.2.0"), "0.2.0").unwrap();
         assert_eq!(std::fs::read_to_string(install.current_binary()).unwrap(), "mothr 0.2.0");
+        // The background hub may be running from its file: it moved aside like the app's.
+        assert_eq!(std::fs::read_to_string(root.join(WINDOWS_HUB_BINARY)).unwrap(), "hub 0.2.0");
         assert_eq!(std::fs::read_to_string(root.join("licenses/NOTICE.md")).unwrap(), "0.2.0");
         assert_eq!(install.current_version().as_deref(), Some("0.2.0"));
         let marker: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join(MARKER)).unwrap()).unwrap();
@@ -739,7 +783,7 @@ mod in_place_tests {
         install.swap_in(&release_zip(&root, "0.3.0"), "0.3.0").unwrap();
         assert_eq!(std::fs::read_to_string(install.current_binary()).unwrap(), "mothr 0.3.0");
         let old = |r: &Path| std::fs::read_dir(r).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".old")).count();
-        assert_eq!(old(&root), 2, "the replaced binaries wait for the next start");
+        assert_eq!(old(&root), 4, "the replaced binaries (and hubs) wait for the next start");
 
         install.clean_up();
         assert_eq!(old(&root), 0);

@@ -13,6 +13,7 @@ pub mod git_graph;
 pub mod github;
 pub mod pr;
 pub mod home;
+pub mod hub_gate;
 pub mod kit;
 pub mod lightbox;
 pub mod options;

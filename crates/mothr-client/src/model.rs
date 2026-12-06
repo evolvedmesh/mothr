@@ -265,7 +265,9 @@ impl Store {
             | HubEvent::Skills { .. }
             | HubEvent::GithubStatus { .. }
             | HubEvent::Github { .. }
-            | HubEvent::GithubAuth { .. } => None,
+            | HubEvent::GithubAuth { .. }
+            // Only the desktop's own connection gets these.
+            | HubEvent::Settings { .. } => None,
             HubEvent::NewChatModes { modes } => {
                 self.new_chat_modes = modes;
                 None

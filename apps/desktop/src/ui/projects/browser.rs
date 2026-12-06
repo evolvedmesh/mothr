@@ -18,7 +18,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use mothr_core::*;
-use mothr_hub::Hub;
+use mothr_client::local::HubClient;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -177,7 +177,7 @@ impl ProjectBrowser {
         window.focus(&self.focus, cx);
     }
 
-    fn hub(&self, cx: &App) -> Arc<Hub> {
+    fn hub(&self, cx: &App) -> Arc<HubClient> {
         self.store.read(cx).hub.clone()
     }
 

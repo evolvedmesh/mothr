@@ -1,7 +1,9 @@
 //! A terminal beside a chat (Ctrl+` or Ctrl+~): your shell, started in the chat's primary repo.
 //!
-//! The hub owns the shell ([`mothr_terminal`]), so the web client and the phone see the same
-//! one. This view paints its grid and turns keystrokes into the bytes a terminal sends.
+//! The background hub owns the shell ([`mothr_terminal`]), so it keeps running with the app
+//! closed, and the web client and the phone see the same one. This view paints the emulator its
+//! [`RemoteTerminal`] keeps in step with the shell, and turns keystrokes into the bytes a
+//! terminal sends.
 
 use super::kit::*;
 use super::tokens::{self, Palette, sz};
@@ -24,8 +26,9 @@ use mothr_terminal::alacritty_terminal::term::cell::Flags;
 use mothr_terminal::alacritty_terminal::term::color::Colors;
 use mothr_terminal::alacritty_terminal::term::{Term, TermMode};
 use mothr_terminal::alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
-use mothr_terminal::{Listener, SharedTerm, Terminal, Terminals};
-use std::borrow::Cow;
+use mothr_terminal::{Listener, SharedTerm};
+
+use crate::terminal_link::RemoteTerminal;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -87,8 +90,7 @@ struct Size {
 
 pub struct TerminalView {
     store: Entity<Store>,
-    terminals: Arc<Terminals>,
-    terminal: Arc<Terminal>,
+    terminal: Arc<RemoteTerminal>,
     /// Set for a new-chat draft's terminal: it ends with the view unless it was filed under the
     /// chat the draft became.
     draft: Option<TerminalId>,
@@ -116,7 +118,7 @@ impl Drop for TerminalView {
         if let Some(draft) = self.draft
             && self.terminal.id() == draft
         {
-            self.terminals.close(draft);
+            self.terminal.close();
         }
     }
 }
@@ -125,11 +127,7 @@ impl TerminalView {
     /// The terminal `id` (a chat, or a new-chat draft when `draft`), started in `cwd` if the
     /// hub doesn't have it running yet.
     pub fn new(store: Entity<Store>, id: TerminalId, cwd: PathBuf, draft: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let terminals = store.read(cx).hub.terminals().clone();
-        let terminal = terminals.open(id, cwd);
-        if terminal.exited().is_some() {
-            terminal.restart();
-        }
+        let terminal = RemoteTerminal::open(store.read(cx).hub.clone(), id, cwd);
         let focus = cx.focus_handle();
         // Keys go to the shell before the app's shortcuts see them (Ctrl+P, Ctrl+N, Ctrl+K …
         // mean something in a shell); a few stay with the app.
@@ -162,7 +160,6 @@ impl TerminalView {
         ];
         Self {
             store,
-            terminals,
             terminal,
             draft: draft.then_some(id),
             focus,
@@ -182,8 +179,9 @@ impl TerminalView {
         self.terminal.id()
     }
 
-    /// The draft this terminal was opened for became a chat; it's that chat's terminal now.
-    pub fn adopted(&mut self) {
+    /// The draft this terminal was opened for became the chat `chat`; it's that chat's terminal now.
+    pub fn adopted(&mut self, chat: TerminalId) {
+        self.terminal.rekey(chat);
         self.draft = None;
     }
 
@@ -201,7 +199,7 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
+    fn write(&self, bytes: impl Into<Vec<u8>>) {
         self.terminal.write(bytes);
     }
 

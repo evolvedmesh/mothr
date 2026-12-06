@@ -7,7 +7,8 @@ is in [DESIGN.md](DESIGN.md); the phone app is in [apps/mobile/README.md](apps/m
 ## What this is
 
 Mothr is a Rust desktop app (GPUI via `gpui-kit`) that runs coding agents behind its own chat
-UI. It talks to Claude Code over its native stream-json control protocol and to the other agents
+UI. The chats live in a background hub process (`mothr-hubd`) the desktop is a client of, so they
+keep running when the app closes. It talks to Claude Code over its native stream-json control protocol and to the other agents
 (Codex via `codex-acp`, Copilot, OpenCode, Hermes) over the Agent Client Protocol (ACP). It
 never embeds an agent's terminal UI. A remote-control server lets a browser (embedded web
 client) and the Kotlin Multiplatform phone app drive the same chats.
@@ -50,6 +51,8 @@ workspace's `package.json` just calls cargo or gradle.
 ```
 apps/desktop        mothr-app: GPUI desktop app, binary `mothr`
   src/main.rs         startup, dev hooks (MOTHR_OPEN, MOTHR_DEV_PROMPT, …)
+  src/hub_link.rs     finds or starts the background hub, quitting, the "keep running" notice
+  src/terminal_link.rs a shell in the hub as the terminal view sees it (a Mirror fed by its bytes)
   src/store.rs        GPUI-side mirror of the hub: applies HubEvents, dispatches AppCommands
   src/update.rs       in-app updates (Settings → Updates)
   src/ui/             views: workspace (shell), chat, sidebar, home, settings, changes, diff,
@@ -63,6 +66,8 @@ crates/
                     JSON-RPC), past chats (history.rs), ask_mcp.rs, policy.rs, edits.rs
   mothr-hub         orchestrator implementing HubApi: sessions, persistence, queue, edit &
                     resend, subagents, usage polling, skills
+  mothr-hubd        the background hub process: Hub + remote server + the desktop's own endpoint
+                    (admin.rs routes), single instance (lock.rs), idle exit (idle.rs); no GPUI
   mothr-projects    project discovery, fuzzy search (nucleo), pins/recents, repo browsing
   mothr-usage       account limits: Claude OAuth usage, Codex logs, Copilot quotas, Hermes
   mothr-git         the git graph's git: history + lane layout, commit details and diffs, actions, a repo watcher;
@@ -76,9 +81,11 @@ crates/
   mothr-skills      skill library: install from GitHub/git/links/folders, discovery (skills.sh)
   mothr-terminal    terminals beside chats: user's login shell on a pty, screens for remote
   mothr-remote      axum server (server.rs) + embedded web client (assets/index.html),
-                    auth, tunnels (Tailscale, Dev Tunnels), QR
+                    auth, tunnels (Tailscale, Dev Tunnels), QR; LocalServer = the hub's loopback
+                    endpoint for the desktop
   mothr-client      remote-API client exported to Kotlin via UniFFI: model.rs (state +
-                    entry_view), views.rs (flat uniffi records), pairing.rs, update.rs
+                    entry_view), views.rs (flat uniffi records), pairing.rs, update.rs;
+                    local.rs (plain Rust) = the desktop's link to the background hub
   mothr-artifacts   what agents make: slide format, Markdown → PDF / DOCX / PPTX / HTML (own PDF
                     writer, hand-written Office XML), headless-Chromium printing of web pages
   mothr-webview     one page in a window of its own (wry + tao), behind the `window` feature
@@ -111,9 +118,26 @@ scripts/            set-version.sh (sets the version), changes.sh (next version 
   start to depend on more entries, `outline`, `Unloaded` and `apply_partial` must cover them.
 - **Drivers only translate.** Agent-protocol specifics stay in `mothr-agents`; the hub and UI
   speak only `SessionCommand` / `SessionEvent` / `AppCommand` / `HubEvent`.
-- **The hub is reached only through `HubApi`.** The desktop `Store` and the remote server both
-  go through it; the server turns `POST /api/command` bodies into `AppCommand`s verbatim, so a
-  new `AppCommand` is remote-callable as soon as the hub handles it.
+- **The hub is reached only through `HubApi`.** The remote server goes through it; the server
+  turns `POST /api/command` bodies into `AppCommand`s verbatim, so a new `AppCommand` is
+  remote-callable as soon as the hub handles it.
+- **The desktop is a client of a hub process.** It never holds a `Hub`: it uses `HubClient`
+  (`mothr-client/src/local.rs`) over the hub's own loopback endpoint (`hub.json` in the data
+  folder says where and with which token; routes: the remote API plus `mothr-hubd/src/admin.rs`).
+  Settings are cached in the client and written through (`HubEvent::Settings` is only sent to
+  that endpoint: they hold the remote token). A new thing the desktop needs from the hub is a
+  route there, not a shortcut to a crate. Raise `PROTOCOL` (`mothr-core/src/daemon.rs`) when a
+  change would break an older hub or desktop. Chats must not depend on the desktop being open:
+  keep hub-side state in the hub. Local-only shortcuts that remain (`mothr-git` on repo paths,
+  `mothr_git::watch_tree` in the Changes panel (it only learns when to re-read; the changes
+  themselves come over `HubClient::chat_changes`),
+  diffs, design file watching, opening files and images, tunnel detection) assume the hub is on
+  this computer; they are what a "hub on another computer" needs to turn into routes.
+- **Terminals stream raw bytes.** The hub keeps each shell's bytes (`mothr-terminal` stream.rs)
+  and a viewer feeds them to its own `Mirror`; phones and the web client get screen snapshots.
+- **Updates must not trip over a running hub.** The hub outlives the app, so every install
+  layout ships `mothr-hubd` next to `mothr` and `mothr-update` swaps it like the app (Windows
+  renames both aside). The app replaces an idle hub of another version when it starts.
 - **Capabilities are explicit.** Per-agent features are gated by `AgentKind::supports_*`
   (`supports_edit`, `supports_steering`, `supports_remote_control`) and `AgentKind::modes`: each
   agent offers exactly its own permission modes under its own names (`ModeSpec` labels), never

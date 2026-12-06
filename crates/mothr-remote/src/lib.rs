@@ -25,22 +25,7 @@ use tokio::task::JoinHandle;
 
 pub use tunnel::{TunnelAvailability, detect_tunnels};
 
-/// Observable state of the remote server, for the settings UI.
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
-pub struct RemoteStatus {
-    pub running: bool,
-    /// URL reachable from this machine or the LAN: `http://<lan-ip>:<port>/` when bound to an
-    /// unspecified address (0.0.0.0 / ::), otherwise `http://<bind>:<port>/`.
-    pub local_url: Option<String>,
-    /// Tailnet or tunnel URL once established.
-    pub public_url: Option<String>,
-    pub tunnel: TunnelKind,
-    /// Last error (connection failures never stop the server; they land here).
-    pub error: Option<String>,
-    /// Something that may keep a phone from connecting, or a state worth waiting on.
-    pub warning: Option<String>,
-    pub connected_clients: usize,
-}
+pub use mothr_core::RemoteStatus;
 
 /// A running remote-control server. Dropping it without [`RemoteServer::stop`] aborts the
 /// server and lets tunnel teardown finish in the background (if the runtime is still alive);
@@ -94,8 +79,9 @@ impl RemoteServer {
             status: status.clone(),
             shutdown: shutdown.subscribe(),
             computer: computer_name().map(Arc::from),
+            admin: false,
         };
-        let app = server::router(state);
+        let app = server::router(state, axum::Router::new());
         let server_app = app.clone();
         let mut stop_rx = shutdown.subscribe();
         let status_for_server = status.clone();
@@ -204,6 +190,87 @@ impl Drop for RemoteServer {
         }
     }
 }
+
+/// The hub's own endpoint for the desktop app on this computer: the same API as the remote
+/// server's (so the desktop is one more client of it), on a loopback port nobody else is told
+/// about, behind a token only this user can read (`hub.json`), with `extra` routes for what only
+/// the desktop does (settings, terminals, stopping the hub). It runs whatever the remote settings
+/// say; the phone's server is a [`RemoteServer`].
+pub struct LocalServer {
+    addr: SocketAddr,
+    status: watch::Sender<RemoteStatus>,
+    shutdown: watch::Sender<bool>,
+    task: Option<JoinHandle<()>>,
+}
+
+impl LocalServer {
+    /// Bind an ephemeral loopback port and start serving. Must be called from within a tokio
+    /// runtime context.
+    /// `extra` makes the desktop-only routes; it is handed the status, whose
+    /// `connected_clients` counts the apps connected.
+    pub async fn start(
+        hub: Arc<dyn HubApi>,
+        token: String,
+        extra: impl FnOnce(&watch::Sender<RemoteStatus>) -> axum::Router<server::AppState>,
+    ) -> anyhow::Result<LocalServer> {
+        anyhow::ensure!(token.len() >= 16, "the local token is too short");
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let addr = listener.local_addr()?;
+        let (status, _) = watch::channel(RemoteStatus { running: true, local_url: Some(local_url_for(addr)), ..Default::default() });
+        let (shutdown, _) = watch::channel(false);
+        let state = server::AppState {
+            hub,
+            token: Arc::from(token.as_str()),
+            status: status.clone(),
+            shutdown: shutdown.subscribe(),
+            computer: None,
+            admin: true,
+        };
+        let app = server::router(state, extra(&status));
+        let mut stop_rx = shutdown.subscribe();
+        let task = tokio::spawn(async move {
+            let served = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+                .with_graceful_shutdown(async move {
+                    let _ = stop_rx.wait_for(|v| *v).await;
+                })
+                .await;
+            if let Err(e) = served {
+                tracing::error!("local server failed: {e}");
+            }
+        });
+        Ok(LocalServer { addr, status, shutdown, task: Some(task) })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.addr.port()
+    }
+
+    /// How many desktop apps are connected (live sockets).
+    pub fn clients(&self) -> usize {
+        self.status.borrow().connected_clients
+    }
+
+    /// Stop serving and close every client.
+    pub async fn stop(mut self) {
+        let _ = self.shutdown.send(true);
+        if let Some(mut task) = self.task.take()
+            && tokio::time::timeout(Duration::from_secs(3), &mut task).await.is_err()
+        {
+            task.abort();
+        }
+    }
+}
+
+impl Drop for LocalServer {
+    fn drop(&mut self) {
+        let _ = self.shutdown.send(true);
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+pub use server::AppState;
 
 /// Resolves once `rx` reads `true` (or its sender is gone).
 pub(crate) async fn stopped(rx: &mut watch::Receiver<bool>) {

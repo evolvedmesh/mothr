@@ -666,6 +666,29 @@ impl Hub {
         }
     }
 
+    /// The chats working or waiting for an answer (not subagents, not ones only ready for the
+    /// next message): what a background hub stays alive for.
+    pub fn busy_chats(&self) -> usize {
+        self.state.read().sessions.iter().filter(|s| s.meta.parent.is_none() && s.meta.status.is_busy()).count()
+    }
+
+    /// End the agent of every running chat. The chats stay, ended, and can be resumed.
+    pub fn stop_chats(&self) {
+        let running: Vec<SessionId> = {
+            let st = self.state.read();
+            for tx in st.drivers.values() {
+                let _ = tx.send(SessionCommand::Shutdown);
+            }
+            st.drivers.keys().copied().collect()
+        };
+        for id in running {
+            let live = self.state.read().session(id).is_some_and(|s| s.meta.status.is_live());
+            if live {
+                self.on_session_event(id, SessionEvent::Status { status: SessionStatus::Ended });
+            }
+        }
+    }
+
     /// Flush all pending writes now (call on app exit).
     pub fn shutdown(&self) {
         let ids: Vec<SessionId> = {
@@ -1481,7 +1504,9 @@ impl Hub {
         let Some(hub) = self.me.upgrade() else { return };
         let mut s = self.settings.read().clone();
         if s.record_mode(agent, mode) {
-            hub.update_settings(s);
+            hub.update_settings(s.clone());
+            // The desktop keeps a copy of the settings; it didn't ask for this change.
+            self.broadcast(HubEvent::Settings { settings: Box::new(s) });
         }
     }
 
