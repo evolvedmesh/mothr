@@ -86,13 +86,16 @@ pub fn run(config: Config) -> anyhow::Result<Exit> {
 }
 
 async fn serve(idle_timeout: Option<Duration>, listen: Option<String>) -> anyhow::Result<Exit> {
-    let mut settings = Settings::load();
+    let (mut settings, settings_issue) = Settings::load_checked();
     if settings.remote.token.is_empty() {
         settings.remote.token = mothr_remote::generate_token();
         let _ = settings.save();
     }
     let handle = tokio::runtime::Handle::current();
     let hub = Hub::start(handle.clone(), settings);
+    if let Some(issue) = settings_issue {
+        hub.notify_on_connect(mothr_core::NoticeLevel::Warning, issue.message());
+    }
     let (quit, mut quit_requests) = mpsc::unbounded_channel();
     let started_at = chrono::Utc::now();
     let remote = RemoteHost::new(handle, hub.clone(), started_at, quit.clone(), listen.is_none());

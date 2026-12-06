@@ -200,19 +200,7 @@ fn spawn(binary: &Path) -> Result<(), StartError> {
     if let Some(dir) = log_path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(&log_path).map_err(|e| StartError::Failed(format!("couldn't open {}: {e}", log_path.display())))?;
-    let mut cmd = std::process::Command::new(binary);
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(log.try_clone().map(std::process::Stdio::from).unwrap_or_else(|_| std::process::Stdio::null()))
-        .stderr(std::process::Stdio::from(log));
-    mothr_core::process::no_window(&mut cmd);
-    mothr_core::process::detached(&mut cmd);
-    let mut child = cmd.spawn().map_err(|e| StartError::Failed(format!("couldn't start the background hub ({}): {e}", binary.display())))?;
-    // So it doesn't linger as a zombie when the hub exits while this app runs.
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+    mothr_core::process::spawn_background(binary, &log_path, &mothr_core::data_dir().to_string_lossy()).map_err(|e| StartError::Failed(format!("couldn't start the background hub ({}): {e}", binary.display())))
 }
 
 /// Start the hub and wait until it listens.

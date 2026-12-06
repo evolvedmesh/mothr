@@ -135,15 +135,7 @@ pub fn ensure_running() -> anyhow::Result<HubState> {
     if let Some(dir) = log_path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(&log_path).with_context(|| format!("couldn't open {}", log_path.display()))?;
-    let mut cmd = std::process::Command::new(exe);
-    cmd.stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log);
-    mothr_core::process::no_window(&mut cmd);
-    mothr_core::process::detached(&mut cmd);
-    let mut child = cmd.spawn().context("couldn't start the hub")?;
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
+    mothr_core::process::spawn_background(&exe, &log_path, &mothr_core::data_dir().to_string_lossy()).with_context(|| format!("couldn't start the hub ({})", exe.display()))?;
     let deadline = Instant::now() + Duration::from_secs(25);
     loop {
         if let Some(state) = running() {

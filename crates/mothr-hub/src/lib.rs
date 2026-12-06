@@ -88,6 +88,8 @@ pub struct Hub {
     terminals_dirty: Arc<(parking_lot::Mutex<HashSet<TerminalId>>, tokio::sync::Notify)>,
     /// Wakes the GitHub poller early.
     github_wake: tokio::sync::Notify,
+    /// Things to tell whoever connects first: what went wrong before anyone was there to see it.
+    notices: parking_lot::Mutex<Vec<(NoticeLevel, String)>>,
 }
 
 impl Hub {
@@ -114,6 +116,7 @@ impl Hub {
             terminals,
             terminals_dirty,
             github_wake: tokio::sync::Notify::new(),
+            notices: Default::default(),
         });
         hub.load_sessions();
         hub.load_models();
@@ -139,6 +142,11 @@ impl Hub {
 
     pub fn settings(&self) -> Settings {
         self.settings.read().clone()
+    }
+
+    /// Show a toast to the first client that connects (a hub starts before any is there).
+    pub fn notify_on_connect(&self, level: NoticeLevel, text: String) {
+        self.notices.lock().push((level, text));
     }
 
     /// The terminals beside chats (the desktop paints them from here).
@@ -1572,6 +1580,10 @@ impl HubApi for Hub {
         // snapshotting under one read guard yields an exact, gap-free starting point.
         let st = self.state.read();
         let rx = self.events.subscribe();
+        // After the snapshot on this receiver, so the client has a screen to show them on.
+        for (level, text) in std::mem::take(&mut *self.notices.lock()) {
+            self.broadcast(HubEvent::Toast { level, text });
+        }
         (self.snapshot_from(&st), rx)
     }
 
