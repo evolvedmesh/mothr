@@ -55,6 +55,12 @@ fn invalid(message: impl Into<String>) -> ClientError {
     ClientError::Invalid { reason: message.into() }
 }
 
+/// The slides of a deck's Markdown (a line holding only `---` starts the next one).
+#[uniffi::export]
+pub fn split_slides(markdown: String) -> Vec<SlideView> {
+    mothr_core::split_deck(&markdown).1.into_iter().map(|s| SlideView { markdown: s.markdown, notes: s.notes }).collect()
+}
+
 /// Server reply to `/api/command`.
 #[derive(Debug, serde::Deserialize)]
 struct CommandReply {
@@ -332,6 +338,46 @@ impl MothrClient {
                 reqwest::StatusCode::NOT_FOUND => Err(ClientError::Rejected { reason: "That image is no longer on the computer".into() }),
                 _ => Ok(res.error_for_status().map_err(net)?.bytes().await.map_err(net)?.to_vec()),
             }
+        })
+    }
+
+    /// What the agent made in a chat: the file itself (`format` None, `version` None for the
+    /// newest), an earlier state of it (`version` from 1), or an export (`format`: one of the
+    /// ids an [`EntryView::Artifact`] lists).
+    pub fn artifact(&self, session_id: String, entry_id: String, format: Option<String>, version: Option<u32>) -> Result<ArtifactFile, ClientError> {
+        let mut url = reqwest::Url::parse(&self.pairing.base).map_err(|e| invalid(e.to_string()))?;
+        url.path_segments_mut().map_err(|_| invalid("Bad server address"))?.pop_if_empty().extend(["api", "sessions", &session_id, "artifacts", &entry_id]);
+        {
+            let mut q = url.query_pairs_mut();
+            q.append_pair("download", "true");
+            if let Some(f) = &format {
+                q.append_pair("format", f);
+            }
+            if let Some(v) = version {
+                q.append_pair("version", &v.to_string());
+            }
+        }
+        self.rt.block_on(async {
+            let res = self.http.get(url).bearer_auth(&self.pairing.token).send().await.map_err(net)?;
+            match res.status() {
+                reqwest::StatusCode::UNAUTHORIZED => return Err(ClientError::Unauthorized),
+                reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::BAD_REQUEST => {
+                    let reason = res.json::<serde_json::Value>().await.ok().and_then(|v| v["error"].as_str().map(str::to_string)).unwrap_or_else(|| "That file isn't available".into());
+                    return Err(ClientError::Rejected { reason });
+                }
+                _ => {}
+            }
+            let res = res.error_for_status().map_err(net)?;
+            let mime = res.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();
+            let name = res
+                .headers()
+                .get(reqwest::header::CONTENT_DISPOSITION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.split("filename=\"").nth(1))
+                .and_then(|v| v.split('"').next())
+                .unwrap_or("artifact")
+                .to_string();
+            Ok(ArtifactFile { name, mime, bytes: res.bytes().await.map_err(net)?.to_vec() })
         })
     }
 

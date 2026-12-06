@@ -156,6 +156,28 @@ background so they're ready to install.
 - **Interactive agents.** Permission requests appear as inline Allow / Always allow / Deny cards.
   Agent questions (`AskUserQuestion`, ACP elicitation) appear as option chips with a free-text
   "Other" field. Plan approval (`ExitPlanMode`) can switch the chat to accept-edits.
+- **What the agent makes opens beside the chat.** Every agent, Claude Code included, gets a
+  `present_artifact` tool from Mothr's own MCP server. Ask for a document, a README, a
+  presentation, a web page or a diagram and the agent writes it to a file and calls the tool; a
+  card appears in the chat and a panel opens on the right (once per artifact; closing it keeps
+  it closed, the card reopens it):
+  - **Documents** are Markdown, read at a comfortable width.
+  - **Slides** are Markdown with a line holding only `---` between slides (optional front
+    matter `title:`; `<!-- notes -->` are speaker notes). They show as paged 16:9 slides with
+    previous and next buttons, a thumbnail strip and the arrow keys.
+  - **Web pages** show as a picture when Chromium, Chrome or Edge is installed, and "Open page"
+    shows the live page in a window of its own (`mothr-webview`, or the system browser).
+  - **Pictures** (PNG, JPEG, SVG…) show as they are.
+  - The panel follows the file while the agent changes it, and keeps a copy each time the agent
+    shows it again with other content: pick an earlier **version** in the header.
+  - **Export** (the panel's menu and the card's): documents as PDF, Word, HTML or Markdown (or
+    copy it); slides as PDF, PowerPoint, an HTML slideshow or Markdown; web pages as the file
+    or, with a Chromium-family browser installed, PDF. No tool is needed for the rest: the
+    files are written by Mothr (`mothr-artifacts`). Pictures aren't carried into PDF, Word and
+    PowerPoint files yet, only their alt text.
+  - The web client shows the same card and panel (a full-screen sheet on narrow screens; web
+    pages run in a sandboxed frame), and the phone app opens artifacts full screen and shares
+    an export through the Android share sheet.
 - **Each agent's own permission modes**, under its own names, and nothing else: Claude Code
   has Manual, Accept edits, Plan, Auto and Bypass Permissions; Copilot has Agent, Plan, Assisted,
   Allow All and Autopilot; Codex has Read Only, Default and Full Access; OpenCode has Build and
@@ -465,6 +487,8 @@ crates/
   mothr-remote     axum server + embedded web client, tunnels, QR
   mothr-client     remote-API client shared with the mobile app (UniFFI)
   mothr-update     updates: newest GitHub release, checksum-verified downloads, install layouts
+  mothr-artifacts  what agents make: slide format, Markdown to PDF / Word / PowerPoint / HTML
+  mothr-webview    `mothr-webview`: one page in a window of its own (wry; `--features window`)
 mothr-design/      Mothr's own design system, written in its Design format
 install.sh         the Linux and macOS installer (see Install)
 scripts/           release helpers (set-version.sh)
@@ -560,6 +584,11 @@ The workflows' headers list the secrets they need; the `release` skill has the d
   opens Discover on the Skills page, browsing a popular repo; `skills:search:<query>` searches.
 - `MOTHR_DESIGN_PAGE=overview|color|type|space|elevation|component:<n>|screen:<n>`: the page a
   design opens on. `MOTHR_DESIGN_EXPORT=menu|html|storybook` opens the export menu or exports.
+- `MOTHR_OPEN=artifact:<document|slides|html|image>:<path>`: a chat whose agent made that file,
+  with the Artifact panel open on it. `MOTHR_DEV_SLIDE=<n>` starts a deck on slide n.
+  `MOTHR_WEBVIEW=<path>` names the `mothr-webview` helper (otherwise the one next to `mothr`).
+- `cargo run -p mothr-artifacts --example export -- <document|slides|html> <file> <source|html|pdf|docx|pptx> <out>`:
+  export a file without the app.
 - `MOTHR_DEV_REVIEW=accept|reject`: answer the first waiting edits from the Changes panel.
   `MOTHR_DIFF_MODE=split` starts the panel in split view.
 - `MOTHR_TRACE=<file>`: append every agent's raw protocol lines (Claude Code and ACP) to a file.
@@ -604,4 +633,7 @@ The workflows' headers list the secrets they need; the `release` skill has the d
 
 Mothr is released under the [MIT License](LICENSE). Bundled third-party assets keep their own
 licenses: the Geist and JetBrains Mono fonts (SIL OFL), the Nerd Fonts symbols (MIT), Lucide icons (ISC) and the agent logos from Lobe Icons
-(MIT; the marks are their owners' trademarks); see the notices next to each.
+(MIT; the marks are their owners' trademarks); see the notices next to each. PDF exports embed
+Geist (SIL OFL, `apps/desktop/assets/fonts/OFL.txt`). The Rust crates the exports use
+(`pulldown-cmark`, `zip`, `flate2`, `ttf-parser`) and the web view (`wry`, `tao`) are MIT or
+Apache-2.0.

@@ -48,6 +48,8 @@ struct Driver {
     /// The skill catalog hasn't been sent yet. ACP has no system prompt, so the first prompt of
     /// each run carries it.
     skills_note: bool,
+    /// Likewise for the note on `present_artifact`.
+    artifacts_note: bool,
     /// The agent's own commands; a library skill of the same name gives way to them.
     native: HashSet<String>,
     writer: mpsc::UnboundedSender<String>,
@@ -205,6 +207,7 @@ pub async fn run(
         native_mode: false,
         projects_note: !spec.extra_dirs.is_empty(),
         skills_note: spec.skills_note.is_some(),
+        artifacts_note: spec.artifacts,
         native: HashSet::new(),
         spec,
         writer: wtx,
@@ -254,7 +257,8 @@ pub async fn run(
         ask_server: None,
         ask_tools: Default::default(),
     };
-    let (mut ask_config, mut ask_rx) = match crate::ask_mcp::start(ask_wait(d.spec.agent)).await {
+    let tools = crate::ask_mcp::Tools { ask: true, present: d.spec.artifacts.then(|| (d.spec.id, d.spec.cwd.clone())) };
+    let (mut ask_config, mut ask_rx) = match crate::ask_mcp::start(ask_wait(d.spec.agent), tools).await {
         Some(a) => (Some(a.config), a.requests),
         None => (None, mpsc::unbounded_channel().1),
     };
@@ -289,7 +293,7 @@ pub async fn run(
                 Ok(Some(_)) => {}
                 _ => break,
             },
-            Some(req) = ask_rx.recv() => d.on_ask(req),
+            Some(req) = ask_rx.recv() => d.on_tool_request(req),
             cmd = commands.recv() => match cmd {
                 Some(SessionCommand::Shutdown) | None => { let _ = child.start_kill(); break; }
                 Some(c) => d.on_command(c),
@@ -440,6 +444,11 @@ impl Driver {
                 }
                 if std::mem::take(&mut self.skills_note)
                     && let Some(note) = &self.spec.skills_note
+                {
+                    prompt.push(json!({"type": "text", "text": note}));
+                }
+                if std::mem::take(&mut self.artifacts_note)
+                    && let Some(note) = crate::ask_mcp::artifact_note(&self.spec)
                 {
                     prompt.push(json!({"type": "text", "text": note}));
                 }
@@ -1216,7 +1225,7 @@ impl Driver {
 
     fn on_tool(&mut self, u: &Value, create: bool, target: Option<String>) {
         let Some(id) = u["toolCallId"].as_str().map(str::to_string) else { return };
-        if u["title"].as_str().is_some_and(|t| t.contains(crate::ask_mcp::TOOL)) {
+        if u["title"].as_str().is_some_and(crate::ask_mcp::is_own_tool) {
             self.ask_tools.insert(id.clone());
         }
         if self.ask_tools.contains(&id) {
@@ -1455,7 +1464,7 @@ impl Driver {
             .or(known.and_then(|k| k.input.clone()));
 
         // Mothr's own question tool is always allowed; the question card is the prompt.
-        let is_ask = title.contains(crate::ask_mcp::TOOL) || tool_id.as_ref().is_some_and(|t| self.ask_tools.contains(t));
+        let is_ask = crate::ask_mcp::is_own_tool(&title) || tool_id.as_ref().is_some_and(|t| self.ask_tools.contains(t));
         // Otherwise Mothr's policy can answer without bothering the user.
         let decision = if is_ask { AutoDecision::Allow } else { self.auto_decision(kind) };
         let pairs: Vec<(String, PermissionOptionKind)> = options.iter().map(|o| (o.id.clone(), o.kind)).collect();
@@ -1479,6 +1488,13 @@ impl Driver {
 
     fn mcp_servers(&self) -> Value {
         json!(self.ask_server.iter().collect::<Vec<_>>())
+    }
+
+    fn on_tool_request(&mut self, req: crate::ask_mcp::Request) {
+        match req {
+            crate::ask_mcp::Request::Ask(ask) => self.on_ask(ask),
+            crate::ask_mcp::Request::Present(entry) => self.em.emit(SessionEvent::Upsert { entry: *entry }),
+        }
     }
 
     /// The agent called Mothr's question tool: show a question card and hold the call open.

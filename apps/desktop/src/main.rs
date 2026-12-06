@@ -8,6 +8,7 @@ mod remote;
 mod store;
 mod ui;
 mod update;
+mod webview;
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;

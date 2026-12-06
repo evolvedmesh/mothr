@@ -201,6 +201,40 @@ pub enum EntryView {
     /// [`crate::MothrClient::image`]; None when it lives outside Mothr's images folder.
     Image { id: String, name: Option<String>, label: String },
     TurnEnd { id: String, summary: String },
+    /// Something the agent made: fetch it with [`crate::MothrClient::artifact`] and show it.
+    Artifact {
+        id: String,
+        title: String,
+        /// "document", "slides", "html", "image" or "other".
+        kind: String,
+        /// How many earlier states are kept (view them with a `version` from 1 to this).
+        versions: u32,
+        /// What it can be exported as.
+        formats: Vec<ArtifactFormatView>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ArtifactFormatView {
+    /// What to pass to [`crate::MothrClient::artifact`]: "pdf", "docx", "pptx", "html", "source".
+    pub id: String,
+    pub label: String,
+}
+
+/// A file fetched from the desktop.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ArtifactFile {
+    /// A file name for saving or sharing it.
+    pub name: String,
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+/// One slide of a deck.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SlideView {
+    pub markdown: String,
+    pub notes: String,
 }
 
 /// A run of finished tool calls a compact chat folds into one line ("Ran 3 commands · Edited

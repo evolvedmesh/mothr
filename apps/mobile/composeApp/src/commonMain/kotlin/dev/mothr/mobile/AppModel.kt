@@ -929,6 +929,22 @@ class AppModel(private val scope: CoroutineScope) {
         }
     }
 
+    /**
+     * What the agent made in a chat: the file itself, or an export of it ([format] one of the
+     * ids the card lists). Null, with a message in [toast], when the computer can't give it.
+     */
+    suspend fun artifactFile(chatId: String, entryId: String, format: String?, version: UInt?): dev.mothr.client.ArtifactFile? {
+        val c = client ?: return null
+        return try {
+            withContext(Dispatchers.IO) { c.artifact(chatId, entryId, format, version) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            toast = e.friendly()
+            null
+        }
+    }
+
     /** Reasoning levels and context sizes a new chat with [agentId] on [modelId] can pick. */
     fun modelSettings(agentId: String, modelId: String?): ModelSettings =
         client?.modelSettings(agentId, modelId) ?: ModelSettings(emptyList(), emptyList())

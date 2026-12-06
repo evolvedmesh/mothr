@@ -52,6 +52,10 @@ pub struct SessionSpec {
     pub skills: Vec<mothr_core::Skill>,
     /// The enabled skills, listed for the agent to pick from on its own (None: don't).
     pub skills_note: Option<String>,
+    /// Offer the agent Mothr's `present_artifact` tool (and tell it how to use it).
+    pub artifacts: bool,
+    /// A chat that isn't tied to a project: deliverables go in Mothr's own folder.
+    pub general: bool,
 }
 
 /// Output of a driver.

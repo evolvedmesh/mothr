@@ -440,6 +440,7 @@ private fun entryId(e: EntryView): String = when (e) {
     is EntryView.Question -> e.id
     is EntryView.Notice -> e.id
     is EntryView.Image -> e.id
+    is EntryView.Artifact -> e.id
     is EntryView.TurnEnd -> e.id
 }
 
@@ -465,6 +466,7 @@ private fun EntryItem(model: AppModel, chat: ChatDetail, e: EntryView) {
         is EntryView.Question -> QuestionCard(e)
         is EntryView.Notice -> Notice(e.level, e.text)
         is EntryView.Image -> ChatImage(model, e.name, e.label)
+        is EntryView.Artifact -> ArtifactCard(chat.summary.id, e, model)
         is EntryView.TurnEnd -> if (e.summary.isNotEmpty()) {
             Text(e.summary, style = type.caption.copy(color = pal.textFaint), modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
         }

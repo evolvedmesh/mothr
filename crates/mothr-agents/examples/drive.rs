@@ -22,7 +22,7 @@ async fn main() {
     let spec = SessionSpec {
         id: meta.id, agent: kind, kind: SessionKind::Chat, cwd: args[2].clone().into(), mode: PermissionMode::Ask,
         model: args.get(4).cloned(), effort: std::env::var("DRIVE_EFFORT").ok(), context: std::env::var("DRIVE_CONTEXT").ok(), resume: std::env::var("DRIVE_RESUME").ok(), resume_at: None, replay: std::env::var("DRIVE_RESUME").is_ok(), system_prompt: None, extra_dirs: vec![], title: "smoke".into(),
-        skills: skills.clone(), skills_note: catalog_note(&skills),
+        skills: skills.clone(), skills_note: catalog_note(&skills), artifacts: true, general: false,
     };
     let mut state = SessionState::new(meta);
     let cmd = spawn(&transport, spec, out_tx).unwrap();

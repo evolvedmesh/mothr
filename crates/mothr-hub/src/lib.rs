@@ -352,6 +352,8 @@ impl Hub {
                     title: "model probe".into(),
                     skills: vec![],
                     skills_note: None,
+                    artifacts: false,
+                    general: false,
                 };
                 let (tx, mut rx) = mpsc::unbounded_channel();
                 let Ok(cmd) = mothr_agents::spawn(&transport, spec, tx) else { return };
@@ -1035,6 +1037,8 @@ impl Hub {
             title: meta.title.clone(),
             skills,
             skills_note,
+            artifacts: meta.kind == SessionKind::Chat,
+            general: meta.general,
         };
         let _guard = self.rt.enter();
         mothr_agents::spawn(&transport, spec, self.driver_tx.clone())

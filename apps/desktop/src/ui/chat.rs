@@ -1,6 +1,7 @@
 //! A single agent conversation: header, transcript, composer and the Changes panel.
 
 use super::agent_map::{AgentMap, AgentMapEvent};
+use super::artifact::{self, ArtifactEvent, ArtifactPanel};
 use super::changes::{ChangesEvent, ChangesPanel};
 use super::commit_ref::{self, CommitRef};
 use super::git_graph::{GitGraph, GitGraphEvent};
@@ -101,6 +102,11 @@ pub struct ChatView {
     /// Created the first time the Changes panel opens.
     changes: Option<Entity<ChangesPanel>>,
     changes_open: bool,
+    /// What the agent made, beside the chat: created when the first artifact shows.
+    artifact: Option<Entity<ArtifactPanel>>,
+    artifact_open: bool,
+    /// Artifacts that have already had their turn to open the panel by themselves.
+    artifacts_seen: HashSet<EntryId>,
     /// The git graph of the chat's repo, created the first time it opens; `graph_full` takes the
     /// whole area instead of the side.
     graph: Option<Entity<GitGraph>>,
@@ -168,6 +174,12 @@ impl ChatView {
                                 .or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder(OTHER_HINT)));
                         }
                     }
+                    if let SessionEvent::Upsert { entry: Entry::Artifact { id, .. } } = e
+                        && this.artifacts_seen.insert(id.clone())
+                    {
+                        // A new artifact opens the panel once; closing it keeps it closed.
+                        this.open_artifact(id.clone(), window, cx);
+                    }
                     if let SessionEvent::Status { status } = e {
                         match status {
                             SessionStatus::Working => {
@@ -207,6 +219,9 @@ impl ChatView {
             diffs: InlineDiffs::default(),
             changes: None,
             changes_open: false,
+            artifact: None,
+            artifact_open: false,
+            artifacts_seen: HashSet::new(),
             graph: None,
             graph_open: false,
             graph_full: false,
@@ -226,6 +241,7 @@ impl ChatView {
         // What is already in the transcript shows as it is; only what arrives later eases in.
         if let Some(s) = this.store.read(cx).session(id) {
             this.known = s.entries.iter().map(|e| e.id().to_string()).collect();
+            this.artifacts_seen = s.entries.iter().filter(|e| matches!(e, Entry::Artifact { .. })).map(|e| e.id().to_string()).collect();
         }
         // Inputs for questions that already exist (e.g. after a restart).
         let pending: Vec<(EntryId, usize)> = this
@@ -421,6 +437,7 @@ impl ChatView {
         if open {
             // One side panel at a time.
             self.changes_open = false;
+            self.artifact_open = false;
         }
         if open && self.graph.is_none() {
             let project = self.store.read(cx).session(self.id).map(|s| s.meta.cwd().to_path_buf()).unwrap_or_default();
@@ -446,11 +463,37 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Show an artifact in the panel beside the chat (opening the panel if it is closed).
+    pub fn open_artifact(&mut self, entry: EntryId, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = window;
+        self.artifact_open = true;
+        // One side panel at a time.
+        self.changes_open = false;
+        self.graph_open = false;
+        self.graph_full = false;
+        match &self.artifact {
+            Some(panel) => panel.update(cx, |p, cx| p.show(entry, cx)),
+            None => {
+                let (id, store) = (self.id, self.store.clone());
+                let panel = cx.new(|cx| ArtifactPanel::new(id, entry, store, cx));
+                self._subs.push(cx.subscribe(&panel, |this, _, ev: &ArtifactEvent, cx| match ev {
+                    ArtifactEvent::Close => {
+                        this.artifact_open = false;
+                        cx.notify();
+                    }
+                }));
+                self.artifact = Some(panel);
+            }
+        }
+        cx.notify();
+    }
+
     pub fn set_changes_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.changes_open = open;
         if open {
             self.graph_open = false;
             self.graph_full = false;
+            self.artifact_open = false;
         }
         if open && self.changes.is_none() {
             let (id, store) = (self.id, self.store.clone());
@@ -955,7 +998,7 @@ impl ChatView {
     /// Next to a side panel or a design the chat is narrow: its header and composer say less.
     fn compact(&self, kind: SessionKind) -> bool {
         let terminal_beside = self.terminal_open && tokens::appearance().terminal_dock.is_side();
-        self.changes_open || terminal_beside || kind == SessionKind::Design
+        self.changes_open || self.artifact_open || terminal_beside || kind == SessionKind::Design
     }
 
     // ------------------------------------------------------------------ run controls
@@ -1202,6 +1245,18 @@ impl ChatView {
             }
             Entry::Tool(t) => self.render_tool(t, cx),
             Entry::Image { id, path, .. } => v_flex().w_full().child(image_view(path, format!("img-{id}"), 520., 380., cx)).into_any_element(),
+            Entry::Artifact { id, .. } => {
+                let pal = tokens::p(cx);
+                let Some(shown) = artifact::find(self.store.read(cx), self.id, id) else { return div().into_any_element() };
+                let target = artifact::Target { store: self.store.clone(), session: self.id, entry: id.clone(), version: None };
+                let (me, entry) = (cx.entity().downgrade(), id.clone());
+                v_flex()
+                    .w_full()
+                    .child(artifact::card(&shown, target, move |_, window, cx| {
+                        me.update(cx, |this, cx| this.open_artifact(entry.clone(), window, cx)).ok();
+                    }, &pal))
+                    .into_any_element()
+            }
             Entry::Plan { items, .. } => {
                 let done = items.iter().filter(|i| i.status == PlanStatus::Completed).count();
                 card(cx)
@@ -2520,6 +2575,13 @@ impl Render for ChatView {
                     .into_any_element()
             };
         }
+        if let Some(panel) = self.artifact.clone().filter(|_| self.artifact_open) {
+            return h_flex()
+                .size_full()
+                .child(div().flex_1().min_w(sz(360.)).h_full().child(content))
+                .child(div().w(relative(0.52)).min_w(sz(380.)).h_full().flex_none().border_l_1().border_color(theme.border).child(panel))
+                .into_any_element();
+        }
         match self.changes.clone().filter(|_| self.changes_open && s.meta.kind == SessionKind::Chat) {
             Some(panel) => h_flex()
                 .size_full()
@@ -2656,7 +2718,7 @@ fn user_markdown(text: &str) -> String {
 }
 
 /// Markdown styling for agent replies: comfortable rhythm and framed code blocks.
-fn markdown_style(cx: &App) -> gpui_kit::component::text::TextViewStyle {
+pub(super) fn markdown_style(cx: &App) -> gpui_kit::component::text::TextViewStyle {
     let pal = tokens::p(cx);
     // The top padding leaves room for the language label and the copy button.
     let code = StyleRefinement::default()

@@ -655,3 +655,44 @@ async fn serves_only_stored_images() {
     drop(server);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[tokio::test]
+async fn serves_artifacts_of_a_chat_and_exports_them() {
+    let dir = std::env::temp_dir().join(format!("mothr-artifact-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = dir.join("notes.md");
+    std::fs::write(&doc, "# Notes\n\nHello.\n").unwrap();
+
+    let hub = FakeHub::new();
+    let id = hub.first_id();
+    hub.sessions.lock().unwrap()[0].apply(&SessionEvent::Upsert {
+        entry: Entry::Artifact { id: "art-1".into(), title: "Notes".into(), kind: ArtifactKind::Document, path: doc, versions: vec![], at: chrono::Utc::now() },
+    });
+    let (server, base, token) = start(hub, 0).await;
+    let http = client();
+    let get = |q: &str| http.get(format!("{base}api/sessions/{id}/artifacts/art-1{q}")).bearer_auth(&token).send();
+
+    let res = http.get(format!("{base}api/sessions/{id}/artifacts/art-1")).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    let res = get("").await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers()["content-type"].to_str().unwrap().starts_with("text/markdown"));
+    assert!(res.headers()["content-security-policy"].to_str().unwrap().starts_with("sandbox"));
+    assert_eq!(res.text().await.unwrap(), "# Notes\n\nHello.\n");
+
+    let res = get("?format=pdf&download=true").await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["content-disposition"], "attachment; filename=\"Notes.pdf\"");
+    assert!(res.bytes().await.unwrap().starts_with(b"%PDF"));
+
+    // Formats the kind doesn't offer, other versions, other entries and other chats: nothing.
+    assert_eq!(get("?format=pptx").await.unwrap().status(), StatusCode::BAD_REQUEST);
+    assert_eq!(get("?version=3").await.unwrap().status(), StatusCode::NOT_FOUND);
+    let other = http.get(format!("{base}api/sessions/{id}/artifacts/u1")).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(other.status(), StatusCode::NOT_FOUND);
+    let none = http.get(format!("{base}api/sessions/{}/artifacts/art-1", SessionId::new_v4())).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(none.status(), StatusCode::NOT_FOUND);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1152,6 +1152,37 @@ impl Workspace {
                     chat.update(cx, |c, cx| c.set_agents_open(true, window, cx));
                 }
             }
+            // MOTHR_OPEN=artifact:<document|slides|html|image>:<path>: a chat whose agent made that
+            // file, with the panel open on it (for screenshots).
+            Some(o) if o.starts_with("artifact:") => {
+                let mut parts = o.splitn(3, ':').skip(1);
+                let kind = parts.next().and_then(mothr_core::ArtifactKind::parse).unwrap_or(mothr_core::ArtifactKind::Document);
+                let path = std::path::PathBuf::from(parts.next().unwrap_or(""));
+                let mut meta = SessionMeta::new(AgentKind::ClaudeCode, SessionKind::Chat, path.parent().map(|p| p.to_path_buf()).unwrap_or_default(), PermissionMode::Ask);
+                meta.title = "Write something".into();
+                let id = meta.id;
+                let mut state = SessionState::new(meta);
+                let entry = "art-demo".to_string();
+                state.entries.push(Entry::User { id: "u1".into(), text: format!("Write {}", path.display()), attachments: vec![], at: chrono::Utc::now(), agent_ref: None, prev_ref: None });
+                state.entries.push(Entry::Assistant { id: "a1".into(), text: "Done. It's open in the panel.".into(), streaming: false });
+                // MOTHR_DEV_VERSIONS=<n> gives it n earlier copies, to see the version picker.
+                let versions = (1..=std::env::var("MOTHR_DEV_VERSIONS").ok().and_then(|n| n.parse::<usize>().ok()).unwrap_or(0))
+                    .map(|n| {
+                        let copy = std::env::temp_dir().join(format!("mothr-demo-v{n}-{}", path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
+                        let _ = std::fs::copy(&path, &copy);
+                        ArtifactVersion { at: chrono::Utc::now() - chrono::Duration::minutes(10 * n as i64), file: copy }
+                    })
+                    .collect();
+                state.entries.push(Entry::Artifact { id: entry.clone(), title: "Demo artifact".into(), kind, path, versions, at: chrono::Utc::now() });
+                this.store.update(cx, |s, cx| {
+                    s.sessions.push(state);
+                    cx.notify();
+                });
+                this.open_session(id, window, cx);
+                if let Some(chat) = this.chats.get(&id) {
+                    chat.update(cx, |c, cx| c.open_artifact(entry, window, cx));
+                }
+            }
             Some("latest") => {
                 let id = this.store.read(cx).sessions.iter().rev().find(|s| s.meta.parent.is_none()).map(|s| s.meta.id);
                 if let Some(id) = id {
