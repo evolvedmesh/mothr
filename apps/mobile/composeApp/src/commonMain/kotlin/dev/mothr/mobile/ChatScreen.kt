@@ -81,7 +81,11 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -91,6 +95,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mikepenz.markdown.compose.components.markdownComponents
+import com.mikepenz.markdown.compose.elements.MarkdownCodeBlock
+import com.mikepenz.markdown.compose.elements.MarkdownCodeFence
 import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.m3.markdownTypography
@@ -114,6 +121,7 @@ import dev.mothr.mobile.resources.ic_chevron_down
 import dev.mothr.mobile.resources.ic_chevron_right
 import dev.mothr.mobile.resources.ic_list_tree
 import dev.mothr.mobile.resources.ic_circle_alert
+import dev.mothr.mobile.resources.ic_copy
 import dev.mothr.mobile.resources.ic_corner_down_right
 import dev.mothr.mobile.resources.ic_globe
 import dev.mothr.mobile.resources.ic_info
@@ -422,10 +430,11 @@ private fun EntryItem(model: AppModel, chat: ChatDetail, e: EntryView) {
         ) {
             e.images.forEach { ChatImage(model, it, "Attached image", maxWidth = 220.dp) }
             if (e.text.isNotEmpty() || e.images.isEmpty()) Box(
-                Modifier.clip(Radius.xl).background(pal.surfaceHover).padding(horizontal = 15.dp, vertical = 11.dp),
+                Modifier.clip(Radius.xl).background(pal.surfaceHover).copyOnLongPress(e.text).padding(horizontal = 15.dp, vertical = 11.dp),
             ) { Text(e.text, style = type.reading) }
         }
-        is EntryView.Assistant -> MarkdownText(revealed(e.id, e.text, e.streaming), Modifier.animateContentSize(tween(200)))
+        // Holding a reply copies its Markdown source, which `e.text` is.
+        is EntryView.Assistant -> MarkdownText(revealed(e.id, e.text, e.streaming), Modifier.animateContentSize(tween(200)).copyOnLongPress(e.text))
         is EntryView.Thinking -> Thinking(e)
         is EntryView.Tool -> ToolCard(e)
         is EntryView.Plan -> PlanCard(e)
@@ -551,6 +560,62 @@ private fun revealed(id: String, text: String, streaming: Boolean): String {
 private const val REVEAL_TICK_MS = 32L
 private const val REVEAL_STEPS = 8
 
+/** Puts [text] on the clipboard and says so. */
+@Suppress("DEPRECATION") // LocalClipboardManager: the replacement is suspend-only and platform-typed.
+@Composable
+private fun rememberCopier(): (String) -> Unit {
+    val clipboard = LocalClipboardManager.current
+    return remember(clipboard) {
+        { text ->
+            clipboard.setText(AnnotatedString(text))
+            Mothr.model.toast = "Copied"
+        }
+    }
+}
+
+/** Holding the element copies [text]. */
+@Composable
+private fun Modifier.copyOnLongPress(text: String): Modifier {
+    val copy = rememberCopier()
+    val haptic = LocalHapticFeedback.current
+    return pointerInput(text) {
+        detectTapGestures(onLongPress = {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            copy(text)
+        })
+    }
+}
+
+/** A copy button that shows a check for a moment once it has copied. */
+@Composable
+private fun CopyButton(text: String, modifier: Modifier = Modifier) {
+    val copy = rememberCopier()
+    var done by remember { mutableStateOf(false) }
+    LaunchedEffect(done) {
+        if (done) {
+            delay(1500)
+            done = false
+        }
+    }
+    Box(modifier.size(36.dp).tap(shape = Radius.md) { copy(text); done = true }, contentAlignment = Alignment.Center) {
+        Ico(if (done) Res.drawable.ic_check else Res.drawable.ic_copy, tint = if (done) pal.success else pal.textFaint, size = 16.dp)
+    }
+}
+
+/** A fenced code block in a reply: its language, a copy button, and the code itself. */
+@Composable
+private fun CodeCard(code: String, language: String?) {
+    Column(Modifier.fillMaxWidth().clip(Radius.md).background(pal.codeBg).border(1.dp, pal.border, Radius.md)) {
+        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(language.orEmpty(), style = type.caption.copy(color = pal.textFaint), modifier = Modifier.weight(1f))
+            CopyButton(code)
+        }
+        Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
+            Text(code, style = type.mono)
+        }
+    }
+}
+
 @Composable
 fun MarkdownText(text: String, modifier: Modifier = Modifier) {
     val p = pal
@@ -561,6 +626,10 @@ fun MarkdownText(text: String, modifier: Modifier = Modifier) {
     Markdown(
         state,
         modifier = modifier,
+        components = markdownComponents(
+            codeBlock = { m -> MarkdownCodeBlock(m.content, m.node, m.typography.code) { code, language, _ -> CodeCard(code, language) } },
+            codeFence = { m -> MarkdownCodeFence(m.content, m.node, m.typography.code) { code, language, _ -> CodeCard(code, language) } },
+        ),
         colors = markdownColor(text = p.text, codeBackground = p.codeBg, inlineCodeBackground = p.surfaceHover, dividerColor = p.border),
         typography = markdownTypography(
             h1 = t.title, h2 = t.title, h3 = t.heading, h4 = t.heading, h5 = t.label, h6 = t.label,
@@ -632,8 +701,11 @@ private fun ToolCard(e: EntryView.Tool) {
 
 @Composable
 private fun CodeBlock(text: String) {
-    Box(Modifier.fillMaxWidth().background(pal.codeBg).heightIn(max = 360.dp).horizontalScroll(rememberScrollState()).padding(12.dp)) {
-        Text(text, style = type.mono.copy(fontSize = type.mono.fontSize * 0.92f))
+    Box(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().background(pal.codeBg).heightIn(max = 360.dp).horizontalScroll(rememberScrollState()).padding(12.dp)) {
+            Text(text, style = type.mono.copy(fontSize = type.mono.fontSize * 0.92f))
+        }
+        CopyButton(text, Modifier.align(Alignment.TopEnd).padding(2.dp).background(pal.codeBg.copy(alpha = 0.9f), Radius.md))
     }
 }
 

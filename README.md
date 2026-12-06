@@ -178,7 +178,9 @@ background so they're ready to install.
   - every subagent opens as a normal chat with its own transcript; there you can approve its
     tool requests, answer its questions, or stop it
 - **Working with messages**:
-  - **Copy:** any message, from the hover actions.
+  - **Copy:** any message, from the hover actions (its Markdown source), and every fenced code
+    block or command output, from the button in its corner. The web client and the phone app
+    have the same buttons; on the phone, holding a message copies it too.
   - **Edit & resend** (Claude Code): edit a message you sent. Mothr reverts the agent's file
     changes back to that point (Claude's file checkpoints), rewinds the conversation with a
     truncating resume, and sends the new text.

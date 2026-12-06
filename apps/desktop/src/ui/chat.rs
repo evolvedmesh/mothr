@@ -1083,7 +1083,7 @@ impl ChatView {
                                             .border_color(if being_edited { pal.warning.opacity(0.6) } else { pal.border })
                                             .text_size(sz(tokens::text::READ))
                                             .line_height(relative(1.55))
-                                            .child(TextView::new(&state).selectable(true).style(markdown_style(cx))),
+                                            .child(TextView::new(&state).selectable(true).style(markdown_style(cx)).code_block_actions(code_block_actions(group.clone()))),
                                     )
                                 };
                                 d.when(!refs.is_empty(), |d| {
@@ -1132,7 +1132,13 @@ impl ChatView {
                             .w_full()
                             .text_size(sz(tokens::text::READ))
                             .line_height(relative(tokens::text::READ_LEADING))
-                            .child(TextView::new(&state).selectable(true).motion(stream_motion()).style(markdown_style(cx))),
+                            .child(
+                                TextView::new(&state)
+                                    .selectable(true)
+                                    .motion(stream_motion())
+                                    .style(markdown_style(cx))
+                                    .code_block_actions(code_block_actions(group.clone())),
+                            ),
                     )
                     .when(!*streaming, |d| {
                         d.child(
@@ -1515,16 +1521,34 @@ impl ChatView {
                 if let Some(out) = t.output.as_ref().filter(|_| !has_diff || t.status == ToolStatus::Failed)
                     && !out.trim().is_empty() {
                         let shown: String = out.lines().take(400).collect::<Vec<_>>().join("\n");
+                        let group: SharedString = format!("tool-out-{}", t.id).into();
+                        let copy_text = out.clone();
                         body = body.child(
                             div()
-                                .id(ElementId::Name(format!("out-{}", t.id).into()))
-                                .max_h(sz(320.))
-                                .overflow_y_scroll()
-                                .p_3()
-                                .text_xs()
-                                .font_family(theme.mono_font_family.clone())
-                                .text_color(theme.muted_foreground)
-                                .child(shown),
+                                .group(group.clone())
+                                .relative()
+                                .child(
+                                    div()
+                                        .id(ElementId::Name(format!("out-{}", t.id).into()))
+                                        .max_h(sz(320.))
+                                        .overflow_y_scroll()
+                                        .p_3()
+                                        .text_xs()
+                                        .font_family(theme.mono_font_family.clone())
+                                        .text_color(theme.muted_foreground)
+                                        .child(shown),
+                                )
+                                .child(
+                                    msg_action(ElementId::Name(format!("copy-out-{}", t.id).into()), "copy", "Copy output", &pal)
+                                        .absolute()
+                                        .top(sz(6.))
+                                        .right(sz(10.))
+                                        .size(sz(24.))
+                                        .bg(theme.muted)
+                                        .invisible()
+                                        .group_hover(group, |d| d.visible())
+                                        .on_click(move |_, window, cx| Self::copy(&copy_text, window, cx)),
+                                ),
                         );
                     }
                 d.child(body)
@@ -2630,15 +2654,89 @@ fn user_markdown(text: &str) -> String {
 /// Markdown styling for agent replies: comfortable rhythm and framed code blocks.
 fn markdown_style(cx: &App) -> gpui_kit::component::text::TextViewStyle {
     let pal = tokens::p(cx);
+    // The top padding leaves room for the language label and the copy button.
     let code = StyleRefinement::default()
         .bg(pal.code_bg)
         .border_color(pal.border)
-        .rounded(sz(tokens::radius::MD));
+        .rounded(sz(tokens::radius::MD))
+        .pt(sz(28.));
     gpui_kit::component::text::TextViewStyle {
         paragraph_gap: rems(0.8),
         highlight_theme: cx.theme().highlight_theme.clone(),
         code_block: code,
         ..Default::default()
+    }
+}
+
+/// How long a copy button shows its check.
+const COPIED_FOR: Duration = Duration::from_millis(1500);
+
+/// The corner of a fenced code block: its language, and a copy button that appears while the
+/// message is hovered (`group`) and turns into a check for a moment once it has copied the code,
+/// without the fence.
+fn code_block_actions(group: SharedString) -> impl Fn(&gpui_kit::base::text::CodeBlock, &mut Window, &mut App) -> Div + Send + Sync + 'static {
+    move |block, window, cx| {
+        let pal = tokens::p(cx);
+        let code = block.code();
+        let key = format!("copy-code-{group}-{}", block.span.map_or(0, |s| s.start));
+        let copied = window.use_keyed_state(ElementId::Name(key.clone().into()), cx, |_, _| false);
+        let done = *copied.read(cx);
+        let button = div()
+            .id(ElementId::Name(key.clone().into()))
+            .size(sz(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(sz(tokens::radius::SM))
+            .cursor_pointer()
+            .tooltip(move |window, cx| Tooltip::new(if done { "Copied" } else { "Copy code" }).build(window, cx))
+            .on_click(move |_, window, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
+                copied.update(cx, |c, cx| {
+                    *c = true;
+                    cx.notify();
+                });
+                let copied = copied.clone();
+                window
+                    .spawn(cx, async move |cx| {
+                        cx.background_executor().timer(COPIED_FOR).await;
+                        copied.update(cx, |c, cx| {
+                            *c = false;
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+            });
+        let button = if done {
+            button.child(
+                div()
+                    .child(icon("check").size(sz(14.)).text_color(pal.success))
+                    .with_animation(
+                        ElementId::Name(format!("{key}-in").into()),
+                        Animation::new(tokens::motion::FAST).with_easing(ease_out_quint()),
+                        |d, t| d.opacity(t),
+                    ),
+            )
+        } else {
+            button
+                .text_color(pal.text_faint)
+                .hover(move |d| d.bg(pal.surface_hover).text_color(pal.text))
+                .invisible()
+                .group_hover(group.clone(), |d| d.visible())
+                .child(icon("copy").size(sz(14.)))
+        };
+        // Out of flow, so the library's own backing for this corner collapses to nothing and
+        // the block's background shows through.
+        h_flex()
+            .absolute()
+            .top_0()
+            .right_0()
+            .gap(sz(4.))
+            .items_center()
+            .children(block.lang().filter(|l| !l.is_empty()).map(|lang| {
+                div().font_family(tokens::FONT_UI).text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child(lang)
+            }))
+            .child(button)
     }
 }
 
