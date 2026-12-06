@@ -415,7 +415,7 @@ impl Home {
     }
 
     fn editor_info(&self) -> EditorInfo {
-        EditorInfo { agent: self.agent, place: self.project_name(), attachments: self.attachments.len(), save: self.save.clone() }
+        EditorInfo { agent: self.agent, title: "New chat".into(), place: self.project_name(), attachments: self.attachments.len(), save: Some(self.save.clone()), ..Default::default() }
     }
 
     fn push_info(&self, cx: &mut Context<Self>) {
@@ -445,6 +445,8 @@ impl Home {
                     this.start(window, cx);
                 }
                 PromptEditorEvent::Delete => cx.emit(HomeEvent::Delete),
+                // Only a running chat offers these.
+                PromptEditorEvent::Queue | PromptEditorEvent::SendNow => {}
             });
             self.editor = Some((editor, sub));
             cx.emit(HomeEvent::Editor);
@@ -1022,9 +1024,9 @@ impl Home {
 }
 
 #[cfg(target_os = "macos")]
-const EDITOR_KEYS: &str = "⌘⇧E";
+pub(super) const EDITOR_KEYS: &str = "⌘⇧E";
 #[cfg(not(target_os = "macos"))]
-const EDITOR_KEYS: &str = "Ctrl+Shift+E";
+pub(super) const EDITOR_KEYS: &str = "Ctrl+Shift+E";
 
 /// Button that picks one of the detected agents.
 pub fn agent_menu<T: 'static>(

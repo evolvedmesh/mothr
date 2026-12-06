@@ -764,6 +764,7 @@ impl Workspace {
             ChatEvent::AddProject(id) => this.open_picker(PickerFor::AddToChat(*id), window, cx),
             ChatEvent::ClosePane(id) => this.close_pane(*id, window, cx),
             ChatEvent::Detach(id) => this.detach(*id, window, cx),
+            ChatEvent::Editor => cx.notify(),
         }));
         self.chats.insert(id, view);
     }
@@ -943,10 +944,18 @@ impl Workspace {
                     sv.read(cx).scroll_to_bottom();
                 }
             }
-            // MOTHR_OPEN=editor: the prompt editor (with MOTHR_PREFILL's text, MOTHR_EDITOR_LAYOUT=split|preview).
+            // MOTHR_OPEN=editor: the prompt editor of the new chat, or of the open chat (with
+            // MOTHR_PREFILL's text, MOTHR_EDITOR_LAYOUT=split|preview).
             Some("editor") => {
                 let home = this.home.clone();
-                window.defer(cx, move |window, cx| home.update(cx, |h, cx| h.open_editor(window, cx)));
+                let chat = match this.route {
+                    Route::Session(id) => this.chats.get(&id).cloned(),
+                    _ => None,
+                };
+                window.defer(cx, move |window, cx| match chat {
+                    Some(c) => c.update(cx, |c, cx| c.open_editor(window, cx)),
+                    None => home.update(cx, |h, cx| h.open_editor(window, cx)),
+                });
             }
             // MOTHR_OPEN=discard: delete the draft in the box (MOTHR_PREFILL's), to see the undo toast.
             Some("discard") => {
@@ -1297,13 +1306,16 @@ impl Render for Workspace {
         }
         // The prompt editor takes the whole window: no sidebar, its own title bar.
         let writing = if self.route == Route::Home { self.home.read(cx).editor() } else { None };
+        // A chat's editor takes the window too, over any side panes.
+        let chat_writing = self.visible_chats().into_iter().find_map(|id| self.chats.get(&id).filter(|c| c.read(cx).editor().is_some()).cloned());
+        let any_writing = writing.is_some() || chat_writing.is_some();
         let main: AnyElement = match self.route {
             Route::Home => match writing.clone() {
                 Some(editor) => editor.into_any_element(),
                 None => self.home.clone().into_any_element(),
             },
-            Route::Session(id) => match self.chats.get(&id) {
-                Some(c) if self.split.is_empty() => c.clone().into_any_element(),
+            Route::Session(id) => match chat_writing.as_ref().or(self.chats.get(&id)) {
+                Some(c) if chat_writing.is_some() || self.split.is_empty() => c.clone().into_any_element(),
                 Some(c) => {
                     let pal = tokens::p(cx);
                     let mut row = h_flex().id("panes").size_full().overflow_x_scroll();
@@ -1342,12 +1354,12 @@ impl Render for Workspace {
         // project is full screen) a rail of the same controls.
         let panel = self.sidebar_open && !project_fullscreen;
         let side_w = if panel { frame::SIDEBAR_W } else { frame::RAIL_W };
-        let mut sidebar = writing.is_none().then(|| if panel { self.render_sidebar_panel(sidebar_right, cx) } else { self.render_rail(sidebar_right, cx) });
+        let mut sidebar = (!any_writing).then(|| if panel { self.render_sidebar_panel(sidebar_right, cx) } else { self.render_rail(sidebar_right, cx) });
         // A thin strip across the top only where the window needs one: macOS draws its buttons
         // top-left (over the content when the sidebar is on the right), and a window that draws
         // its own buttons keeps them in the sidebar header, which a rail doesn't have.
         let client_drawn = matches!(window.window_decorations(), Decorations::Client { .. });
-        let strip = writing.is_none() && if cfg!(target_os = "macos") { sidebar_right } else { client_drawn && !panel };
+        let strip = !any_writing && if cfg!(target_os = "macos") { sidebar_right } else { client_drawn && !panel };
 
         v_flex()
             .id("workspace")

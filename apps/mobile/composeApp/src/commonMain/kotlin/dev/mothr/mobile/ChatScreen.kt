@@ -82,8 +82,10 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
@@ -116,6 +118,7 @@ import dev.mothr.mobile.resources.ic_corner_down_right
 import dev.mothr.mobile.resources.ic_globe
 import dev.mothr.mobile.resources.ic_info
 import dev.mothr.mobile.resources.ic_list_checks
+import dev.mothr.mobile.resources.ic_maximize_2
 import dev.mothr.mobile.resources.ic_message_circle_question_mark
 import dev.mothr.mobile.resources.ic_pencil
 import dev.mothr.mobile.resources.ic_play
@@ -815,6 +818,8 @@ fun Field(value: String, placeholder: String, singleLine: Boolean = false, modif
 private fun Composer(model: AppModel, chat: ChatDetail) {
     val id = chat.summary.id
     var text by remember(id) { mutableStateOf("") }
+    // The full-screen editor writes into the same text, so closing it, or leaving, loses nothing.
+    var editing by remember(id) { mutableStateOf(false) }
     val insets = WindowInsets.ime.union(WindowInsets.navigationBars)
     Column(Modifier.fillMaxWidth().background(pal.bg).windowInsetsPadding(insets).padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp)) {
         if (!chat.live) {
@@ -903,6 +908,7 @@ private fun Composer(model: AppModel, chat: ChatDetail) {
                         val t = text; text = ""; model.act { send(id, t, Delivery.INTERRUPT) }
                     }.padding(horizontal = 10.dp, vertical = 9.dp))
                 }
+                IconBtn(Res.drawable.ic_maximize_2, size = 42.dp) { editing = true }
                 if (busy && !hasText) {
                     IconBtn(Res.drawable.ic_square, tint = pal.text, size = 42.dp, bg = pal.surfaceHover) { model.act { interrupt(id) } }
                 } else {
@@ -910,6 +916,42 @@ private fun Composer(model: AppModel, chat: ChatDetail) {
                         if (hasText) { val t = text; text = ""; model.act { send(id, t, Delivery.NORMAL) } }
                     }
                 }
+            }
+        }
+        if (editing) {
+            // What the composer's buttons do, from the editor: Send queues while the agent works.
+            var field by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+            val canSend = field.text.isNotBlank()
+            val sendWith = { how: Delivery ->
+                val t = field.text.trim()
+                editing = false
+                text = ""
+                model.act { send(id, t, how) }
+            }
+            Dialog(onDismissRequest = { editing = false }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+                PromptEditor(
+                    model = model,
+                    field = field,
+                    onChange = { field = it; text = it.text },
+                    agent = chat.summary.agent,
+                    place = "",
+                    attachments = 0,
+                    canSend = canSend,
+                    sending = false,
+                    autoFocus = true,
+                    onClose = { editing = false },
+                    onSend = { if (canSend) sendWith(Delivery.NORMAL) },
+                    draft = false,
+                    title = chat.summary.title,
+                    actions = {
+                        if (busy && canSend) {
+                            if (chat.canSteer) {
+                                Text("Steer", style = type.label, modifier = Modifier.tap(shape = Radius.full) { sendWith(Delivery.STEER) }.padding(horizontal = 8.dp, vertical = 9.dp))
+                            }
+                            Text("Send now", style = type.label, modifier = Modifier.tap(shape = Radius.full) { sendWith(Delivery.INTERRUPT) }.padding(horizontal = 8.dp, vertical = 9.dp))
+                        }
+                    },
+                )
             }
         }
         if (busy && hasText) {
