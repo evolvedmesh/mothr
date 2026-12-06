@@ -6,7 +6,6 @@
 //!   replay the history themselves on `session/load`.
 //! - Codex rollouts (`~/.codex/sessions`) are read directly when codex-acp can't list them.
 
-use crate::claude::truncate;
 use crate::{edits, summarize_input};
 use chrono::{DateTime, Utc};
 use mothr_core::{AgentKind, Entry, PastChat, PlanItem, PlanStatus, ToolCall, ToolKind, ToolStatus, Transport};
@@ -283,8 +282,7 @@ fn claude_entries(lines: &[Value]) -> Vec<Entry> {
                         Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"),
                         _ => String::new(),
                     };
-                    call.status = if block["is_error"].as_bool().unwrap_or(false) { ToolStatus::Failed } else { ToolStatus::Completed };
-                    call.output = Some(truncate(&text, 20_000));
+                    crate::settle_tool(call, block["is_error"].as_bool().unwrap_or(false), &text, None);
                     if call.status == ToolStatus::Completed
                         && !call.diffs.is_empty()
                         && let Some(diffs) = edits::result_diffs(&v["toolUseResult"])
@@ -332,6 +330,7 @@ fn claude_entries(lines: &[Value]) -> Vec<Entry> {
                                 input: detail,
                                 output: None,
                                 locations: path.into_iter().collect(),
+                                declined: false,
                             }));
                         }
                         _ => {}
@@ -515,6 +514,18 @@ mod tests {
 
     fn line(v: Value) -> Value {
         v
+    }
+
+    #[test]
+    fn a_rejected_tool_in_a_past_chat_is_declined_with_a_short_note() {
+        let lines = vec![
+            line(json!({"type": "user", "uuid": "u1", "parentUuid": null, "message": {"content": "write notes"}})),
+            line(json!({"type": "assistant", "uuid": "a1", "parentUuid": "u1", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Write", "input": {"file_path": "/x/NOTES.md", "content": "hi"}}]}})),
+            line(json!({"type": "user", "uuid": "r1", "parentUuid": "a1", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": true, "content": "The user doesn't want to proceed with this tool use. STOP what you are doing."}]}})),
+        ];
+        let entries = claude_entries(&lines);
+        let Some(Entry::Tool(t)) = entries.iter().find(|e| matches!(e, Entry::Tool(_))) else { panic!("no tool") };
+        assert_eq!((t.status, t.declined, t.output.as_deref()), (ToolStatus::Failed, true, Some("Not run: stopped")));
     }
 
     #[test]

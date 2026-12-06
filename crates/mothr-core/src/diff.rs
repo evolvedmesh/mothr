@@ -280,6 +280,7 @@ impl SessionState {
                         (Some(p), _) if p.resolved.is_none() => pending_state(p),
                         (Some(p), _) if was_rejected(p) => ChangeState::Rejected,
                         (_, ToolStatus::Completed) => ChangeState::Applied,
+                        (_, ToolStatus::Failed) if t.declined => ChangeState::Rejected,
                         (_, ToolStatus::Failed) => ChangeState::Failed,
                         _ => ChangeState::Running,
                     };
@@ -360,6 +361,7 @@ mod tests {
             output: None,
             diffs,
             locations: vec![],
+            declined: false,
         })
     }
 

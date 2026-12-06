@@ -226,10 +226,17 @@ impl DesignViewer {
         let view = cx.new(|cx| ChatView::new(id, store, window, cx));
         // The chat is a panel here, with no window for the full-screen editor.
         view.update(cx, |v, _| v.disallow_editor());
-        self._subs.push(cx.subscribe(&view, |_, _, ev: &ChatEvent, cx| match ev {
+        self._subs.push(cx.subscribe(&view, |this, _, ev: &ChatEvent, cx| match ev {
             ChatEvent::Open(id) => cx.emit(ViewerEvent::OpenChat(*id)),
+            // The chat moves to a window of its own; the design keeps the room.
+            ChatEvent::Detach(id) => {
+                crate::ui::detached::open(this.store.clone(), *id, cx);
+                this.chat = None;
+                this.chat_open = false;
+                cx.notify();
+            }
             // Design chats work in their design's folder only.
-            ChatEvent::AddProject(_) | ChatEvent::ClosePane(_) | ChatEvent::Detach(_) | ChatEvent::Editor => {}
+            ChatEvent::AddProject(_) | ChatEvent::ClosePane(_) | ChatEvent::Editor => {}
         }));
         self.chat = Some((id, view));
     }

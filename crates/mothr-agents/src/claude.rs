@@ -1,7 +1,7 @@
 //! Claude Code driver over the native `--input-format stream-json` control protocol.
 
 use crate::policy::{self, AutoDecision};
-use crate::{edits, summarize_input, CommandTx, Emitter, OutputTx, SessionSpec};
+use crate::{edits, settle_tool, summarize_input, CommandTx, Decline, Emitter, OutputTx, SessionSpec};
 use serde_json::{json, Value};
 use mothr_core::*;
 use std::collections::{HashMap, HashSet};
@@ -60,6 +60,8 @@ struct Incoming {
     target: Target,
     request_id: String,
     tool_name: String,
+    /// The tool call this asks about.
+    tool_use_id: Option<String>,
     input: Value,
     suggestions: Value,
     questions: Vec<Question>,
@@ -78,6 +80,8 @@ struct Driver {
     next_req: u64,
     pending: HashMap<String, Pending>,
     incoming: HashMap<EntryId, Incoming>,
+    /// Tool calls whose permission the user turned down or cut short, until their results come back.
+    declined: HashMap<String, Decline>,
     /// msg id → streamed blocks (stream index, kind, entry id, confirmed by full message)
     blocks: HashMap<String, Vec<(u64, BlockKind, EntryId, bool)>>,
     current_msg: HashMap<Target, String>,
@@ -224,6 +228,7 @@ pub async fn run(program: PathBuf, spec: SessionSpec, mut commands: mpsc::Unboun
         next_req: 0,
         pending: HashMap::new(),
         incoming: HashMap::new(),
+        declined: HashMap::new(),
         blocks: HashMap::new(),
         current_msg: HashMap::new(),
         tasks: HashMap::new(),
@@ -412,6 +417,7 @@ impl Driver {
                 let ids: Vec<EntryId> = self.incoming.keys().cloned().collect();
                 for id in ids {
                     if let Some(inc) = self.incoming.remove(&id) {
+                        self.declined.extend(inc.tool_use_id.clone().map(|t| (t, Decline::Stopped)));
                         self.respond(&inc.request_id, json!({"behavior": "deny", "message": "The user interrupted.", "interrupt": true}));
                         self.out(&inc.target, SessionEvent::Resolved { entry_id: id, choice: Some("cancelled".into()), answers: None });
                     }
@@ -489,8 +495,14 @@ impl Driver {
                 self.control(json!({"subtype": "set_permission_mode", "mode": "default"}), Pending::SetMode(PermissionMode::Ask));
                 json!({"behavior": "allow", "updatedInput": inc.input})
             }
-            "plan_keep" => json!({"behavior": "deny", "message": "The user wants to keep planning. Refine the plan based on their next message."}),
-            _ => json!({"behavior": "deny", "message": format!("The user denied {}.", inc.tool_name)}),
+            "plan_keep" => {
+                self.declined.extend(inc.tool_use_id.clone().map(|t| (t, Decline::Denied)));
+                json!({"behavior": "deny", "message": "The user wants to keep planning. Refine the plan based on their next message."})
+            }
+            _ => {
+                self.declined.extend(inc.tool_use_id.clone().map(|t| (t, Decline::Denied)));
+                json!({"behavior": "deny", "message": format!("The user denied {}.", inc.tool_name)})
+            }
         };
         self.respond(&inc.request_id, response);
         self.out(&inc.target, SessionEvent::Resolved { entry_id, choice: Some(option_id), answers: None });
@@ -524,6 +536,8 @@ impl Driver {
                 let rid = v["request_id"].as_str().unwrap_or("");
                 if let Some(eid) = self.incoming.iter().find(|(_, i)| i.request_id == rid).map(|(k, _)| k.clone())
                     && let Some(inc) = self.incoming.remove(&eid) {
+                        // The CLI cancels a request when the turn is interrupted, then rejects the tool.
+                        self.declined.extend(inc.tool_use_id.clone().map(|t| (t, Decline::Stopped)));
                         self.out(&inc.target, SessionEvent::Resolved { entry_id: eid, choice: Some("cancelled".into()), answers: None });
                     }
             }
@@ -690,7 +704,7 @@ impl Driver {
                 if tool == "AskUserQuestion" {
                     let questions = parse_questions(&input);
                     self.incoming.insert(entry_id.clone(), Incoming {
-                        target: target.clone(), request_id: rid, tool_name: tool, input, suggestions: Value::Null, questions: questions.clone(),
+                        target: target.clone(), request_id: rid, tool_name: tool, tool_use_id: tool_call_id, input, suggestions: Value::Null, questions: questions.clone(),
                     });
                     self.out(&target, SessionEvent::Upsert {
                         entry: Entry::Question(QuestionRequest { id: entry_id, questions, answers: None }),
@@ -727,6 +741,7 @@ impl Driver {
                     target: target.clone(),
                     request_id: rid,
                     tool_name: tool.clone(),
+                    tool_use_id: tool_call_id.clone(),
                     input,
                     suggestions: req["permission_suggestions"].clone(),
                     questions: vec![],
@@ -998,6 +1013,7 @@ impl Driver {
             output: None,
             diffs,
             locations: path.into_iter().collect(),
+            declined: false,
         };
         self.tools.insert(id, (call.clone(), target.clone()));
         self.out(&target, SessionEvent::Upsert { entry: Entry::Tool(call) });
@@ -1035,8 +1051,7 @@ impl Driver {
                 Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"),
                 _ => String::new(),
             };
-            call.status = if block["is_error"].as_bool().unwrap_or(false) { ToolStatus::Failed } else { ToolStatus::Completed };
-            call.output = Some(truncate(&text, 20_000));
+            settle_tool(&mut call, block["is_error"].as_bool().unwrap_or(false), &text, self.declined.remove(id));
             let publishing = self.publishing.remove(id) || call.name != "Artifact";
             let published = if target.is_none() && publishing && call.status == ToolStatus::Completed { crate::links::published_page(&call.name, &text) } else { None };
             // The CLI reports exactly what changed; prefer that over our preview.
@@ -1086,11 +1101,19 @@ impl Driver {
         // Failed tools that never got results (e.g. interrupted).
         // Only the orchestrator's own turn ended; background subagents keep running.
         let own: Vec<String> = self.tools.iter().filter(|(_, (_, t))| t.is_none()).map(|(k, _)| k.clone()).collect();
-        let pending: Vec<(ToolCall, Target)> = own.into_iter().filter_map(|k| self.tools.remove(&k)).collect();
-        for (mut call, target) in pending {
-            call.status = ToolStatus::Failed;
+        let pending: Vec<(ToolCall, Target, Option<Decline>)> = own.into_iter().filter_map(|k| self.tools.remove(&k).map(|(c, t)| (c, t, self.declined.remove(&k)))).collect();
+        for (mut call, target, declined) in pending {
+            match declined {
+                Some(why) => {
+                    call.status = ToolStatus::Failed;
+                    call.declined = true;
+                    call.output = Some(why.note().to_string());
+                }
+                None => call.status = ToolStatus::Failed,
+            }
             self.out(&target, SessionEvent::Upsert { entry: Entry::Tool(call) });
         }
+        self.declined.clear();
         let (stop_reason, error) = turn_outcome(v, std::mem::take(&mut self.stopping));
         if let Some(msg) = error {
             self.em.notice(NoticeLevel::Error, msg);

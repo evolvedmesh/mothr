@@ -172,7 +172,7 @@ details[open]>summary .chev{transform:rotate(90deg)}
 .tool-h .ttl{flex:1;min-width:0;font-weight:500;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .kind{width:26px;height:26px;border-radius:8px;display:grid;place-items:center;background:var(--card2);color:var(--mut)}
 .tstat{display:flex;align-items:center;gap:4px;font-size:12px;color:var(--dim)}
-.tstat.failed{color:var(--crit)}.tstat.completed{color:var(--ok)}
+.tstat.failed{color:var(--crit)}.tstat.completed{color:var(--ok)}.tstat.declined{color:var(--dim)}
 .spin{width:12px;height:12px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:spin .8s linear infinite}
 .tool-in{padding:0 12px 9px 47px;color:var(--mut);white-space:pre-wrap;word-break:break-all;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
 details.sub{border-top:1px solid var(--line)}
@@ -1330,16 +1330,16 @@ function diffsHTML(id, diffs) {
 }
 function toolHTML(t) {
   const st = t.status;
-  const stat = st === 'running' || st === 'pending' ? `<span class="spin"></span>${st === 'pending' ? 'Pending' : ''}` : st === 'failed' ? `${ic('x', 'sm')} Failed` : ic('check', 'sm');
+  const stat = st === 'running' || st === 'pending' ? `<span class="spin"></span>${st === 'pending' ? 'Pending' : ''}` : st === 'failed' ? `${ic('x', 'sm')} ${t.declined ? 'Not run' : 'Failed'}` : ic('check', 'sm');
   const title = t.title || t.name;
-  let html = `<div class="card tool"><div class="tool-h"><span class="kind">${ic(t.kind, 'sm')}</span><span class="ttl" title="${esc(t.name)}">${esc(title)}</span><span class="tstat ${st}">${stat}</span></div>`;
+  let html = `<div class="card tool"><div class="tool-h"><span class="kind">${ic(t.kind, 'sm')}</span><span class="ttl" title="${esc(t.name)}">${esc(title)}</span><span class="tstat ${t.declined ? 'declined' : st}">${stat}</span></div>`;
   if (t.input && t.input.trim() !== String(title).trim()) html += `<div class="tool-in mono">${esc(t.input)}</div>`;
   html += diffsHTML(t.id, t.diffs);
   if (!(t.diffs || []).length && (t.locations || []).length) html += `<div class="tool-in mono">${t.locations.map(esc).join('\n')}</div>`;
   if (t.output) {
     const out = t.output.length > 30000 ? t.output.slice(0, 30000) + '\n… (truncated)' : t.output;
     const key = `${t.id}:o`, lines = t.output.split('\n').length;
-    html += `<details class="sub" data-k="${esc(key)}"${openAttr(key, st === 'failed')}><summary>${ic('chev', 'sm chev')}<span class="p">Output · ${lines} line${lines === 1 ? '' : 's'}</span></summary><pre class="box">${esc(out)}</pre>${copyRow(t.id, 'keep')}</details>`;
+    html += `<details class="sub" data-k="${esc(key)}"${openAttr(key, st === 'failed' && !t.declined)}><summary>${ic('chev', 'sm chev')}<span class="p">Output · ${lines} line${lines === 1 ? '' : 's'}</span></summary><pre class="box">${esc(out)}</pre>${copyRow(t.id, 'keep')}</details>`;
   }
   return html + '</div>';
 }
