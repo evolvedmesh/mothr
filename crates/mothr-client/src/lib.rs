@@ -16,9 +16,11 @@ pub use update::{AppUpdate, check_app_update, download_app_update};
 mod changes;
 pub mod local;
 pub mod model;
+pub mod pages;
 mod pairing;
 mod pr;
 mod socket;
+pub mod ssh;
 mod views;
 
 pub use changes::*;

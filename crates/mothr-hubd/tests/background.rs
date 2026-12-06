@@ -55,7 +55,7 @@ struct Mirror {
 impl Mirror {
     fn apply(&mut self, feed: Feed) {
         match feed {
-            Feed::Snapshot(s) => {
+            Feed::Snapshot(s, _) => {
                 self.sessions = s.sessions;
                 self.agents = s.agents;
             }
@@ -74,7 +74,7 @@ impl Mirror {
                 }
                 _ => {}
             },
-            Feed::Link(_) => {}
+            Feed::Link(_) | Feed::Transcript(_) => {}
         }
     }
 
@@ -102,7 +102,7 @@ async fn follow(feed: &mut UnboundedReceiver<Feed>, mirror: &mut Mirror, what: &
 }
 
 fn options() -> Options {
-    Options { version: env!("CARGO_PKG_VERSION").into(), binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_mothr-hubd"))) }
+    Options::local(env!("CARGO_PKG_VERSION").into(), Some(PathBuf::from(env!("CARGO_BIN_EXE_mothr-hubd"))))
 }
 
 #[test]

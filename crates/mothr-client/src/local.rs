@@ -7,22 +7,24 @@
 //! (commands, settings, project search, files). The desktop applies the events with the same
 //! reducer as everyone ([`mothr_core::SessionState::apply`]).
 //!
-//! Only the address and the token of the hub are needed to talk to it, which is how a desktop
-//! will one day work with a hub on another computer. What isn't there yet: the transport is
-//! plain `ws://` and `http://`, the desktop takes whole transcripts in its snapshot (it needs
-//! them all; phones fetch the chats they open), and [`find_hub_binary`] and the spawning are for
-//! a hub on this computer.
+//! Only the address and the token of the hub are needed to talk to it, so the same client works
+//! with a hub on another computer ([`Target`]): one reached by a pairing link (an address and a
+//! token), or one this app starts over SSH and reaches through a forwarded port
+//! ([`crate::ssh`]). A hub on this computer sends whole transcripts in its snapshot; a remote
+//! one is asked for outlines (`transcripts=on_demand`), and the chat on screen asks for its
+//! pages through [`HubClient::request_transcript`] (see [`crate::pages`]).
 //!
 //! The blocking calls use the runtime given to [`HubClient::start`]: call them from the UI
 //! thread or a background thread, never from a task running on that runtime.
 
 use crate::model::ServerMsg;
 use crate::socket;
+use crate::ssh::{Forward, Ssh};
 use futures::stream::{SplitSink, SplitStream};
 use futures::{SinkExt, StreamExt};
 use mothr_core::{
-    AgentKind, AppCommand, ChangesQuery, DirListing, GitChanges, FileContent, FileHit, HubEvent, HubInfo, HubSnapshot, HubState, PastChat, ProjectHit, ProjectRef, RemoteState, SessionId, SessionState,
-    Settings, SkillListing, Welcome, WorktreeStatus,
+    AgentKind, AppCommand, ChangesQuery, DirListing, Entry, GitChanges, FileContent, FileHit, HubEvent, HubInfo, HubSnapshot, HubState, PastChat, ProjectHit, ProjectRef, RemoteState, SessionId, SessionState,
+    Settings, SkillListing, SshTarget, Unloaded, Welcome, WorktreeStatus,
 };
 use parking_lot::{Mutex, RwLock};
 use serde::de::DeserializeOwned;
@@ -46,10 +48,24 @@ const STOP_WAIT: Duration = Duration::from_secs(25);
 #[derive(Debug)]
 pub enum Feed {
     /// Everything as it is now: on connecting, and again whenever the hub says to start over.
-    Snapshot(Box<HubSnapshot>),
+    /// `true`: the chats are outlines, and transcripts come when asked for.
+    Snapshot(Box<HubSnapshot>, bool),
     Event(Box<HubEvent>),
+    /// A page of a chat's transcript that was asked for.
+    Transcript(Box<Page>),
     /// The link to the hub dropped, or came back.
     Link(Link),
+}
+
+/// A page of a chat's transcript (see [`crate::pages::Pages`]).
+#[derive(Debug)]
+pub struct Page {
+    pub session_id: SessionId,
+    /// The newest page carries the chat itself (without its entries).
+    pub state: Option<Box<SessionState>>,
+    pub entries: Vec<Entry>,
+    /// What's above the page; none when it reaches the top.
+    pub unloaded: Option<Unloaded>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,7 +79,7 @@ pub enum Link {
 pub enum StartError {
     /// A hub with chats running that this version can't talk to: the user decides whether to
     /// stop it (see [`HubClient::replace`]).
-    NeedsRestart(HubInfo),
+    NeedsRestart(Box<HubInfo>),
     Failed(String),
 }
 
@@ -78,34 +94,88 @@ impl std::fmt::Display for StartError {
 
 impl std::error::Error for StartError {}
 
+/// Where the hub is.
+#[derive(Debug, Clone, Default)]
+pub enum Target {
+    /// This computer's: found through `hub.json`, started when none runs.
+    #[default]
+    Local,
+    /// Another computer's, by a pairing link: `http(s)://host[:port]` and its token.
+    Link { base: String, token: String },
+    /// Another computer's, started and forwarded over SSH. `hubd` is this computer's own hub
+    /// program, put there when that computer is the same kind and has none of this version.
+    Ssh { target: SshTarget, hubd: Option<PathBuf> },
+}
+
 #[derive(Debug, Clone)]
 pub struct Options {
     /// This build's version: a hub of another one is replaced when it has nothing to do.
     pub version: String,
     /// The hub's program, to start it when none runs. See [`find_hub_binary`].
     pub binary: Option<PathBuf>,
+    pub target: Target,
+}
+
+impl Options {
+    /// For the hub on this computer.
+    pub fn local(version: String, binary: Option<PathBuf>) -> Self {
+        Self { version, binary, target: Target::Local }
+    }
+}
+
+/// How a hub is reached, and what that keeps alive.
+enum Host {
+    Local,
+    Link,
+    Ssh(Box<SshHost>),
+}
+
+struct SshHost {
+    ssh: Ssh,
+    hubd: Option<PathBuf>,
+    forward: tokio::sync::Mutex<Option<Forward>>,
 }
 
 #[derive(Debug, Clone)]
 struct Endpoint {
-    state: HubState,
+    /// `http://host:port`, without a trailing slash.
+    base: String,
+    token: String,
     info: HubInfo,
+}
+
+/// `ws://` or `wss://` for an `http(s)://` base.
+fn ws_base(base: &str) -> String {
+    match base.strip_prefix("https://") {
+        Some(rest) => format!("wss://{rest}"),
+        None => format!("ws://{}", base.trim_start_matches("http://")),
+    }
+}
+
+/// Ask a hub about itself. `Ok(None)`: nothing answers there.
+async fn probe_at(http: &reqwest::Client, base: &str, token: &str) -> Result<Option<HubInfo>, StartError> {
+    let reply = http.get(format!("{base}/api/hub")).bearer_auth(token).timeout(Duration::from_secs(8)).send().await;
+    match reply {
+        Ok(res) if res.status().is_success() => match res.json::<HubInfo>().await {
+            Ok(info) => Ok(Some(info)),
+            Err(e) => Err(StartError::Failed(format!("the hub answered something unexpected: {e}"))),
+        },
+        Ok(res) if res.status() == reqwest::StatusCode::UNAUTHORIZED || res.status() == reqwest::StatusCode::FORBIDDEN => {
+            Err(StartError::Failed("the hub didn't accept the token. Pair again with a fresh link".into()))
+        }
+        // An older hub has no such route; a left-over file, or a port another program took.
+        Ok(res) if res.status() == reqwest::StatusCode::NOT_FOUND => Err(StartError::Failed("that isn't a hub this version of Mothr can talk to. Update Mothr there".into())),
+        Ok(_) => Ok(None),
+        Err(e) if e.is_connect() => Ok(None),
+        Err(e) => Err(StartError::Failed(format!("the hub isn't answering: {e}"))),
+    }
 }
 
 /// Find the hub that runs for this `MOTHR_HOME`, if one does.
 async fn probe(http: &reqwest::Client) -> Result<Option<Endpoint>, StartError> {
     let Some(state) = HubState::read() else { return Ok(None) };
-    let reply = http.get(format!("{}/api/hub", state.base_url())).bearer_auth(&state.token).timeout(Duration::from_secs(4)).send().await;
-    match reply {
-        Ok(res) if res.status().is_success() => match res.json::<HubInfo>().await {
-            Ok(info) => Ok(Some(Endpoint { state, info })),
-            Err(e) => Err(StartError::Failed(format!("the background hub answered something unexpected: {e}"))),
-        },
-        // A left-over file (the hub was killed), or one a different program's port has taken over.
-        Ok(_) => Ok(None),
-        Err(e) if e.is_connect() => Ok(None),
-        Err(e) => Err(StartError::Failed(format!("the background hub isn't answering: {e}"))),
-    }
+    let base = state.base_url();
+    Ok(probe_at(http, &base, &state.token).await?.map(|info| Endpoint { base, token: state.token, info }))
 }
 
 /// Whether the hub's program on disk is newer than the process that started at `started`.
@@ -151,40 +221,150 @@ async fn start_hub(http: &reqwest::Client, binary: Option<&Path>) -> Result<Endp
 }
 
 /// Ask a hub to exit and wait until it has.
-async fn stop_hub(http: &reqwest::Client, ep: &Endpoint) -> Result<(), StartError> {
-    let _ = http
-        .post(format!("{}/api/hub/shutdown", ep.state.base_url()))
-        .bearer_auth(&ep.state.token)
-        .json(&serde_json::json!({}))
-        .timeout(Duration::from_secs(5))
-        .send()
-        .await;
+async fn stop_hub(http: &reqwest::Client, ep: &Endpoint, pid_file: bool) -> Result<(), StartError> {
+    let _ = http.post(format!("{}/api/hub/shutdown", ep.base)).bearer_auth(&ep.token).json(&serde_json::json!({})).timeout(Duration::from_secs(5)).send().await;
     let deadline = tokio::time::Instant::now() + STOP_WAIT;
-    while HubState::read().is_some_and(|s| s.pid == ep.state.pid) {
+    loop {
+        // On this computer the hub's state file goes first; elsewhere it stops answering.
+        let gone = if pid_file { !HubState::read().is_some_and(|s| s.pid == ep.info.pid) } else { !matches!(probe_at(http, &ep.base, &ep.token).await, Ok(Some(_))) };
+        if gone {
+            return Ok(());
+        }
         if tokio::time::Instant::now() >= deadline {
-            return Err(StartError::Failed(format!("the background hub (process {}) didn't stop", ep.state.pid)));
+            return Err(StartError::Failed(format!("the background hub (process {}) didn't stop", ep.info.pid)));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    Ok(())
+}
+
+/// What to do with a hub found running: `Some` to use it.
+fn welcomed(ep: Endpoint, options: &Options, stale: bool, replace_busy: bool) -> Result<Option<Endpoint>, StartError> {
+    match mothr_core::welcome(&ep.info, &options.version, stale) {
+        Welcome::Connect | Welcome::ConnectOutdated => Ok(Some(ep)),
+        Welcome::Replace => Ok(None),
+        Welcome::NeedsRestart if replace_busy => Ok(None),
+        Welcome::NeedsRestart => Err(StartError::NeedsRestart(Box::new(ep.info))),
+    }
 }
 
 /// A hub this build can use: the one running, or a new one. `replace_busy`: also stop a hub
 /// that has chats running and can't be talked to.
-async fn attach(http: &reqwest::Client, options: &Options, replace_busy: bool) -> Result<Endpoint, StartError> {
+async fn attach(http: &reqwest::Client, options: &Options, host: &Host, replace_busy: bool) -> Result<Endpoint, StartError> {
+    match (&options.target, host) {
+        (Target::Link { base, token }, _) => attach_link(http, options, base, token).await,
+        (Target::Ssh { .. }, Host::Ssh(h)) => attach_ssh(http, options, &h.ssh, h.hubd.as_deref(), &h.forward, replace_busy).await,
+        _ => attach_local(http, options, replace_busy).await,
+    }
+}
+
+async fn attach_local(http: &reqwest::Client, options: &Options, replace_busy: bool) -> Result<Endpoint, StartError> {
     for _ in 0..3 {
         let Some(ep) = probe(http).await? else { return start_hub(http, options.binary.as_deref()).await };
         let stale = options.binary.as_deref().is_some_and(|b| newer_than(b, ep.info.started_at));
-        match mothr_core::welcome(&ep.info, &options.version, stale) {
-            Welcome::Connect | Welcome::ConnectOutdated => return Ok(ep),
-            Welcome::Replace => {}
-            Welcome::NeedsRestart if replace_busy => {}
-            Welcome::NeedsRestart => return Err(StartError::NeedsRestart(ep.info)),
+        let info = ep.info.clone();
+        if let Some(ep) = welcomed(ep.clone(), options, stale, replace_busy)? {
+            return Ok(ep);
         }
-        tracing::info!("replacing the background hub (Mothr {}, protocol {})", ep.info.version, ep.info.protocol);
-        stop_hub(http, &ep).await?;
+        tracing::info!("replacing the background hub (Mothr {}, protocol {})", info.version, info.protocol);
+        stop_hub(http, &ep, true).await?;
     }
     Err(StartError::Failed("the background hub keeps coming back as another version".into()))
+}
+
+/// A hub reached by a pairing link: it is somebody else's to start and stop, so what can be
+/// talked to is used.
+async fn attach_link(http: &reqwest::Client, options: &Options, base: &str, token: &str) -> Result<Endpoint, StartError> {
+    let Some(info) = probe_at(http, base, token).await? else {
+        return Err(StartError::Failed(format!("can't reach {base}. Is Mothr running there with Remote on?")));
+    };
+    if !(mothr_core::MIN_PROTOCOL..=mothr_core::PROTOCOL).contains(&info.protocol) {
+        return Err(StartError::Failed(format!("that computer runs Mothr {}, which this version ({}) can't talk to. Update Mothr on one of them", info.version, options.version)));
+    }
+    Ok(Endpoint { base: base.trim_end_matches('/').to_string(), token: token.to_string(), info })
+}
+
+/// This build's hub program for a computer, found or put there, and its path there.
+async fn ensure_remote_hubd(ssh: &Ssh, options: &Options, local_hubd: Option<&Path>) -> Result<String, StartError> {
+    let fail = |e: anyhow::Error| StartError::Failed(format!("{e:#}"));
+    let probe = ssh.probe().await.map_err(fail)?;
+    let newer = |have: &str| semver::Version::parse(have).ok().zip(semver::Version::parse(&options.version).ok()).is_some_and(|(have, ours)| have > ours);
+    if let (Some(bin), Some(have)) = (&probe.bin, &probe.version)
+        && (have == &options.version || newer(have))
+    {
+        return Ok(bin.clone());
+    }
+    // Put this version there: this computer's own program when the other is the same kind of
+    // system, else the release's.
+    let scratch = std::env::temp_dir().join(format!("mothr-hubd-upload-{}", std::process::id()));
+    let _ = tokio::fs::remove_dir_all(&scratch).await;
+    let result = async {
+        let source = match local_hubd.filter(|_| probe.is_this_system()) {
+            Some(own) => own.to_path_buf(),
+            None => {
+                let (os, arch) = probe.platform().ok_or_else(|| anyhow::anyhow!("There is no Mothr hub for {} {} yet. Linux (x86-64) and macOS (Apple silicon) computers can run one", probe.os, probe.arch))?;
+                download_hubd(&options.version, os, arch, &scratch).await?
+            }
+        };
+        ssh.upload_hubd(&source).await?;
+        anyhow::Ok(())
+    }
+    .await;
+    let _ = tokio::fs::remove_dir_all(&scratch).await;
+    result.map_err(fail)?;
+    ssh.probe().await.map_err(fail)?.bin.ok_or_else(|| StartError::Failed(format!("mothr-hubd didn't install on {}", ssh.host())))
+}
+
+/// The release's hub program for a system, verified and unpacked into `scratch`.
+async fn download_hubd(version: &str, os: &str, arch: &str, scratch: &Path) -> anyhow::Result<PathBuf> {
+    use anyhow::Context as _;
+    let version = semver::Version::parse(version).with_context(|| format!("{version} isn't a release version"))?;
+    let client = mothr_update::Client::new(&format!("mothr/{version}"))?;
+    let release = client.release(&version).await?;
+    let asset = mothr_update::hubd_asset(&version, os, arch);
+    let archive = scratch.join(&asset);
+    client.download_verified(&release, &asset, &archive).await?;
+    let mut tar = tokio::process::Command::new("tar");
+    tar.arg("-xzf").arg(&archive).arg("-C").arg(scratch);
+    mothr_core::process::no_window(tar.as_std_mut());
+    let out = tar.output().await.context("couldn't run tar")?;
+    anyhow::ensure!(out.status.success(), "couldn't unpack {asset}: {}", String::from_utf8_lossy(&out.stderr).trim());
+    let dir = asset.trim_end_matches(".tar.gz");
+    let binary = scratch.join(dir).join("mothr-hubd");
+    anyhow::ensure!(binary.is_file(), "{asset} has no mothr-hubd");
+    Ok(binary)
+}
+
+async fn attach_ssh(http: &reqwest::Client, options: &Options, ssh: &Ssh, local_hubd: Option<&Path>, forward: &tokio::sync::Mutex<Option<Forward>>, replace_busy: bool) -> Result<Endpoint, StartError> {
+    let fail = |e: anyhow::Error| StartError::Failed(format!("{e:#}"));
+    let bin = ensure_remote_hubd(ssh, options, local_hubd).await?;
+    for _ in 0..3 {
+        let state = ssh.start_hub(&bin).await.map_err(fail)?;
+        let mut forward = forward.lock().await;
+        // The same forward while it carries to the hub's port; a new one when the hub moved.
+        let reusable = forward.as_mut().is_some_and(|f| f.alive() && f.remote_port() == state.port);
+        let local_port = match forward.as_ref().filter(|_| reusable) {
+            Some(f) => f.local_port(),
+            None => {
+                *forward = None;
+                let f = ssh.forward(state.port).await.map_err(fail)?;
+                let port = f.local_port();
+                *forward = Some(f);
+                port
+            }
+        };
+        let base = format!("http://127.0.0.1:{local_port}");
+        let Some(info) = probe_at(http, &base, &state.token).await? else {
+            return Err(StartError::Failed(format!("the hub on {} isn't answering", ssh.host())));
+        };
+        let ep = Endpoint { base, token: state.token, info };
+        if let Some(ep) = welcomed(ep.clone(), options, false, replace_busy)? {
+            return Ok(ep);
+        }
+        tracing::info!("replacing the hub on {} (Mothr {}, protocol {})", ssh.host(), ep.info.version, ep.info.protocol);
+        stop_hub(http, &ep, false).await?;
+        *forward = None;
+    }
+    Err(StartError::Failed(format!("the hub on {} keeps coming back as another version", ssh.host())))
 }
 
 /// Where this build's hub program is: `MOTHR_HUBD`, else next to the running program (the
@@ -200,7 +380,7 @@ pub fn find_hub_binary() -> Option<PathBuf> {
 
 #[derive(Debug, Clone)]
 struct Creds {
-    port: u16,
+    base: String,
     token: String,
 }
 
@@ -209,6 +389,7 @@ pub struct HubClient {
     rt: Handle,
     http: reqwest::Client,
     options: Options,
+    host: Host,
     creds: RwLock<Creds>,
     info: RwLock<HubInfo>,
     settings: RwLock<Settings>,
@@ -216,6 +397,8 @@ pub struct HubClient {
     feed: mpsc::UnboundedSender<Feed>,
     /// Set when the desktop is going away: no reconnecting, no starting a hub again.
     closing: AtomicBool,
+    /// Requests for the live connection to send (transcript pages).
+    ask: Mutex<Option<mpsc::UnboundedSender<String>>>,
     task: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
@@ -242,19 +425,26 @@ impl HubClient {
 
     async fn start_inner(rt: Handle, options: Options, replace_busy: bool) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<Feed>), StartError> {
         let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(3)).timeout(Duration::from_secs(20)).build().map_err(|e| StartError::Failed(e.to_string()))?;
-        let ep = attach(&http, &options, replace_busy).await?;
+        let host = match &options.target {
+            Target::Local => Host::Local,
+            Target::Link { .. } => Host::Link,
+            Target::Ssh { target, hubd } => Host::Ssh(Box::new(SshHost { ssh: Ssh::new(target.clone()), hubd: hubd.clone(), forward: tokio::sync::Mutex::new(None) })),
+        };
+        let ep = attach(&http, &options, &host, replace_busy).await?;
         let (feed, feed_rx) = mpsc::unbounded_channel();
         let (settings_out, settings_in) = mpsc::unbounded_channel();
         let this = Arc::new(Self {
             rt: rt.clone(),
             http,
             options,
-            creds: RwLock::new(Creds { port: ep.state.port, token: ep.state.token.clone() }),
+            host,
+            creds: RwLock::new(Creds { base: ep.base.clone(), token: ep.token.clone() }),
             info: RwLock::new(ep.info),
             settings: RwLock::new(Settings::default()),
             settings_out,
             feed,
             closing: AtomicBool::new(false),
+            ask: Mutex::new(None),
             task: Mutex::new(vec![]),
         });
         let settings = this.get_json::<Settings>("/api/settings", &[]).await.map_err(|e| StartError::Failed(format!("couldn't read the settings from the hub: {e:#}")))?;
@@ -274,7 +464,40 @@ impl HubClient {
     }
 
     fn url(&self, route: &str) -> String {
-        format!("http://127.0.0.1:{}{route}", self.creds().port)
+        format!("{}{route}", self.creds().base)
+    }
+
+    /// Whether the hub is on this computer (so its files and repos can be read directly).
+    pub fn is_local(&self) -> bool {
+        matches!(self.options.target, Target::Local)
+    }
+
+    /// Whether chats come as outlines, with transcripts asked for one at a time.
+    fn on_demand(&self) -> bool {
+        !self.is_local()
+    }
+
+    /// Ask for a page of a chat's transcript: the newest, or the one ending before an entry.
+    /// It arrives as a [`Feed::Transcript`]. Does nothing while there is no connection (the
+    /// chat is asked for again when there is one).
+    pub fn request_transcript(&self, session_id: SessionId, before: Option<String>) {
+        let mut ask = serde_json::json!({ "id": 0, "op": "transcript", "session_id": session_id });
+        if let Some(before) = before {
+            ask["before"] = serde_json::Value::String(before);
+        }
+        if let Some(tx) = &*self.ask.lock() {
+            let _ = tx.send(ask.to_string());
+        }
+    }
+
+    /// POST a JSON body to a route of the hub and read its JSON answer (blocking).
+    pub fn post<T: DeserializeOwned>(&self, route: &str, body: &serde_json::Value) -> anyhow::Result<T> {
+        self.block(self.send(self.http.post(self.url(route)).json(body).timeout(Duration::from_secs(60))))
+    }
+
+    /// GET a route of the hub (blocking).
+    pub fn get<T: DeserializeOwned>(&self, route: &str, query: &[(&str, String)]) -> anyhow::Result<T> {
+        self.block(self.get_json(route, query))
     }
 
     /// Run `f` to the end from a thread that isn't a task of the runtime.
@@ -336,7 +559,7 @@ impl HubClient {
     /// Whether the desktop's version of Mothr differs from the hub's (a restart brings the update).
     pub fn hub_is_outdated(&self) -> bool {
         let info = self.info.read();
-        info.version != self.options.version || self.options.binary.as_deref().is_some_and(|b| newer_than(b, info.started_at))
+        info.version != self.options.version || (self.is_local() && self.options.binary.as_deref().is_some_and(|b| newer_than(b, info.started_at)))
     }
 
     // ----------------------------------------------------------------------------- commands
@@ -411,6 +634,37 @@ impl HubClient {
         self.block(self.get_json("/api/projects/find", &[("project", project.display().to_string()), ("q", query.to_string()), ("limit", limit.to_string())]))
     }
 
+    /// Where the hub is, as one string (a cache of its files is kept under it).
+    pub fn origin(&self) -> String {
+        match &self.options.target {
+            Target::Local => "local".into(),
+            Target::Link { base, .. } => base.trim_end_matches('/').to_string(),
+            Target::Ssh { target, .. } => format!("ssh://{}{}", target.host, target.port.map(|p| format!(":{p}")).unwrap_or_default()),
+        }
+    }
+
+    /// A file of the hub's computer, by its whole path (blocking).
+    pub fn fetch_file(&self, path: &Path) -> anyhow::Result<Vec<u8>> {
+        self.block(async {
+            let res = self.http.get(self.url("/api/fs/file")).query(&[("path", path.display().to_string())]).bearer_auth(self.creds().token).timeout(Duration::from_secs(120)).send().await.map_err(describe)?;
+            if !res.status().is_success() {
+                let body = res.json::<serde_json::Value>().await.ok();
+                anyhow::bail!(body.as_ref().and_then(|v| v.get("error")?.as_str().map(str::to_string)).unwrap_or_else(|| "the hub couldn't read that file".into()));
+            }
+            Ok(res.bytes().await.map_err(describe)?.to_vec())
+        })
+    }
+
+    /// Put a file on the hub's computer, where its agents can read it; its path there (blocking).
+    pub fn upload_file(&self, name: &str, bytes: Vec<u8>) -> anyhow::Result<PathBuf> {
+        #[derive(serde::Deserialize)]
+        struct Stored {
+            path: PathBuf,
+        }
+        let stored: Stored = self.block(self.send(self.http.post(self.url("/api/fs/upload")).query(&[("name", name)]).body(bytes).timeout(Duration::from_secs(300))))?;
+        Ok(stored.path)
+    }
+
     /// Search the open skills index. Await the receiver from any executor.
     pub fn search_skills(self: &Arc<Self>, query: String) -> oneshot::Receiver<anyhow::Result<Vec<SkillListing>>> {
         self.in_background(move |this| async move { this.get_json("/api/skills/search", &[("q", query)]).await })
@@ -449,7 +703,7 @@ impl HubClient {
     pub async fn open_stream(&self, route: &str) -> anyhow::Result<Stream> {
         let creds = self.creds();
         let sep = if route.contains('?') { '&' } else { '?' };
-        let url = format!("ws://127.0.0.1:{}{route}{sep}token={}", creds.port, creds.token);
+        let url = format!("{}{route}{sep}token={}", ws_base(&creds.base), creds.token);
         let (ws, _) = tokio::time::timeout(Duration::from_secs(10), socket::open(&url)).await.map_err(|_| anyhow::anyhow!("the hub didn't answer"))??;
         Ok(Stream { ws })
     }
@@ -466,11 +720,22 @@ impl HubClient {
         self.block(self.send::<serde_json::Value>(self.http.post(self.url("/api/hub/shutdown")).json(&serde_json::json!({})))).map(|_| ())
     }
 
+    /// Let go of the hub: no more reconnecting, and a forwarded port is closed. The hub itself
+    /// carries on.
+    pub fn close(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+        for t in self.task.lock().drain(..) {
+            t.abort();
+        }
+        *self.ask.lock() = None;
+    }
+
     /// The desktop is quitting. Without `keep_running` the hub stops the chats and exits too
     /// (unless another desktop app uses it); this returns once it has, or after a few seconds.
     pub fn quit(&self, keep_running: bool) {
-        self.closing.store(true, Ordering::SeqCst);
-        if keep_running {
+        self.close();
+        // Another computer's hub is not this app's to stop.
+        if keep_running || !self.is_local() {
             return;
         }
         let pid = self.info.read().pid;
@@ -520,11 +785,14 @@ async fn run_feed(this: std::sync::Weak<HubClient>) {
             return;
         }
         let creds = client.creds();
-        let url = format!("ws://127.0.0.1:{}/api/ws?token={}", creds.port, creds.token);
+        let desktop = if client.on_demand() { "&transcripts=on_demand" } else { "" };
+        let url = format!("{}/api/ws?token={}&client=desktop{desktop}", ws_base(&creds.base), creds.token);
         let reason = match tokio::time::timeout(Duration::from_secs(10), socket::open(&url)).await {
             Ok(Ok((ws, heard))) => {
                 backoff = Duration::from_millis(300);
-                let (_sink, mut stream) = ws.split();
+                let (mut sink, mut stream) = ws.split();
+                let (ask_tx, mut ask_rx) = mpsc::unbounded_channel::<String>();
+                *client.ask.lock() = Some(ask_tx);
                 // The settings and the info may have changed while the link was down.
                 if was_lost && let Ok(s) = client.get_json::<Settings>("/api/settings", &[]).await {
                     *client.settings.write() = s;
@@ -539,7 +807,14 @@ async fn run_feed(this: std::sync::Weak<HubClient>) {
                 }
                 drop(client);
                 loop {
-                    match socket::next_unless_silent(&mut stream, &heard, SILENCE_LIMIT).await {
+                    let next = tokio::select! {
+                        next = socket::next_unless_silent(&mut stream, &heard, SILENCE_LIMIT) => next,
+                        Some(ask) = ask_rx.recv() => {
+                            let _ = sink.send(Message::text(ask)).await;
+                            continue;
+                        }
+                    };
+                    match next {
                         None => break "the background hub stopped answering".to_string(),
                         Some(None) => break "the background hub closed the connection".to_string(),
                         Some(Some(Err(e))) => break e.to_string(),
@@ -559,6 +834,7 @@ async fn run_feed(this: std::sync::Weak<HubClient>) {
             Err(_) => "the background hub didn't answer".to_string(),
         };
         let Some(client) = this.upgrade() else { return };
+        *client.ask.lock() = None;
         if client.closing.load(Ordering::SeqCst) {
             return;
         }
@@ -571,9 +847,9 @@ async fn run_feed(this: std::sync::Weak<HubClient>) {
         backoff = (backoff * 2).min(Duration::from_secs(5));
         // Find the hub again; start one if it went away (it may have been asked to restart, or
         // crashed): the chats it had are ended, and can be resumed.
-        match attach(&client.http, &client.options, false).await {
+        match attach(&client.http, &client.options, &client.host, false).await {
             Ok(ep) => {
-                *client.creds.write() = Creds { port: ep.state.port, token: ep.state.token };
+                *client.creds.write() = Creds { base: ep.base, token: ep.token };
                 *client.info.write() = ep.info;
             }
             Err(e) => tracing::warn!("{e}"),
@@ -590,8 +866,8 @@ fn pass_on(client: &HubClient, text: &str) {
         }
     };
     match msg {
-        ServerMsg::Snapshot { data, .. } => {
-            let _ = client.feed.send(Feed::Snapshot(data));
+        ServerMsg::Snapshot { data, on_demand, .. } => {
+            let _ = client.feed.send(Feed::Snapshot(data, on_demand));
         }
         ServerMsg::Event { data } => {
             if let HubEvent::Settings { settings } = &*data {
@@ -599,7 +875,10 @@ fn pass_on(client: &HubClient, text: &str) {
             }
             let _ = client.feed.send(Feed::Event(data));
         }
-        ServerMsg::Transcript { .. } | ServerMsg::Ack { .. } => {}
+        ServerMsg::Transcript { session_id, state, entries, unloaded } => {
+            let _ = client.feed.send(Feed::Transcript(Box::new(Page { session_id, state, entries, unloaded })));
+        }
+        ServerMsg::Ack { .. } => {}
     }
 }
 

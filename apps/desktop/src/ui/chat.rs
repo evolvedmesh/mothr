@@ -15,7 +15,7 @@ use super::tokens;
 use super::{clip, theme::card};
 use crate::store::{Store, StoreEvent};
 use gpui_kit::component::{
-    ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
@@ -565,10 +565,18 @@ impl ChatView {
                 s.dispatch(AppCommand::EditMessage { id, entry_id, text }, window, cx);
             });
         } else {
-            let attachments = std::mem::take(&mut self.attachments)
-                .into_iter()
-                .map(|path| Attachment { mime: mime_for(&path), path })
-                .collect();
+            // Another computer's agent reads what it is sent there: the files go first.
+            let hub = self.store.read(cx).hub.clone();
+            let mut attachments = vec![];
+            for path in std::mem::take(&mut self.attachments) {
+                match crate::repo::to_hub(&hub, &path) {
+                    Ok(sent) => attachments.push(Attachment { mime: mime_for(&path), path: sent }),
+                    Err(e) => {
+                        window.push_notification(Notification::error(format!("Couldn't send {}: {e:#}", path.display())), cx);
+                        return;
+                    }
+                }
+            }
             self.dispatch(SessionCommand::Prompt { text, attachments, delivery }, window, cx);
         }
         self.input.update(cx, |i, cx| i.set_value("", window, cx));
@@ -889,8 +897,9 @@ impl ChatView {
         let project = m.cwd().to_path_buf();
         let worktree = super::worktree::live(m).map(|w| w.path.clone());
         let rc = m.remote_control.clone();
+        let local_hub = self.store.read(cx).hub.is_local();
         let pinned = m.pinned;
-        let is_repo = m.kind == SessionKind::Chat && !m.general && m.cwd().join(".git").exists();
+        let is_repo = m.kind == SessionKind::Chat && !m.general && crate::repo::is_repo(&self.store.read(cx).hub, m.cwd());
         // A chat in a repo can have changes the agent didn't make with its edit tool.
         let changes = Some(self.refresh_change_summary(cx)).filter(|c| (c.total > 0 || is_repo) && m.kind == SessionKind::Chat);
         let changes_open = self.changes_open;
@@ -971,6 +980,7 @@ impl ChatView {
                 )
             })
             .child(tool("more").icon(icon("ellipsis")).tooltip("Chat options").dropdown_menu(move |menu, _, _| {
+                let on_disk = local_hub;
                 let (s1, s2, s3, s4) = (store.clone(), store.clone(), store.clone(), store.clone());
                 let project = project.clone();
                 let worktree = worktree.clone();
@@ -983,9 +993,19 @@ impl ChatView {
                 .item(PopupMenuItem::new("Open in a new window").icon(icon("square-arrow-out-up-right")).on_click(move |_, _, cx| {
                     me.update(cx, |_, cx| cx.emit(ChatEvent::Detach(id))).ok();
                 }))
-                .item(PopupMenuItem::new(if worktree.is_some() { "Open worktree folder" } else { "Open repo folder" }).icon(icon("folder-open")).on_click(move |_, _, cx| {
-                    super::worktree::open_folder(&project, cx);
-                }))
+                // Another computer's folders aren't on this one's disk.
+                .item(
+                    PopupMenuItem::new(match (on_disk, worktree.is_some()) {
+                        (true, true) => "Open worktree folder",
+                        (true, false) => "Open repo folder",
+                        (false, _) => "Open folder (on another computer)",
+                    })
+                    .icon(icon("folder-open"))
+                    .disabled(!on_disk)
+                    .on_click(move |_, _, cx| {
+                        super::worktree::open_folder(&project, cx);
+                    }),
+                )
                 .when_some(worktree, |menu, path| {
                     menu.item(PopupMenuItem::new("Copy worktree path").icon(icon("copy")).on_click(move |_, _, cx| super::worktree::copy_path(&path, cx)))
                         .item(PopupMenuItem::new("Remove worktree…").icon(icon("folder-x")).on_click(move |_, window, cx| {
@@ -1086,6 +1106,7 @@ impl ChatView {
     // ------------------------------------------------------------------ entries
 
     fn render_entry(&mut self, e: &Entry, live: bool, cx: &mut Context<Self>) -> AnyElement {
+        let hub = self.store.read(cx).hub.clone();
         let theme = cx.theme().clone();
         match e {
             Entry::User { id, text, attachments, agent_ref, .. } => {
@@ -1146,7 +1167,7 @@ impl ChatView {
                             })
                             .when(attachments.iter().any(|a| is_image(&a.path)), |d| {
                                 d.child(h_flex().gap_2().flex_wrap().justify_end().children(
-                                    attachments.iter().filter(|a| is_image(&a.path)).enumerate().map(|(i, a)| image_view(&a.path, format!("att-{id}-{i}"), 220., 160., cx)),
+                                    attachments.iter().filter(|a| is_image(&a.path)).enumerate().map(|(i, a)| image_view(&crate::repo::local_path(&hub, &a.path, cx), format!("att-{id}-{i}"), 220., 160., cx)),
                                 ))
                             })
                             .when(attachments.iter().any(|a| !is_image(&a.path)), |d| {
@@ -1251,7 +1272,7 @@ impl ChatView {
                     .into_any_element()
             }
             Entry::Tool(t) => self.render_tool(t, cx),
-            Entry::Image { id, path, .. } => v_flex().w_full().child(image_view(path, format!("img-{id}"), 520., 380., cx)).into_any_element(),
+            Entry::Image { id, path, .. } => v_flex().w_full().child(image_view(&crate::repo::local_path(&self.store.read(cx).hub, path, cx), format!("img-{id}"), 520., 380., cx)).into_any_element(),
             Entry::Artifact { id, .. } => {
                 let pal = tokens::p(cx);
                 let Some(shown) = artifact::find(self.store.read(cx), self.id, id) else { return div().into_any_element() };
@@ -2389,7 +2410,16 @@ impl Render for ChatView {
         let live = s.meta.status.is_live();
         let header = self.render_header(&s, cx);
         let mut transcript = v_flex().gap_4().w_full().max_w(sz(860.)).mx_auto().px_6().py_6();
-        if s.entries.is_empty() {
+        // Another computer's chats come a page at a time.
+        let (loading, has_earlier, loading_earlier) = {
+            let st = self.store.read(cx);
+            (st.loading(self.id), st.has_earlier(self.id), st.loading_earlier(self.id))
+        };
+        if loading && s.entries.is_empty() {
+            transcript = transcript.child(
+                v_flex().items_center().pt(sz(80.)).gap_3().child(Spinner::new()).child(div().text_sm().text_color(theme.muted_foreground).child("Loading the chat…")),
+            );
+        } else if s.entries.is_empty() {
             transcript = transcript.child(
                 v_flex().items_center().pt(sz(80.)).child(match s.meta.status {
                     SessionStatus::Starting => v_flex()
@@ -2425,6 +2455,25 @@ impl Render for ChatView {
             .collect();
         let settings = self.store.read(cx).hub.settings();
         let (show_thinking, chat_detail) = (settings.show_thinking, settings.chat_detail);
+        if hidden == 0 && has_earlier {
+            let id = self.id;
+            transcript = transcript.child(
+                h_flex().w_full().justify_center().child(
+                    Button::new("load-earlier")
+                        .small()
+                        .ghost()
+                        .icon(icon("chevrons-up"))
+                        .label(if loading_earlier { "Loading earlier steps…" } else { "Load earlier steps" })
+                        .disabled(loading_earlier)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.store.update(cx, |s, _| s.load_earlier(id));
+                            // What arrives goes above what is built: let it all show.
+                            this.shown += EARLIER_STEP;
+                            cx.notify();
+                        })),
+                ),
+            );
+        }
         if hidden > 0 {
             let step = hidden.min(EARLIER_STEP);
             transcript = transcript.child(

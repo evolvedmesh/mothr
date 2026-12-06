@@ -435,6 +435,8 @@ pub struct Settings {
     /// carry on (and a paired phone keeps working). Off, quitting stops them, as closing an app
     /// does.
     pub keep_chats_running: bool,
+    /// Other computers this desktop works with (no secrets: see [`crate::computers::Tokens`]).
+    pub computers: Vec<crate::computers::SavedComputer>,
 }
 
 impl Default for Settings {
@@ -481,6 +483,7 @@ impl Default for Settings {
             worktree_by_default: false,
             github_actions: true,
             keep_chats_running: true,
+            computers: vec![],
         }
     }
 }

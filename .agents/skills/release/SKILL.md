@@ -83,6 +83,10 @@ hotfix/0.2.2 (cut from main by Prepare release, kind hotfix) ──PR──▶ m
      ...` on ubuntu-24.04 (glibc 2.39+), with `mothr-webview`, the `.desktop` entry and license
      files. The runner needs `libgtk-3-dev` and `libwebkit2gtk-4.1-dev` for the helper; users
      need `libwebkit2gtk-4.1` only for its window (`install.sh` says so when it's missing).
+   - `mothr_<v>_linux_x64.tar.gz` also comes with `mothr_hubd_<v>_linux_x64.tar.gz` (just
+     `mothr-hubd` and the licence: `install.sh --hub` and a desktop adding a computer over SSH install
+     it, no web view libraries needed), and the macOS arm64 job packs `mothr_hubd_<v>_macos_arm64.tar.gz`
+     the same way.
    - `mothr_<v>_windows_x64.zip`: the same build on `windows-2025` (MSVC), one folder
      `mothr_<v>_windows_x64/` with `mothr.exe`, `LICENSE.txt` and `licenses/`. It must build on
      Windows: GPUI's build script compiles its HLSL shaders with the SDK's `fxc.exe` only on a

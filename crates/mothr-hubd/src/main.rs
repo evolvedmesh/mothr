@@ -5,21 +5,59 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use mothr_core::HubState;
-use mothr_hubd::Exit;
+use mothr_hubd::cli::{self, Command};
+use mothr_hubd::{Exit, pair};
 
 fn main() {
-    if std::env::args().any(|a| a == "--version" || a == "-V") {
-        println!("mothr-hubd {}", env!("CARGO_PKG_VERSION"));
-        return;
-    }
-    init_logging();
-    match mothr_hubd::run() {
-        Ok(Exit::AlreadyRunning) => tracing::info!("a hub is already running for this MOTHR_HOME"),
-        Ok(exit) => tracing::info!("hub ended: {exit:?}"),
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let command = match cli::parse_args(&args) {
+        Ok(command) => command,
         Err(e) => {
-            tracing::error!("hub failed: {e:#}");
-            std::process::exit(1);
+            eprintln!("mothr-hubd: {e}\n\n{}", cli::USAGE);
+            std::process::exit(2);
         }
+    };
+    match command {
+        Command::Version => println!("mothr-hubd {}", env!("CARGO_PKG_VERSION")),
+        Command::Help => print!("{}", cli::USAGE),
+        Command::Status => match cli::running() {
+            Some(state) => println!("running: mothr-hubd {} (pid {}), listening on 127.0.0.1:{}", state.version, state.pid, state.port),
+            None => {
+                println!("not running");
+                std::process::exit(1);
+            }
+        },
+        Command::Start => finish(cli::ensure_running().map(|state| println!("{}", cli::state_line(&state)))),
+        Command::Pair(options) => match pair::run(options) {
+            Ok(0) => {}
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                eprintln!("mothr-hubd: {e:#}");
+                std::process::exit(1);
+            }
+        },
+        Command::Run(config) => {
+            init_logging();
+            if let Some(warning) = config.listen.as_deref().and_then(|l| cli::parse_listen(l).ok()).and_then(|(host, _)| cli::open_warning(&host)) {
+                tracing::warn!("{warning}");
+                eprintln!("Warning: {warning}");
+            }
+            match mothr_hubd::run(config) {
+                Ok(Exit::AlreadyRunning) => tracing::info!("a hub is already running for this MOTHR_HOME"),
+                Ok(exit) => tracing::info!("hub ended: {exit:?}"),
+                Err(e) => {
+                    tracing::error!("hub failed: {e:#}");
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
+}
+
+fn finish(result: anyhow::Result<()>) {
+    if let Err(e) = result {
+        eprintln!("mothr-hubd: {e:#}");
+        std::process::exit(1);
     }
 }
 

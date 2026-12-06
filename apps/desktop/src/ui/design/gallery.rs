@@ -9,7 +9,7 @@ use crate::ui::kit::*;
 use crate::ui::tokens::{self, sz};
 use gpui_kit::component::{h_flex, menu::{ContextMenuExt as _, PopupMenuItem}, spinner::Spinner, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use mothr_design::{FoundDesign, design_root, discover, workspaces_in};
+use mothr_design::{FoundDesign, design_root};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -106,13 +106,9 @@ impl DesignsPage {
         let store = self.store.read(cx);
         let mut candidates: Vec<PathBuf> = store.sessions.iter().filter(|s| s.meta.kind == SessionKind::Design).map(|s| s.meta.project.clone()).collect();
         candidates.extend(store.pinned.iter().chain(&store.recent).map(|p| p.path.clone()));
+        let git = crate::repo::Repo::new(store.hub.clone());
         self._scan = cx.spawn(async move |this, cx| {
-            let found = cx
-                .background_spawn(async move {
-                    candidates.extend(workspaces_in(&designs_dir()));
-                    discover(candidates)
-                })
-                .await;
+            let found = cx.background_spawn(async move { git.designs(candidates) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.designs = this.with_claude_designs(found, cx);
                 this.scanned = true;
@@ -245,7 +241,8 @@ impl DesignsPage {
         let needs = session == Some(SessionStatus::NeedsInput);
         let when = d.modified.map(|m| relative_time(chrono::DateTime::<chrono::Utc>::from(m))).unwrap_or_default();
         let place = d.project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let in_workspace = d.project.starts_with(designs_dir());
+        let in_workspace = d.project.starts_with(store.hub.info().data_dir.join("designs"));
+        let local = store.hub.is_local();
         let detail = if needs {
             "Needs you".to_string()
         } else if working {
@@ -280,7 +277,7 @@ impl DesignsPage {
             .on_click(cx.listener(move |this, _, _, cx| this.show_viewer(project.clone(), cx)))
             .context_menu(move |menu, _, _| {
                 let folder = folder.clone();
-                menu.item(PopupMenuItem::new("Show design files").icon(icon("folder-open")).on_click(move |_, _, cx| cx.reveal_path(&folder)))
+                menu.item(PopupMenuItem::new(if local { "Show design files" } else { "Design files (on another computer)" }).icon(icon("folder-open")).disabled(!local).on_click(move |_, _, cx| cx.reveal_path(&folder)))
             })
             .child(if claude {
                 div()

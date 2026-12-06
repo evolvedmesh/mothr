@@ -27,6 +27,7 @@ reqwest.workspace = true
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 similar.workspace = true
+semver = "1"
 
 [dev-dependencies]
 mothr-remote.workspace = true

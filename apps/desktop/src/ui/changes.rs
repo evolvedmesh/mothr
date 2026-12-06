@@ -149,7 +149,7 @@ impl ChangesPanel {
             cx.notify();
         })];
         let dev_review = std::env::var("MOTHR_DEV_REVIEW").ok().map(|v| v == "accept");
-        let in_repo = store.read(cx).session(id).is_some_and(|s| s.meta.cwd().join(".git").exists());
+        let in_repo = store.read(cx).session(id).is_some_and(|s| crate::repo::is_repo(&store.read(cx).hub, s.meta.cwd()));
         let mut this = Self {
             id,
             store,
@@ -249,8 +249,11 @@ impl ChangesPanel {
             return;
         }
         let Some(cwd) = self.store.read(cx).session(self.id).map(|s| s.meta.cwd().to_path_buf()) else { return };
-        let rx = mothr_git::watch_tree(&cwd);
+        let watch = crate::repo::Repo::new(self.store.read(cx).hub.clone()).watch_tree(&cwd);
+        let rx = watch.rx.clone();
         self._watch = Some(cx.spawn(async move |this, cx| {
+            // Dropping the task ends the watch.
+            let _keep = watch;
             while rx.recv().await.is_ok() {
                 if this.update(cx, |this, cx| this.read_soon(cx)).is_err() {
                     break;

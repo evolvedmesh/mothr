@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, watch};
 const DEVTUNNEL_URL_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Tunnel CLIs found on this machine.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TunnelAvailability {
     pub tailscale: Option<PathBuf>,
     pub devtunnel: Option<PathBuf>,

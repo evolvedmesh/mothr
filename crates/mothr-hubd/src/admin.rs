@@ -68,12 +68,21 @@ pub fn routes(admin: Admin) -> Router<AppState> {
         .route("/api/skills/search", get(skills_search))
         .route("/api/skills/browse", get(skills_browse))
         .route("/api/skills/local", get(skills_local))
+        .route("/api/hub/tunnels", get(tunnels))
+        .route("/api/git", post(crate::repo::git))
+        .route("/api/watch", get(crate::repo::watch))
+        .route("/api/design/found", post(crate::repo::design_found))
+        .route("/api/design/files", post(crate::repo::design_files))
+        .route("/api/design/workspace", post(crate::repo::design_workspace))
+        .route("/api/fs/file", get(crate::repo::file))
+        .route("/api/fs/stat", get(crate::repo::stat))
+        .route("/api/fs/upload", post(crate::repo::upload).layer(axum::extract::DefaultBodyLimit::max(crate::repo::MAX_FILE)))
         .route("/api/terminals/{id}/stream", get(terminal_stream))
         .route("/api/terminals/{id}/rekey", post(terminal_rekey))
         .with_state(admin)
 }
 
-fn refuse(code: StatusCode, error: impl ToString) -> Response {
+pub(crate) fn refuse(code: StatusCode, error: impl ToString) -> Response {
     (code, Json(json!({ "ok": false, "error": error.to_string() }))).into_response()
 }
 
@@ -110,6 +119,11 @@ async fn shutdown(State(a): State<Admin>, body: Option<Json<ShutdownRequest>>) -
 
 async fn remote(State(a): State<Admin>) -> Json<mothr_core::RemoteState> {
     Json(a.remote.state())
+}
+
+/// The tunnel programs this computer has (which Remote can use).
+async fn tunnels() -> Json<mothr_remote::TunnelAvailability> {
+    Json(mothr_remote::detect_tunnels())
 }
 
 async fn get_settings(State(a): State<Admin>) -> Json<Settings> {

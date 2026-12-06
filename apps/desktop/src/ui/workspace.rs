@@ -17,6 +17,8 @@ use super::split::{ChatSwitcher, DraggedChat, SwitcherEvent};
 use super::usage;
 use super::workspaces::{WorkspacesEvent, WorkspacesPage};
 use super::{theme, tokens};
+use crate::computers::{ComputerId, Computers};
+use crate::hub_link::Linked;
 use crate::remote::RemoteController;
 use crate::update::{UpdateEvent, UpdateState, Updater};
 use crate::store::{Store, StoreEvent};
@@ -35,7 +37,7 @@ use gpui_kit::*;
 use super::tokens::sz;
 use gpui_kit::prelude::FluentBuilder as _;
 use mothr_core::*;
-use mothr_client::local::{Feed, HubClient};
+use mothr_client::local::HubClient;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -96,8 +98,19 @@ enum PickerFor {
     AddToChat(SessionId),
 }
 
+/// Where a workspace sits among the computers.
+pub struct Seat {
+    /// This computer's hub, which keeps the desktop's own settings.
+    pub desktop: Arc<HubClient>,
+    pub computers: Entity<Computers>,
+    pub me: ComputerId,
+}
+
 pub struct Workspace {
     store: Entity<Store>,
+    /// Every computer this desktop works with, and this one's place among them.
+    computers: Entity<Computers>,
+    me: ComputerId,
     remote: RemoteController,
     updater: Entity<Updater>,
     sidebar: Entity<Sidebar>,
@@ -125,6 +138,8 @@ pub struct Workspace {
     /// The past-chats picker (Ctrl+Shift+R).
     resume: Option<Entity<ResumePicker>>,
     usage_open: bool,
+    /// The computer switcher's list is open.
+    computers_open: bool,
     /// The image viewer, over the main area.
     lightbox: Option<Entity<Lightbox>>,
     /// Where focus was before the viewer opened, to put it back.
@@ -138,8 +153,12 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub fn new(hub: Arc<HubClient>, snapshot: HubSnapshot, feed: tokio::sync::mpsc::UnboundedReceiver<Feed>, remote: RemoteController, updater: Entity<Updater>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let store = cx.new(|cx| Store::new(hub, snapshot, feed, cx));
+    /// The window's content for one computer, connected as `linked`.
+    pub fn new(linked: Linked, seat: Seat, remote: RemoteController, updater: Entity<Updater>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let Seat { desktop, computers, me } = seat;
+        let Linked { hub, snapshot, on_demand, feed } = linked;
+        let name = computers.read(cx).get(&me).map(|c| c.name.clone()).unwrap_or_default();
+        let store = cx.new(|cx| Store::new(hub, desktop, name, snapshot, on_demand, feed, cx));
         let sidebar = cx.new(|cx| Sidebar::new(store.clone(), window, cx));
         // Drafts kept from before: the newest is the box on screen, the others wait in the sidebar.
         let mut saved = store.read(cx).drafts.clone().into_iter();
@@ -202,10 +221,10 @@ impl Workspace {
                 h.update(cx, |h, cx| h.flush(cx));
             }
             let store = this.store.read(cx);
-            let keep = store.hub.settings().keep_chats_running;
+            let keep = store.desktop.settings().keep_chats_running;
             let busy = store.sessions.iter().filter(|s| s.meta.parent.is_none() && s.meta.status.is_busy()).count();
             store.hub.quit(keep);
-            if keep && busy > 0 {
+            if keep && busy > 0 && store.hub.is_local() {
                 crate::hub_link::say_chats_keep_running(busy);
             }
             async {}
@@ -227,10 +246,13 @@ impl Workspace {
         }));
         subs.push(cx.subscribe_in(&store, window, |this, _, ev: &StoreEvent, window, cx| match ev {
             StoreEvent::Toast(level, text) => {
+                // Another computer's news says whose it is.
+                let store = this.store.read(cx);
+                let text = if store.hub.is_local() { text.clone() } else { format!("{}: {text}", store.computer_name) };
                 let n = match level {
-                    NoticeLevel::Info => Notification::info(text.clone()),
-                    NoticeLevel::Warning => Notification::warning(text.clone()),
-                    NoticeLevel::Error => Notification::error(text.clone()),
+                    NoticeLevel::Info => Notification::info(text),
+                    NoticeLevel::Warning => Notification::warning(text),
+                    NoticeLevel::Error => Notification::error(text),
                 };
                 window.push_notification(n, cx);
             }
@@ -273,17 +295,20 @@ impl Workspace {
             }
         });
         let focus = cx.focus_handle();
-        let pref = store.read(cx).hub.settings().theme;
+        let pref = store.read(cx).desktop.settings().theme;
         theme::apply_preference(pref, window, cx);
         subs.push(cx.observe_window_appearance(window, |this, window, cx| {
-            let pref = this.store.read(cx).hub.settings().theme;
+            let pref = this.store.read(cx).desktop.settings().theme;
             if pref == ThemePreference::System {
                 theme::apply_preference(pref, window, cx);
             }
         }));
-        let sidebar_open = store.read(cx).hub.settings().sidebar_open;
+        let sidebar_open = store.read(cx).desktop.settings().sidebar_open;
+        subs.push(cx.observe(&computers, |_, _, cx| cx.notify()));
         let mut this = Self {
             store,
+            computers,
+            me,
             remote,
             updater,
             sidebar,
@@ -304,6 +329,7 @@ impl Workspace {
             picker_for: PickerFor::Chat,
             resume: None,
             usage_open: false,
+            computers_open: false,
             lightbox: None,
             lightbox_return: None,
             route: Route::Home,
@@ -318,6 +344,15 @@ impl Workspace {
         this.dev_hooks(window, cx);
         this.refresh_drafts(cx);
         this
+    }
+
+    pub fn store(&self) -> &Entity<Store> {
+        &self.store
+    }
+
+    /// Put the keyboard here (this computer was just put on screen).
+    pub fn focus_content(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
     }
 
     fn watch_home(home: &Entity<Home>, window: &mut Window, cx: &mut Context<Self>) -> Subscription {
@@ -519,6 +554,10 @@ impl Workspace {
         let open_delay = std::env::var("MOTHR_OPEN_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok());
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(1500)).await;
+            // Only the computer on screen follows them.
+            if this.update(cx, |this, cx| this.computers.read(cx).active != this.me).unwrap_or(true) {
+                return;
+            }
             if let (Some(ms), Some(_)) = (open_delay, prompt.as_ref()) {
                 // Start the dev prompt now, open the requested view later.
                 let p = prompt.clone();
@@ -605,6 +644,7 @@ impl Workspace {
         self.picker = None;
         self.resume = None;
         self.usage_open = false;
+        self.computers_open = false;
         self.lightbox = None;
         if route == Route::Settings && self.settings_view.is_none() {
             let store = self.store.clone();
@@ -786,7 +826,7 @@ impl Workspace {
         let store = self.store.read(cx);
         for id in self.visible_chats() {
             let Some(m) = store.session(id).map(|s| &s.meta) else { continue };
-            if m.parent.is_none() && !m.general && m.kind == SessionKind::Chat && m.cwd().join(".git").exists() {
+            if m.parent.is_none() && !m.general && m.kind == SessionKind::Chat && crate::repo::is_repo(&store.hub, m.cwd()) {
                 let _ = store.hub.dispatch(AppCommand::PrRefresh { id });
             }
         }
@@ -1008,6 +1048,12 @@ impl Workspace {
                     })
                 });
             }
+            // MOTHR_OPEN=computers: the switcher's list; MOTHR_OPEN=add-computer: the form.
+            Some("computers") => {
+                this.computers_open = true;
+                cx.notify();
+            }
+            Some("add-computer") => super::computers::open_add(this.computers.clone(), window, cx),
             Some("picker") => this.open_picker(PickerFor::Chat, window, cx),
             Some("resume") => this.open_resume(window, cx),
             Some("terminal") => this.toggle_terminal(window, cx),
@@ -1060,6 +1106,18 @@ impl Workspace {
                     this.open_session(id, window, cx);
                     if let Some(chat) = this.chats.get(&id) {
                         chat.update(cx, |c, cx| c.set_changes_open(true, cx));
+                    }
+                }
+            }
+            // MOTHR_OPEN=chat | chatgraph: the newest chat, with its graph of commits open for chatgraph.
+            Some("chat") | Some("chatgraph") => {
+                let id = this.store.read(cx).sessions.iter().rev().find(|s| s.meta.parent.is_none() && s.meta.kind == SessionKind::Chat).map(|s| s.meta.id);
+                if let Some(id) = id {
+                    this.open_session(id, window, cx);
+                    if open == Some("chatgraph")
+                        && let Some(chat) = this.chats.get(&id)
+                    {
+                        chat.update(cx, |c, cx| c.set_graph_open(true, window, cx));
                     }
                 }
             }
@@ -1386,7 +1444,7 @@ impl Workspace {
     /// Show or hide the sidebar and remember the choice for next launch.
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
-        let hub = self.store.read(cx).hub.clone();
+        let hub = self.store.read(cx).desktop.clone();
         let mut s = hub.settings();
         s.sidebar_open = self.sidebar_open;
         hub.update_settings(s);
@@ -1396,7 +1454,7 @@ impl Workspace {
     fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dark = tokens::p(cx).dark;
         let pref = if dark { ThemePreference::Light } else { ThemePreference::Dark };
-        let hub = self.store.read(cx).hub.clone();
+        let hub = self.store.read(cx).desktop.clone();
         let mut s = hub.settings();
         s.theme = pref;
         hub.update_settings(s);
@@ -1410,6 +1468,15 @@ impl Render for Workspace {
         let rem = sz(16.);
         if window.rem_size() != rem {
             window.set_rem_size(rem);
+        }
+        // Another computer's hub sends transcripts for the chats on screen (and their subagents).
+        if !self.store.read(cx).hub.is_local() {
+            let shown = self.visible_chats();
+            let ids: Vec<SessionId> = {
+                let store = self.store.read(cx);
+                shown.iter().flat_map(|id| std::iter::once(*id).chain(store.children(*id).into_iter().map(|c| c.meta.id))).collect()
+            };
+            self.store.update(cx, |s, _| s.show_chats(ids));
         }
         // The prompt editor takes the whole window: no sidebar, its own title bar.
         let writing = if self.route == Route::Home { self.home.read(cx).editor() } else { None };

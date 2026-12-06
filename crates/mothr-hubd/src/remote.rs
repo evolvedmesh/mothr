@@ -1,13 +1,17 @@
 //! The phone and web server of the hub, started and stopped to follow the settings.
 //!
 //! It lives here, not in the desktop app, so a paired phone keeps working while the desktop is
-//! closed.
+//! closed. It also serves the routes a desktop uses ([`crate::admin`]), so a desktop on another
+//! computer can work with this hub by the same pairing link a phone uses.
 
+use crate::admin::{Admin, Quit};
+use chrono::{DateTime, Utc};
 use mothr_core::{HubApi, RemoteSettings, RemoteState, RemoteStatus};
 use mothr_hub::Hub;
 use parking_lot::Mutex;
 use std::sync::Arc;
 use tokio::runtime::Handle;
+use tokio::sync::mpsc;
 
 #[derive(Clone)]
 pub struct RemoteHost {
@@ -17,11 +21,13 @@ pub struct RemoteHost {
     status: Arc<Mutex<RemoteStatus>>,
     pairing: Arc<Mutex<Option<String>>>,
     busy: Arc<Mutex<bool>>,
+    started_at: DateTime<Utc>,
+    quit: mpsc::UnboundedSender<Quit>,
 }
 
 impl RemoteHost {
-    pub fn new(rt: Handle, hub: Arc<Hub>) -> Self {
-        let this = Self { rt, hub: hub.clone(), server: Default::default(), status: Default::default(), pairing: Default::default(), busy: Default::default() };
+    pub fn new(rt: Handle, hub: Arc<Hub>, started_at: DateTime<Utc>, quit: mpsc::UnboundedSender<Quit>) -> Self {
+        let this = Self { rt, hub: hub.clone(), server: Default::default(), status: Default::default(), pairing: Default::default(), busy: Default::default(), started_at, quit };
         let settings = hub.settings().remote;
         if settings.enabled {
             this.start(settings);
@@ -58,7 +64,11 @@ impl RemoteHost {
                 old.stop().await;
             }
             let hub: Arc<dyn HubApi> = this.hub.clone();
-            match mothr_remote::RemoteServer::start(hub, settings).await {
+            let admin = this.clone();
+            let routes = move |status: &tokio::sync::watch::Sender<RemoteStatus>| {
+                crate::admin::routes(Admin { hub: admin.hub.clone(), remote: admin.clone(), started_at: admin.started_at, clients: status.clone(), quit: admin.quit.clone() })
+            };
+            match mothr_remote::RemoteServer::start_with(hub, settings, routes).await {
                 Ok(server) => {
                     let mut rx = server.subscribe_status();
                     *this.status.lock() = server.status();

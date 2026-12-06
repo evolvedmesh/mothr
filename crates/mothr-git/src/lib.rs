@@ -8,6 +8,7 @@
 
 pub mod changes;
 mod graph;
+pub mod rpc;
 mod run;
 pub mod ship;
 mod watch;
@@ -24,7 +25,7 @@ use std::path::Path;
 const FS: char = '\u{1f}';
 const RS: char = '\u{1e}';
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RefKind {
     /// The checked-out branch (`HEAD -> main`) or a detached HEAD.
     Head,
@@ -33,13 +34,13 @@ pub enum RefKind {
     Tag,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RefLabel {
     pub kind: RefKind,
     pub name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Commit {
     pub hash: String,
     pub parents: Vec<String>,
@@ -58,7 +59,7 @@ impl Commit {
 }
 
 /// What to show.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Filter {
     /// One branch, tag or remote branch; None = every branch.
     pub branch: Option<String>,
@@ -75,12 +76,12 @@ impl Default for Filter {
 }
 
 /// Changed files in the working tree and index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Uncommitted {
     pub files: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
     /// The checked-out branch, None when detached.
     pub branch: Option<String>,
@@ -188,7 +189,7 @@ fn uncommitted(repo: &Path) -> Uncommitted {
 
 // ------------------------------------------------------------------------------- details
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FileStatus {
     Added,
     Modified,
@@ -197,7 +198,7 @@ pub enum FileStatus {
     Other,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileChange {
     pub path: String,
     /// Where a renamed file came from.
@@ -208,7 +209,7 @@ pub struct FileChange {
     pub binary: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Details {
     pub hash: String,
     pub parents: Vec<String>,
@@ -354,7 +355,7 @@ pub fn file_patch(repo: &Path, what: PatchOf<'_>, change: &FileChange) -> Result
 
 // ------------------------------------------------------------------------------- actions
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ResetMode {
     Soft,
     Mixed,
@@ -362,7 +363,7 @@ pub enum ResetMode {
 }
 
 /// What the commit, branch and tag menus do.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Action {
     /// A branch, a tag or a commit (detached HEAD). A remote branch's short name checks out a
     /// local branch tracking it.
@@ -545,7 +546,7 @@ pub fn perform(repo: &Path, action: &Action) -> Result<String> {
 }
 
 /// A local branch the clean-up can delete.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Stale {
     pub name: String,
     /// Everything on it is in the checked-out branch or the remote's default branch.
@@ -597,7 +598,7 @@ pub fn cleanup_candidates(repo: &Path) -> Result<Vec<Stale>> {
 /// How `branch` stands against its upstream, as of the last fetch: the upstream's name, the
 /// commits it has that `branch` doesn't (behind) and the other way round (ahead). None without
 /// an upstream.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Tracking {
     pub upstream: String,
     pub behind: usize,

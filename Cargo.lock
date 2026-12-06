@@ -4555,6 +4555,7 @@ name = "mothr-app"
 version = "0.4.1"
 dependencies = [
  "anyhow",
+ "async-channel",
  "chrono",
  "gpui-kit",
  "mothr-artifacts",
@@ -4570,6 +4571,7 @@ dependencies = [
  "notify",
  "parking_lot",
  "semver",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -4606,6 +4608,7 @@ dependencies = [
  "parking_lot",
  "reqwest",
  "rustls",
+ "semver",
  "serde",
  "serde_json",
  "similar",
@@ -4657,8 +4660,11 @@ dependencies = [
  "async-channel",
  "ignore",
  "mothr-core",
+ "mothr-projects",
  "notify",
  "parking_lot",
+ "serde",
+ "serde_json",
  "tempfile",
  "tracing",
 ]
@@ -4704,14 +4710,18 @@ name = "mothr-hubd"
 version = "0.4.1"
 dependencies = [
  "anyhow",
+ "async-channel",
  "axum",
  "chrono",
  "futures",
  "mothr-client",
  "mothr-core",
+ "mothr-design",
+ "mothr-git",
  "mothr-hub",
  "mothr-remote",
  "mothr-terminal",
+ "notify",
  "parking_lot",
  "reqwest",
  "serde",
@@ -4720,6 +4730,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

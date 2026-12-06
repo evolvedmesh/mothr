@@ -1,14 +1,23 @@
 //! UI-side mirror of the hub, kept in sync from what the background hub sends.
 
 use gpui_kit::*;
-use mothr_client::local::{Feed, HubClient, Link};
+use mothr_client::local::{Feed, HubClient, Link, Page};
+use mothr_client::pages::Pages;
 use mothr_core::*;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 pub struct Store {
+    /// The hub whose chats these are: this computer's, or another's.
     pub hub: Arc<HubClient>,
+    /// This computer's hub, which keeps the desktop's own settings (theme, size, updates) whatever
+    /// computer is on screen.
+    pub desktop: Arc<HubClient>,
+    /// What this computer is called in the switcher.
+    pub computer_name: String,
+    /// Which transcripts are held, for a hub that sends chats as outlines.
+    pages: Pages,
     pub sessions: Vec<SessionState>,
     pub agents: Vec<AgentInstall>,
     pub agents_scanned: bool,
@@ -47,6 +56,8 @@ pub enum StoreEvent {
     Removed(SessionId),
     Changed,
     Toast(NoticeLevel, String),
+    /// The link to the hub dropped or came back.
+    Link(LinkState),
     /// A draft was saved (here or by a remote view).
     Draft(Draft),
     /// A draft was sent or deleted.
@@ -57,17 +68,24 @@ pub enum StoreEvent {
     Drafts,
 }
 
+#[derive(Debug, Clone)]
+pub enum LinkState {
+    Lost(String),
+    Back,
+}
+
 impl EventEmitter<StoreEvent> for Store {}
 
 impl Store {
     /// `snap` is the first snapshot of `feed`, which carries what follows.
-    pub fn new(hub: Arc<HubClient>, snap: HubSnapshot, mut feed: UnboundedReceiver<Feed>, cx: &mut Context<Self>) -> Self {
+    pub fn new(hub: Arc<HubClient>, desktop: Arc<HubClient>, computer_name: String, snap: HubSnapshot, on_demand: bool, mut feed: UnboundedReceiver<Feed>, cx: &mut Context<Self>) -> Self {
         let task = cx.spawn(async move |this, cx| {
             while let Some(item) = feed.recv().await {
                 let alive = match item {
                     Feed::Event(event) => this.update(cx, |s, cx| s.on_event(*event, cx)),
                     // The hub says to start over (we fell behind, or it came back).
-                    Feed::Snapshot(snap) => this.update(cx, |s, cx| s.resync(*snap, cx)),
+                    Feed::Snapshot(snap, on_demand) => this.update(cx, |s, cx| s.resync(*snap, on_demand, cx)),
+                    Feed::Transcript(page) => this.update(cx, |s, cx| s.on_page(*page, cx)),
                     Feed::Link(link) => this.update(cx, |s, cx| s.on_link(link, cx)),
                 };
                 if alive.is_err() {
@@ -77,6 +95,9 @@ impl Store {
         });
         let mut store = Self {
             hub,
+            desktop,
+            computer_name,
+            pages: Pages::default(),
             sessions: vec![],
             agents: vec![],
             agents_scanned: false,
@@ -97,6 +118,7 @@ impl Store {
             _task: task,
         };
         store.apply_snapshot(snap);
+        store.pages.snapshot(on_demand, vec![]);
         let n = store.hub.info().project_count;
         if n > 0 {
             store.project_count = Some(n);
@@ -124,8 +146,13 @@ impl Store {
         self.pull_requests = snap.pull_requests.into_iter().map(|p| (p.chat, p)).collect();
     }
 
-    fn resync(&mut self, snap: HubSnapshot, cx: &mut Context<Self>) {
+    fn resync(&mut self, snap: HubSnapshot, on_demand: bool, cx: &mut Context<Self>) {
+        // The chats on screen stay readable while their transcripts are fetched again.
+        let taken = self.pages.open_ids().iter().filter_map(|id| self.sessions.iter().position(|s| s.meta.id == *id)).collect::<Vec<_>>();
+        let taken = taken.into_iter().rev().map(|i| self.sessions.remove(i)).collect();
         self.apply_snapshot(snap);
+        self.pages.snapshot(on_demand, taken);
+        self.ask_for_pages();
         cx.emit(StoreEvent::Changed);
         cx.emit(StoreEvent::Drafts);
         cx.notify();
@@ -135,9 +162,14 @@ impl Store {
         match link {
             Link::Lost(why) => {
                 tracing::warn!("lost the background hub: {why}");
-                cx.emit(StoreEvent::Toast(NoticeLevel::Warning, "Lost the background hub. Reconnecting…".into()));
+                self.pages.disconnected();
+                cx.emit(StoreEvent::Link(LinkState::Lost(why)));
+                cx.emit(StoreEvent::Toast(NoticeLevel::Warning, if self.hub.is_local() { "Lost the background hub. Reconnecting…".into() } else { "Lost the connection. Reconnecting…".into() }));
             }
-            Link::Back => cx.emit(StoreEvent::Toast(NoticeLevel::Info, "Reconnected to the background hub".into())),
+            Link::Back => {
+                cx.emit(StoreEvent::Link(LinkState::Back));
+                cx.emit(StoreEvent::Toast(NoticeLevel::Info, if self.hub.is_local() { "Reconnected to the background hub".into() } else { "Reconnected".into() }));
+            }
         }
     }
 
@@ -147,13 +179,18 @@ impl Store {
             HubEvent::NewChatModes { .. } | HubEvent::Settings { .. } => {}
             HubEvent::SessionCreated { state } => {
                 let id = state.meta.id;
+                self.pages.forget(id);
                 self.sessions.retain(|s| s.meta.id != id);
                 self.sessions.push(*state);
                 cx.emit(StoreEvent::Created(id));
             }
             HubEvent::Session { id, event } => {
                 if let Some(s) = self.sessions.iter_mut().find(|s| s.meta.id == id) {
-                    s.apply(&event);
+                    self.pages.apply(s, &event);
+                    // An older page the event cut into is fetched again.
+                    if !self.pages.has_transcript(id) {
+                        self.ask_for_pages();
+                    }
                 }
                 cx.emit(StoreEvent::Session(id, event));
             }
@@ -163,13 +200,15 @@ impl Store {
                 } else if !meta.archived {
                     // Un-archived: pull the full state.
                     if let Some(s) = self.hub_session(meta.id) {
-                        self.sessions.push(s);
+                        self.pages.forget(meta.id);
+                        self.sessions.push(if self.pages.on_demand() { s.outline() } else { s });
                     }
                 }
                 self.sessions.retain(|s| !s.meta.archived);
                 cx.emit(StoreEvent::Changed);
             }
             HubEvent::SessionRemoved { id } => {
+                self.pages.forget(id);
                 self.sessions.retain(|s| s.meta.id != id);
                 cx.emit(StoreEvent::Removed(id));
             }
@@ -262,12 +301,65 @@ impl Store {
         cx.notify();
     }
 
+    /// A page of a chat's transcript arrived.
+    fn on_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        let Some(s) = self.sessions.iter_mut().find(|s| s.meta.id == page.session_id) else { return };
+        if self.pages.transcript(s, page.state, page.entries, page.unloaded) {
+            cx.notify();
+        }
+    }
+
+    /// These chats are on screen: their transcripts are the ones to hold. A hub on this computer
+    /// sends every transcript at once, so this only matters for another computer's.
+    pub fn show_chats(&mut self, ids: Vec<SessionId>) {
+        if self.pages.open_ids() != ids {
+            self.pages.set_open(ids);
+        }
+        self.ask_for_pages();
+    }
+
+    fn ask_for_pages(&mut self) {
+        if !self.pages.on_demand() {
+            return;
+        }
+        let sessions = &self.sessions;
+        for want in self.pages.next_requests(|id| sessions.iter().any(|s| s.meta.id == id)) {
+            self.hub.request_transcript(want.session_id, want.before);
+        }
+    }
+
+    /// The chat's transcript (or what of it is held) is still on its way.
+    pub fn loading(&self, id: SessionId) -> bool {
+        self.pages.on_demand() && !self.pages.has_transcript(id) && self.pages.previous(id).is_none()
+    }
+
+    /// Whether the chat has older entries that haven't been fetched.
+    pub fn has_earlier(&self, id: SessionId) -> bool {
+        self.pages.has_earlier(id)
+    }
+
+    /// Fetch the page above what's held of a chat, if there is one.
+    pub fn load_earlier(&mut self, id: SessionId) {
+        let first = self.session(id).and_then(|s| s.entries.first()).map(|e| e.id().to_string());
+        if let Some(want) = self.pages.earlier_request(id, first) {
+            self.hub.request_transcript(want.session_id, want.before);
+        }
+    }
+
+    /// Whether an older page of the chat is on its way.
+    pub fn loading_earlier(&self, id: SessionId) -> bool {
+        self.pages.paging(id)
+    }
+
     fn hub_session(&self, id: SessionId) -> Option<SessionState> {
         self.hub.session(id)
     }
 
+    /// The chat as the screen shows it: what is held, or what was held before a reconnect while
+    /// its transcript comes back.
     pub fn session(&self, id: SessionId) -> Option<&SessionState> {
-        self.sessions.iter().find(|s| s.meta.id == id)
+        let held = self.sessions.iter().find(|s| s.meta.id == id)?;
+        if self.pages.has_transcript(id) { Some(held) } else { Some(self.pages.previous(id).unwrap_or(held)) }
     }
 
     /// The workspace on screen (the first one until the hub says otherwise).
