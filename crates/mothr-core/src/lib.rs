@@ -14,6 +14,7 @@ pub mod steps;
 pub mod terminal;
 pub mod usage;
 pub mod workspace;
+pub mod worktree;
 
 pub use agent::*;
 pub use config::*;
@@ -28,3 +29,4 @@ pub use steps::*;
 pub use terminal::*;
 pub use usage::*;
 pub use workspace::*;
+pub use worktree::*;

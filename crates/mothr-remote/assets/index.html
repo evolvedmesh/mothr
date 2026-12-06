@@ -95,6 +95,7 @@ body.in-session #session-pane{transform:none}
 .shead .t{flex:1;min-width:0;cursor:pointer}
 .shead .t1{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .shead .t2{font-size:12.5px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wt{white-space:nowrap}.wt svg{vertical-align:-2px;margin-right:2px}.wt.gone{text-decoration:line-through}
 .st-label.needs_input{color:var(--warn)}.st-label.working,.st-label.starting{color:var(--ok)}.st-label.error{color:var(--crit)}
 #scroller{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;position:relative}
 #transcript{max-width:860px;margin:0 auto;padding:16px 14px 24px;display:flex;flex-direction:column;gap:12px}
@@ -407,6 +408,11 @@ const PROVIDER_AGENT = { anthropic: 'claude_code', open_ai: 'codex', git_hub_cop
 /** Modes that run commands without asking (mirrors `PermissionMode::is_dangerous`). */
 const DANGEROUS = ['allow_all', 'autopilot'];
 const STATUS = { starting: 'Starting', idle: 'Ready', working: 'Working', needs_input: 'Needs you', error: 'Error', ended: 'Ended' };
+/* A chat's own git worktree (mirrors `Worktree` in worktree.rs): the branch, quietly, and what it is doing. */
+const wtOf = (m) => m.worktree || null;
+const wtLive = (m) => { const w = wtOf(m); return !!w && !w.removed && !w.creating; };
+const wtBranch = (m) => { const w = wtOf(m); return w ? w.branch.replace(/^mothr\//, '') : ''; };
+const statusOf = (m) => { const w = wtOf(m); return w && w.creating ? 'Creating worktree' : STATUS[m.status.state] || m.status.state; };
 const P = {
   read: '<path d="M6 2h8l5 5v15H6z"/><path d="M14 2v5h5M9 13h7M9 17h5"/>',
   edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/>',
@@ -425,6 +431,7 @@ const P = {
   archive: '<path d="M3 5h18v4H3zM5 9v10h14V9M10 13h4"/>', play: '<path d="M7 5l12 7-12 7z"/>', pencil: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
   eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>', list: '<path d="M8 6h12M8 12h12M8 18h12M4 6v.01M4 12v.01M4 18v.01"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/>',
+  branch: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-6 3-12 7"/>',
 };
 const ic = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24">${P[n] || P.other}</svg>`;
 const $ = (s, el = document) => el.querySelector(s);
@@ -891,7 +898,8 @@ function renderList() {
 }
 function rowHTML(s, showProject) {
   const m = s.meta, st = m.status.state;
-  const sub = [showProject ? projectName(m.project) : null, st === 'idle' ? null : STATUS[st] || st, modelName(s.models, m.model)].filter(Boolean).join(' · ') || projectName(m.project);
+  const branch = wtLive(m) ? wtBranch(m) : '';
+  const sub = [showProject ? projectName(m.project) : null, branch, st === 'idle' && !(wtOf(m) && wtOf(m).creating) ? null : statusOf(m), modelName(s.models, m.model)].filter(Boolean).join(' · ') || projectName(m.project);
   return `<div class="row${m.unread ? ' unread' : ''}${S.current === m.id ? ' active' : ''}" data-act="open" data-sid="${m.id}">
     ${badge(m.agent, '', st)}
     <div class="row-main"><div class="row-title">${esc(m.title)}</div><div class="row-sub">${esc(sub)}</div></div>
@@ -920,6 +928,7 @@ function sessionMenu(id) {
       ${!live ? `<button data-act="m-resume" data-sid="${id}">${ic('play')} Resume</button>` : ''}
       ${m.remote_control && m.remote_control.url ? `<a class="btn" style="display:block;margin:8px 0" href="${esc(m.remote_control.url)}" target="_blank" rel="noopener noreferrer">Open agent remote-control link</a>` : ''}
       <button data-act="m-detail">${ic('list')} ${S.compact ? 'Show every tool call' : 'Fold finished tool calls'}</button>
+      ${wtLive(m) && !m.parent ? `<button data-act="m-wt-copy" data-sid="${id}">${ic('branch')} Copy worktree path</button><button data-act="m-wt-remove" data-sid="${id}">${ic('x')} Remove worktree…</button>` : ''}
       <button data-act="m-archive" data-sid="${id}">${ic('archive')} ${m.archived ? 'Unarchive' : 'Archive'}</button>
       <button class="danger" data-act="m-delete" data-sid="${id}">${ic('delete')} Delete</button>
     </div>`);
@@ -1004,9 +1013,9 @@ function renderChrome() {
   const s = cur();
   if (!s) return;
   const m = s.meta, st = m.status.state, a = agentOf(m.agent);
-  const statusTxt = st === 'error' ? `Error${m.status.message ? ': ' + m.status.message : ''}` : STATUS[st] || st;
+  const statusTxt = st === 'error' ? `Error${m.status.message ? ': ' + m.status.message : ''}` : statusOf(m);
   $('#shead').innerHTML = `<button class="iconbtn back" data-act="back" aria-label="Back">${ic('back')}</button>${badge(m.agent, 's', st)}
-    <div class="t" data-act="m-rename" data-sid="${m.id}"><div class="t1">${esc(m.title)}</div><div class="t2">${esc(projectName(m.project))}${m.model ? ' · ' + esc(modelName(s.models, m.model)) : ''} · <span class="st-label ${st}">${esc(statusTxt)}</span></div></div>
+    <div class="t" data-act="m-rename" data-sid="${m.id}"><div class="t1">${esc(m.title)}</div><div class="t2">${esc(projectName(m.project))}${wtOf(m) ? ` · <span class="wt${wtOf(m).removed ? ' gone' : ''}" title="${esc(wtOf(m).path)}">${ic('branch', 'sm')}${esc(wtOf(m).removed ? 'worktree removed' : wtOf(m).branch)}</span>` : ''}${m.model ? ' · ' + esc(modelName(s.models, m.model)) : ''} · <span class="st-label ${st}">${esc(statusTxt)}</span></div></div>
     ${termButton(m.id)}<button class="iconbtn" data-act="menu" data-sid="${m.id}" aria-label="Actions">${ic('more')}</button>`;
   const sel = $('#mode'), offered = chatModes(s), modes = offered.includes(m.permission_mode) ? offered : offered.concat([m.permission_mode]);
   const opts = modes.map((x) => `<option value="${x}"${x === m.permission_mode ? ' selected' : ''}>${esc(modeLabel(m.agent, x))}</option>`).join('');
@@ -1369,6 +1378,13 @@ function inl(s) {
 
 /* ======================= new chat sheet ======================= */
 const NC = { agent: null, project: null, mode: null, kind: 'chat', q: '', hits: null, seq: 0, timer: 0 };
+/* Whether a repo's chats run in a worktree of their own is remembered per repo, on this device. */
+const WT_KEY = 'mothr.worktree';
+const wtChoices = () => { try { return JSON.parse(localStorage.getItem(WT_KEY) || '{}'); } catch (e) { return {}; } };
+const wtWanted = (path) => !!wtChoices()[path];
+const wtRemember = (path, on) => { try { const c = wtChoices(); if (on) c[path] = true; else delete c[path]; localStorage.setItem(WT_KEY, JSON.stringify(c)); } catch (e) { /* private mode */ } };
+/** The chosen repo is one a worktree can be made of (unknown counts: Mothr says if it isn't). */
+const ncGit = () => NC.kind === 'chat' && NC.project && NC.project.git !== false;
 function availableAgents() { return S.agents.filter((a) => a.transport != null); }
 function openNewChat() {
   const avail = availableAgents();
@@ -1376,9 +1392,10 @@ function openNewChat() {
   if (!NC.agent) { toast('No agents are available on this machine', 'warning'); return; }
   NC.q = ''; NC.hits = null; NC.mode = null;
   if (!NC.project && S.current) { const s = cur(); if (s) NC.project = { path: s.meta.project, name: projectName(s.meta.project) }; }
+  NC.worktree = NC.project ? wtWanted(NC.project.path) : false;
   openSheet(`<h2>New chat</h2>
     <div class="lbl">Agent</div><div class="agents" id="nc-agents"></div>
-    <div class="lbl">Repo</div><div id="nc-proj"></div>
+    <div class="lbl">Repo</div><div id="nc-proj"></div><div id="nc-wt"></div>
     <div class="lbl">Permission mode</div><div class="rowx"><select class="sel" id="nc-mode" style="padding:8px 28px 8px 11px;font-size:14px"></select>
       <label class="switch${NC.kind === 'design' ? ' on' : ''}" id="nc-kind" data-act="nc-kind" style="margin-left:auto"><i></i>Design</label></div>
     <div class="lbl">First message</div><textarea class="field" id="nc-prompt" placeholder="What should we work on?"></textarea>
@@ -1392,9 +1409,16 @@ function renderNC() {
   $('#nc-mode').innerHTML = modes.map((x) => `<option value="${x.id}"${x.id === NC.mode ? ' selected' : ''} title="${esc(x.desc)}">${esc(x.label)}</option>`).join('');
   renderNCProject();
 }
+/** "New worktree" under the repo: its own branch and folder, so other chats on the repo don't share files. */
+function renderNCWorktree() {
+  const box = $('#nc-wt');
+  if (!box) return;
+  box.innerHTML = ncGit() ? `<label class="switch${NC.worktree ? ' on' : ''}" data-act="nc-wt" style="margin-top:10px"><i></i><span>New worktree<br><small style="color:var(--dim)">Its own branch and folder, apart from the repo's checkout</small></span></label>` : '';
+}
 function renderNCProject() {
   const box = $('#nc-proj');
   if (!box) return;
+  renderNCWorktree();
   if (NC.project) {
     box.innerHTML = `<div class="chosen-proj">${ic('read', 'sm')}<div><div class="pn">${esc(NC.project.name)}</div><div class="pp mono" style="color:var(--dim);font-size:12px;overflow:hidden;text-overflow:ellipsis">${esc(NC.project.path)}</div></div><button class="iconbtn" data-act="nc-clear" aria-label="Change project">${ic('x', 'sm')}</button></div>`;
     return;
@@ -1440,12 +1464,35 @@ async function startNewChat() {
   const prompt = $('#nc-prompt').value.trim();
   const btn = $('[data-act="nc-start"]');
   btn.disabled = true;
-  const r = await send({ type: 'new_session', agent: NC.agent, kind: NC.kind, project: NC.project ? NC.project.path : '', mode: NC.mode, model: null, prompt: prompt || null });
+  const worktree = ncGit() && NC.worktree ? {} : null;
+  const r = await send({ type: 'new_session', agent: NC.agent, kind: NC.kind, project: NC.project ? NC.project.path : '', mode: NC.mode, model: null, prompt: prompt || null, worktree });
   btn.disabled = false;
   if (!r.ok) return;
   closeSheet();
   NC.project = null;
   if (r.session_id) { if (S.sessions.has(r.session_id)) openSession(r.session_id); else S.pendingOpen = r.session_id; }
+}
+
+/* ======================= worktrees ======================= */
+/** What removing a chat's worktree would lose, as Mothr says it ("1 uncommitted file and 2 commits not merged or pushed"). */
+async function worktreeRisk(id) {
+  try {
+    const r = await fetch(`/api/sessions/${encodeURIComponent(id)}/worktree`, { credentials: 'same-origin' });
+    if (r.status === 401) { checkAuth(); return ''; }
+    const st = await r.json();
+    const bits = [];
+    if (st.uncommitted) bits.push(`${st.uncommitted} uncommitted file${st.uncommitted === 1 ? '' : 's'}`);
+    if (st.unmerged) bits.push(`${st.unmerged} commit${st.unmerged === 1 ? '' : 's'} not merged or pushed`);
+    return bits.join(' and ');
+  } catch (e) { return ''; }
+}
+/** Ask whether to remove the chat's worktree (and its branch), then do it. */
+async function askRemoveWorktree(s, deleting) {
+  const w = wtOf(s.meta), risk = await worktreeRisk(s.meta.id);
+  const warn = risk ? `\n\nIt has ${risk}. Removing the folder loses the uncommitted files; deleting the branch loses the commits.` : '';
+  if (!window.confirm(`${deleting ? 'Also remove' : 'Remove'} the worktree of "${s.meta.title}"?\n\n${w.path}${warn}\n\nOK removes the folder${deleting ? '; Cancel keeps it' : ''}. The branch ${w.branch} is kept unless you say otherwise next.`)) return;
+  const branch = window.confirm(`Also delete the branch ${w.branch}?${risk ? ' Its commits would be lost.' : ''}\n\nOK deletes it; Cancel keeps it.`);
+  await send({ type: 'remove_worktree', id: s.meta.id, delete_branch: branch, force: !!risk });
 }
 
 /* ======================= sheet ======================= */
@@ -1832,14 +1879,26 @@ const ACTIONS = {
   'm-read': (d) => { send({ type: 'mark_read', id: d.sid }); closeSheet(); },
   'm-resume': (d) => { send({ type: 'resume', id: d.sid }); closeSheet(); },
   'm-archive': (d) => { const s = S.sessions.get(d.sid); if (s) send({ type: 'archive', id: d.sid, archived: !s.meta.archived }); closeSheet(); },
-  'm-delete': (d) => {
+  'm-delete': async (d) => {
     const s = S.sessions.get(d.sid);
     closeSheet();
-    if (s && window.confirm(`Delete "${s.meta.title}"? This cannot be undone.`)) send({ type: 'delete', id: d.sid });
+    if (!s || !window.confirm(`Delete "${s.meta.title}"? This cannot be undone.`)) return;
+    // A chat with a worktree asks what happens to it; nothing is removed without a yes.
+    if (wtLive(s.meta) && !s.meta.parent) await askRemoveWorktree(s, true);
+    send({ type: 'delete', id: d.sid });
   },
+  'm-wt-copy': (d) => { const s = S.sessions.get(d.sid); closeSheet(); if (s && wtOf(s.meta)) copyText(wtOf(s.meta).path); },
+  'm-wt-remove': async (d) => { const s = S.sessions.get(d.sid); closeSheet(); if (s) await askRemoveWorktree(s, false); },
   'nc-agent': (d) => { NC.agent = d.agent; NC.mode = null; renderNC(); },
-  'nc-kind': () => { NC.kind = NC.kind === 'design' ? 'chat' : 'design'; $('#nc-kind').classList.toggle('on', NC.kind === 'design'); },
-  'nc-pick': (d) => { const r = NC.rows[+d.i]; if (r) { NC.project = { path: r.p.path, name: r.p.name }; renderNCProject(); } },
+  'nc-kind': () => { NC.kind = NC.kind === 'design' ? 'chat' : 'design'; $('#nc-kind').classList.toggle('on', NC.kind === 'design'); renderNCWorktree(); },
+  'nc-wt': () => { NC.worktree = !NC.worktree; if (NC.project) wtRemember(NC.project.path, NC.worktree); renderNCWorktree(); },
+  'nc-pick': (d) => {
+    const r = NC.rows[+d.i];
+    if (!r) return;
+    NC.project = { path: r.p.path, name: r.p.name, git: (r.p.tags || []).includes('git') || !!r.p.git_branch };
+    NC.worktree = wtWanted(NC.project.path);
+    renderNCProject();
+  },
   'nc-clear': () => { NC.project = null; NC.q = ''; NC.hits = null; renderNCProject(); const q = $('#nc-q'); if (q) q.focus(); },
   'nc-start': () => startNewChat(),
   term: () => { if (S.current && T.shown.has(S.current)) termHide(); else termOpen(); },

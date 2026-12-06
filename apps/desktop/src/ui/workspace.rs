@@ -304,14 +304,18 @@ impl Workspace {
             match ev {
                 HomeEvent::Started(id) if active => {
                     this.open_session(*id, window, cx);
-                    // A terminal opened beside the box carries on beside the chat.
-                    if let Some((term, open)) = home.update(cx, |h, cx| h.take_terminal(cx))
-                        && let Some(chat) = this.chats.get(id).cloned()
-                    {
+                    // A terminal opened beside the box carries on beside the chat, unless the
+                    // chat runs in a worktree of its own: that terminal sits in the repo.
+                    let own_folder = this.store.read(cx).session(*id).is_some_and(|s| s.meta.worktree.is_some());
+                    if let Some((term, open)) = home.update(cx, |h, cx| h.take_terminal(cx)) {
                         let draft = term.read(cx).id();
-                        this.store.read(cx).hub.rekey_terminal(draft, *id);
-                        term.update(cx, |t, _| t.adopted());
-                        chat.update(cx, |c, cx| c.adopt_terminal(term, open, window, cx));
+                        if own_folder {
+                            let _ = this.store.read(cx).hub.dispatch(AppCommand::TerminalClose { id: draft });
+                        } else if let Some(chat) = this.chats.get(id).cloned() {
+                            this.store.read(cx).hub.rekey_terminal(draft, *id);
+                            term.update(cx, |t, _| t.adopted());
+                            chat.update(cx, |c, cx| c.adopt_terminal(term, open, window, cx));
+                        }
                     }
                 }
                 HomeEvent::PickProject if active => this.open_picker(PickerFor::Chat, window, cx),
@@ -905,6 +909,7 @@ impl Workspace {
                     prompt: Some(text.to_string()),
                     workspace: None,
                     extra_projects: vec![],
+                    worktree: (kind == "worktree").then(WorktreeRequest::default),
                 };
                 if let Some(id) = this.store.update(cx, |s, cx| s.dispatch(cmd, window, cx)) {
                     this.open_session(id, window, cx);
@@ -1018,6 +1023,10 @@ impl Workspace {
                 if let Some(id) = id {
                     this.open_session(id, window, cx);
                 }
+            }
+            Some("newchat") => {
+                // MOTHR_OPEN=newchat: the new-chat box with the current folder as its repo.
+                this.new_chat(Some(ProjectRef::from_path(std::env::current_dir().unwrap_or_default())), window, cx);
             }
             Some("branchgate") => {
                 // MOTHR_OPEN=branchgate: a new chat in the current repo, sent once agents are known.

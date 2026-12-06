@@ -1153,6 +1153,7 @@ class AppModel(private val scope: CoroutineScope) {
         context: String?,
         prompt: String,
         design: Boolean,
+        worktree: Boolean,
     ) {
         val computer = current ?: return
         if (creatingChat) return
@@ -1165,7 +1166,7 @@ class AppModel(private val scope: CoroutineScope) {
             try {
                 val id = try {
                     draftLock.withLock {
-                        withContext(Dispatchers.IO) { c.newChat(agentId, projectPath, modeId, modelId, effort, context, prompt, design, draft) }
+                        withContext(Dispatchers.IO) { c.newChat(agentId, projectPath, modeId, modelId, effort, context, prompt, design, draft, worktree) }
                     }
                 } finally {
                     creatingChat = false
@@ -1209,6 +1210,14 @@ class AppModel(private val scope: CoroutineScope) {
 
     val lastAgent: String? get() = prefs.getStringOrNull(KEY_AGENT)
 
+    /** Whether new chats in the repo at [path] last asked for a worktree of their own. */
+    fun lastWorktree(path: String): Boolean = current?.let { prefs.getStringOrNull(worktreeKey(it.id, path)) == "1" } ?: false
+
+    fun rememberWorktree(path: String, on: Boolean) {
+        val id = current?.id ?: return
+        saveChoice(worktreeKey(id, path), if (on) "1" else null)
+    }
+
     /** The project last used on this computer; empty means General. */
     val lastProject: String? get() = current?.let { prefs.getStringOrNull(projectKey(it.id)) }
 
@@ -1232,6 +1241,7 @@ class AppModel(private val scope: CoroutineScope) {
         private fun nameKey(id: String) = "computer.$id.name"
         private fun hostKey(id: String) = "computer.$id.host"
         private fun projectKey(id: String) = "computer.$id.project"
+        private fun worktreeKey(id: String, path: String) = "computer.$id.worktree.$path"
         private fun pendingKey(id: String) = "computer.$id.drafts"
         private fun pendingKey(id: String, draft: String) = "computer.$id.draft.$draft"
         private fun modelKey(agentId: String) = "model.$agentId"

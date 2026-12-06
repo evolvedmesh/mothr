@@ -225,6 +225,23 @@ background so they're ready to install.
   `+N repos` button in the chat's header. Claude Code gets them as `--add-dir` folders (a
   running chat restarts on the same conversation to pick up a change); other agents are told
   about them with the next message.
+- **A git worktree per chat.** Two agents on one repo edit the same files. In a git repo, the
+  chip beside the permission mode in the new-chat box picks *This checkout* or *New worktree*
+  (and which branch it starts from, the repo's current one by default). A worktree chat gets a
+  new branch `mothr/<words of the first message>` (a number is added when that's taken) and its
+  own folder under Mothr's data folder (`<data>/worktrees/<repo>-<hash>/<name>`), so the repo
+  stays clean. It is made in the background ("Creating worktree…"), then every agent starts in
+  it: the chat's terminal, Changes panel and git graph work there too. Ignored files the repo
+  needs (`.env` …) are copied over when listed in a `.worktreeinclude` file at the repo root, one
+  gitignore-style pattern per line (ignored folders that aren't listed aren't searched). The
+  branch shows quietly in the sidebar row and the chat header; the chat's menu can open or copy
+  the worktree's path and remove it. Deleting a chat asks whether its worktree goes too, warns
+  about uncommitted files and commits that exist nowhere else, and keeps the branch unless you
+  tick *Also delete the branch*; nothing is removed without that yes. Worktrees whose folder
+  vanished are pruned at startup. Settings → *Worktree for each chat* makes it the default for
+  the desktop's new-chat box (the box remembers your last pick); the web client and the phone
+  remember the choice per repo. Branches keep the name they were made with when a chat is
+  retitled.
 - **Resume any agent's chats.** "Resume a chat" under the new-chat box (`Ctrl+Shift+R`)
   lists the conversations every installed agent keeps on its own, newest first, with search
   and an agent filter. They include ones started in the agent's CLI, another app, or a Mothr
@@ -527,8 +544,8 @@ The workflows' headers list the secrets they need; the `release` skill has the d
 - `MOTHR_PREFILL=<text>`: type text into the open chat's composer at startup.
   `MOTHR_OPEN=editor` then opens it in the prompt editor (`MOTHR_EDITOR_LAYOUT=split|preview`),
   and `MOTHR_OPEN=discard` deletes it, to show the undo toast.
-- `MOTHR_DEV_PROMPT="<agent_id>|<mode>|<model>|<chat|design>|<prompt>"`: start a real chat in
-  the current directory.
+- `MOTHR_DEV_PROMPT="<agent_id>|<mode>|<model>|<chat|design|worktree>|<prompt>"`: start a real chat in
+  the current directory (`worktree`: in a worktree of it). `MOTHR_OPEN=newchat` opens the new-chat box on it.
 - `MOTHR_EXPORT_DIR=<dir>`: Design exports skip the save dialogs and write into this folder.
 - `cargo run -p mothr-app --example export_design -- <project> <out.html> [storybook-dir] [--build]`:
   export a repo's design without opening the app.

@@ -421,6 +421,9 @@ pub struct Settings {
     pub warn_off_base_branch: bool,
     /// The branches new chats should start from, in order of preference. Empty: never ask.
     pub base_branches: Vec<String>,
+    /// Start new chats in a git worktree of their own (a branch beside the repo's checkout) unless
+    /// the new-chat box says otherwise. Off: chats run in the repo's checkout.
+    pub worktree_by_default: bool,
     /// Watch the GitHub Actions runs of your repos through the `gh` CLI, and tell the chats
     /// working in a repo when a run finishes.
     pub github_actions: bool,
@@ -467,6 +470,7 @@ impl Default for Settings {
             auto_update: false,
             warn_off_base_branch: true,
             base_branches: vec!["main".into(), "master".into(), "dev".into(), "develop".into()],
+            worktree_by_default: false,
             github_actions: true,
         }
     }
@@ -625,6 +629,14 @@ mod tests {
         assert_eq!(mine.base_branches, vec!["trunk", "release/next"]);
         let none: Settings = toml::from_str("base_branches = []").unwrap();
         assert!(none.base_branches.is_empty());
+    }
+
+    #[test]
+    fn worktrees_are_off_unless_asked_for() {
+        let old: Settings = toml::from_str("theme = \"dark\"").unwrap();
+        assert!(!old.worktree_by_default);
+        let on: Settings = toml::from_str("worktree_by_default = true").unwrap();
+        assert!(on.worktree_by_default);
     }
 
     #[test]

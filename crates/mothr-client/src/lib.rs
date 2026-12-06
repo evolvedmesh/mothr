@@ -431,7 +431,8 @@ impl MothrClient {
 
     #[allow(clippy::too_many_arguments)]
     /// Start a chat. An empty `project_path` starts a general chat. With `draft_id`, that draft
-    /// is done once the chat starts and goes away. Returns the new chat id.
+    /// is done once the chat starts and goes away. With `worktree`, the chat runs in a git
+    /// worktree of its own (the project must be a git repo). Returns the new chat id.
     pub fn new_chat(
         &self,
         agent_id: String,
@@ -443,6 +444,7 @@ impl MothrClient {
         prompt: Option<String>,
         design: bool,
         draft_id: Option<String>,
+        worktree: bool,
     ) -> Result<String, ClientError> {
         let agent = AgentKind::from_id(&agent_id).ok_or_else(|| invalid(format!("Unknown agent “{agent_id}”")))?;
         let mode = PermissionMode::from_id(&mode_id).ok_or_else(|| invalid(format!("Unknown mode “{mode_id}”")))?;
@@ -457,6 +459,7 @@ impl MothrClient {
             prompt: prompt.filter(|p| !p.trim().is_empty()),
             workspace: None,
             extra_projects: vec![],
+            worktree: worktree.then(mothr_core::WorktreeRequest::default),
         })?;
         let chat = reply.map(|id| id.to_string()).ok_or_else(|| ClientError::Rejected { reason: "Mothr didn't return the new chat".into() })?;
         if let Some(id) = draft_id.and_then(|d| mothr_core::DraftId::parse_str(&d).ok()) {

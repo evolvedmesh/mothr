@@ -375,6 +375,8 @@ fun ChatRow(chat: ChatSummary, onClick: () -> Unit) {
                 Text(
                     buildString {
                         append(chat.projectName)
+                        // A chat in its own worktree says which branch, quietly.
+                        chat.worktree?.takeIf { !it.removed }?.let { append(" · ").append(it.branch.removePrefix("mothr/")) }
                         if (chat.preview.isNotEmpty()) append(" · ").append(chat.preview)
                     },
                     style = type.body.copy(color = if (chat.status == ChatStatus.NEEDS_YOU) pal.warning else pal.textMuted, fontSize = 14.sp),

@@ -310,6 +310,9 @@ pub struct SessionMeta {
     /// directory). The agent may read and edit files in them too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_projects: Vec<PathBuf>,
+    /// The chat's own git worktree of `project`, where the agent runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<crate::worktree::Worktree>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -383,6 +386,7 @@ impl SessionMeta {
             queue: Vec::new(),
             workspace: None,
             extra_projects: Vec::new(),
+            worktree: None,
         }
     }
 
@@ -430,9 +434,15 @@ impl SessionMeta {
         std::iter::once(&self.project).chain(self.extra_projects.iter())
     }
 
-    /// Whether `path` is one of the chat's projects.
+    /// Where the agent, the terminal and the changes panel run: the chat's worktree, else its
+    /// primary project.
+    pub fn cwd(&self) -> &std::path::Path {
+        self.worktree.as_ref().map_or(self.project.as_path(), |w| w.path.as_path())
+    }
+
+    /// Whether `path` is one of the chat's projects (or its worktree).
     pub fn has_project(&self, path: &std::path::Path) -> bool {
-        self.projects().any(|p| p == path)
+        self.projects().any(|p| p == path) || self.worktree.as_ref().is_some_and(|w| w.path == path)
     }
 }
 

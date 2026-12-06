@@ -326,6 +326,7 @@ async fn http_auth_and_api() {
         prompt: Some("hi".into()),
         workspace: None,
         extra_projects: vec![],
+        worktree: None,
     };
     let res = http
         .post(format!("{base}api/command"))

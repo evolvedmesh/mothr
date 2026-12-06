@@ -10,6 +10,7 @@ mothr-core.workspace = true
 mothr-agents.workspace = true
 mothr-projects.workspace = true
 mothr-usage.workspace = true
+mothr-git.workspace = true
 mothr-github.workspace = true
 mothr-design.workspace = true
 mothr-skills.workspace = true

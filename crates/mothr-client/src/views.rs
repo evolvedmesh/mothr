@@ -45,6 +45,23 @@ pub struct ChatSummary {
     pub queued: u32,
     /// Set on subagent chats.
     pub parent_id: Option<String>,
+    /// The git worktree the chat runs in, if it has one.
+    pub worktree: Option<WorktreeView>,
+}
+
+/// A chat's own git worktree.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct WorktreeView {
+    /// The branch made for the chat ("mothr/fix-login").
+    pub branch: String,
+    /// What the branch started from.
+    pub base: String,
+    /// Where the checkout is, on the desktop.
+    pub path: String,
+    /// Still being made.
+    pub creating: bool,
+    /// Removed from the desktop; the chat is read-only.
+    pub removed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]

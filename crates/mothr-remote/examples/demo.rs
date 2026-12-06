@@ -321,9 +321,17 @@ impl HubApi for DemoHub {
                 project,
                 mode,
                 prompt,
+                worktree,
                 ..
             } => {
-                let state = SessionState::new(SessionMeta::new(agent, kind, project, mode));
+                let mut meta = SessionMeta::new(agent, kind, project, mode);
+                if worktree.is_some() {
+                    // No real checkout here: just what the views show for one.
+                    let words: Vec<String> = prompt.as_deref().unwrap_or_default().split_whitespace().take(4).map(|w| w.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase()).filter(|w| !w.is_empty()).collect();
+                    let slug = if words.is_empty() { "chat".to_string() } else { words.join("-") };
+                    meta.worktree = Some(Worktree { path: format!("/tmp/mothr-demo/worktrees/{slug}").into(), branch: format!("mothr/{slug}"), base: "main".into(), creating: false, removed: false });
+                }
+                let state = SessionState::new(meta);
                 let id = state.meta.id;
                 self.sessions.lock().unwrap().push(state.clone());
                 let _ = self.tx.send(HubEvent::SessionCreated {
@@ -461,6 +469,14 @@ impl HubApi for DemoHub {
                 }
                 Ok(None)
             }
+            AppCommand::RemoveWorktree { id, .. } => Ok({
+                this.with_meta(id, |m| {
+                    if let Some(w) = m.worktree.as_mut() {
+                        w.removed = true;
+                    }
+                });
+                None
+            }),
             AppCommand::Delete { id } => {
                 if self.terminals.close(id) {
                     let _ = self.tx.send(HubEvent::TerminalClosed { id });
@@ -499,7 +515,7 @@ impl HubApi for DemoHub {
                 };
                 let ni = indices(name)?;
                 Some(ProjectHit {
-                    project: ProjectRef::from_path(PathBuf::from(&path)),
+                    project: ProjectRef { tags: vec!["git".into()], ..ProjectRef::from_path(PathBuf::from(&path)) },
                     score: 100,
                     name_indices: ni,
                     path_indices: indices(&path).unwrap_or_default(),
@@ -508,6 +524,10 @@ impl HubApi for DemoHub {
             })
             .take(limit)
             .collect()
+    }
+
+    fn worktree_status(&self, _id: SessionId) -> anyhow::Result<WorktreeStatus> {
+        Ok(WorktreeStatus { exists: true, uncommitted: 2, unmerged: 1 })
     }
 
     // Browsing serves this repository as the "mothr" project, so the Projects screens have
@@ -609,6 +629,7 @@ fn demo_sessions() -> Vec<SessionState> {
         text: "Working on it".into(),
         streaming: true,
     });
+    b.meta.worktree = Some(Worktree { path: "/tmp/mothr-demo/worktrees/refactor-auth-middleware".into(), branch: "mothr/refactor-auth-middleware".into(), base: "main".into(), creating: false, removed: false });
     let mut c = mk(
         AgentKind::Copilot,
         "/home/me/projects/website",

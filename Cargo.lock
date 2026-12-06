@@ -4099,6 +4099,7 @@ version = "0.4.1"
 dependencies = [
  "anyhow",
  "async-channel",
+ "ignore",
  "mothr-core",
  "notify",
  "parking_lot",
@@ -4128,6 +4129,7 @@ dependencies = [
  "mothr-agents",
  "mothr-core",
  "mothr-design",
+ "mothr-git",
  "mothr-github",
  "mothr-projects",
  "mothr-skills",

@@ -131,6 +131,7 @@ impl Hub {
         rt.spawn(async move { h.github_loop().await });
         hub.rescan_agents();
         hub.rescan_projects();
+        hub.prune_worktrees();
         hub
     }
 
@@ -166,10 +167,10 @@ impl Hub {
         }
     }
 
-    /// Where a chat's terminal starts: its primary repo (home for a general chat).
+    /// Where a chat's terminal starts: its worktree or primary repo (home for a general chat).
     fn terminal_cwd(&self, id: TerminalId, cwd: Option<PathBuf>) -> PathBuf {
         cwd.filter(|c| c.is_dir())
-            .or_else(|| self.state.read().session(id).map(|s| s.meta.project.clone()).filter(|p| p.is_dir()))
+            .or_else(|| self.state.read().session(id).map(|s| s.meta.cwd().to_path_buf()).filter(|p| p.is_dir()))
             .unwrap_or_else(home_dir)
     }
 
@@ -586,6 +587,11 @@ impl Hub {
             s.meta.remote_control = RemoteControlState::default();
             // A chat from before each agent had its own modes may hold one its agent lacks.
             s.meta.permission_mode = s.meta.permission_mode.for_agent(s.meta.agent);
+            // Mothr was closed while the worktree was being made.
+            if let Some(w) = s.meta.worktree.as_mut().filter(|w| w.creating) {
+                w.creating = false;
+                w.removed = !w.path.join(".git").exists();
+            }
             // Older versions counted tokens billed across a whole turn as context; that can't
             // exceed the window, so it's unknown until the agent next reports it.
             let c = &mut s.meta.context;
@@ -838,6 +844,7 @@ impl Hub {
         meta.parent = Some(parent);
         meta.workspace = pm.workspace;
         meta.extra_projects = pm.extra_projects.clone();
+        meta.worktree = pm.worktree.clone();
         meta.model = pm.model.clone();
         meta.status = SessionStatus::Working;
         meta.subagent = Some(SubagentInfo {
@@ -997,6 +1004,9 @@ impl Hub {
         if meta.kind == SessionKind::Design {
             mothr_design::ensure_scaffold(&meta.project, &meta.project_name())?;
         }
+        if let Some(w) = &meta.worktree {
+            anyhow::ensure!(!w.removed && w.path.is_dir(), "This chat's worktree is gone, so it can't go on. Start a new chat.");
+        }
         let (default_model, skills_auto) = {
             let s = self.settings.read();
             (s.agents.get(&meta.agent).and_then(|o| o.default_model.clone()), s.skills_auto)
@@ -1010,7 +1020,7 @@ impl Hub {
             id: meta.id,
             agent: meta.agent,
             kind: meta.kind,
-            cwd: meta.project.clone(),
+            cwd: meta.cwd().to_path_buf(),
             mode: meta.permission_mode,
             model: meta.model.clone().or(default_model),
             effort: meta.effort.clone(),
@@ -1041,6 +1051,7 @@ impl Hub {
         prompt: Option<String>,
         workspace: Option<WorkspaceId>,
         extra_projects: Vec<PathBuf>,
+        worktree: Option<WorktreeRequest>,
     ) -> anyhow::Result<SessionId> {
         let general = project.as_os_str().is_empty() && kind == SessionKind::Chat;
         if general {
@@ -1068,7 +1079,22 @@ impl Hub {
             let st = self.state.read();
             workspace.filter(|w| st.workspaces.iter().any(|x| x.id == *w)).or_else(|| st.default_workspace())
         };
-        let tx = self.spawn_driver(&meta, false)?;
+        // A chat in a worktree starts once the worktree is made; what's sent meanwhile waits.
+        let pending = match worktree.filter(|_| kind == SessionKind::Chat && !general) {
+            Some(request) => {
+                let slug = prompt.as_deref().map(mothr_git::worktree::slugify).unwrap_or_default();
+                let slug = if slug.is_empty() { format!("chat-{}", &meta.id.simple().to_string()[..6]) } else { slug };
+                let plan = mothr_git::worktree::plan(&project, &worktrees_dir(), &slug, request.base.as_deref())?;
+                meta.worktree = Some(Worktree { path: plan.path.clone(), branch: plan.branch.clone(), base: plan.base.clone(), creating: true, removed: false });
+                let (tx, rx) = mpsc::unbounded_channel();
+                Some((tx, plan, rx))
+            }
+            None => None,
+        };
+        let (tx, pending) = match pending {
+            Some((tx, plan, rx)) => (tx, Some((plan, rx))),
+            None => (self.spawn_driver(&meta, false)?, None),
+        };
         let id = meta.id;
         let extra = meta.extra_projects.clone();
         let mut state = SessionState::new(meta);
@@ -1090,7 +1116,159 @@ impl Hub {
         if let Some(text) = prompt.filter(|p| !p.trim().is_empty()) {
             let _ = tx.send(SessionCommand::Prompt { text, attachments: vec![], delivery: Delivery::Normal });
         }
+        if let Some((plan, rx)) = pending {
+            self.make_worktree(id, project, plan, rx);
+        }
         Ok(id)
+    }
+
+    /// Make a new chat's worktree in the background, then start its agent there and hand it
+    /// everything sent to the chat meanwhile (`waiting`). A failure ends the chat with a notice.
+    fn make_worktree(&self, id: SessionId, repo: PathBuf, plan: mothr_git::worktree::Plan, mut waiting: mpsc::UnboundedReceiver<SessionCommand>) {
+        let Some(hub) = self.me.upgrade() else { return };
+        self.rt.spawn(async move {
+            let made = {
+                let (repo, plan) = (repo.clone(), plan.clone());
+                tokio::task::spawn_blocking(move || mothr_git::worktree::create(&repo, &plan)).await.map_err(anyhow::Error::from).and_then(|r| r)
+            };
+            let started = made.and_then(|copied| {
+                if !copied.is_empty() {
+                    tracing::info!("copied {} .worktreeinclude entries into {}", copied.len(), plan.path.display());
+                }
+                let meta = hub.state.read().session(id).map(|s| s.meta.clone());
+                let Some(mut meta) = meta else {
+                    // The chat was deleted meanwhile: there is nobody to use it.
+                    let _ = mothr_git::worktree::remove(&repo, &plan.path, &plan.branch, true, true);
+                    return Ok(None);
+                };
+                if let Some(w) = meta.worktree.as_mut() {
+                    w.creating = false;
+                }
+                hub.spawn_driver(&meta, false).map(Some)
+            });
+            match started {
+                Ok(None) => {}
+                Ok(Some(tx)) => {
+                    let _ = hub.update_meta(id, |m| {
+                        if let Some(w) = m.worktree.as_mut() {
+                            w.creating = false;
+                        }
+                    });
+                    {
+                        // Hand over what arrived so far, and make the driver the one to send to.
+                        let mut st = hub.state.write();
+                        while let Ok(c) = waiting.try_recv() {
+                            let _ = tx.send(c);
+                        }
+                        st.drivers.insert(id, tx.clone());
+                    }
+                    // Whatever was sent to the placeholder just before it was replaced.
+                    tokio::spawn(async move {
+                        while let Some(c) = waiting.recv().await {
+                            let _ = tx.send(c);
+                        }
+                    });
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_dir(&plan.path);
+                    hub.state.write().drivers.remove(&id);
+                    let _ = hub.update_meta(id, |m| {
+                        if let Some(w) = m.worktree.as_mut() {
+                            w.creating = false;
+                            w.removed = true;
+                        }
+                    });
+                    hub.on_session_event(
+                        id,
+                        SessionEvent::Upsert { entry: Entry::Notice { id: new_entry_id(), level: NoticeLevel::Error, text: format!("Couldn't create the worktree: {e}") } },
+                    );
+                    hub.on_session_event(id, SessionEvent::Status { status: SessionStatus::Error("Couldn't create the worktree".into()) });
+                }
+            }
+        });
+    }
+
+    /// Forget worktrees whose folder is gone, in the repos chats made them in.
+    fn prune_worktrees(&self) {
+        let repos: HashSet<PathBuf> = self.state.read().sessions.iter().filter(|s| s.meta.worktree.as_ref().is_some_and(|w| !w.removed)).map(|s| s.meta.project.clone()).collect();
+        if repos.is_empty() {
+            return;
+        }
+        self.rt.spawn_blocking(move || {
+            for repo in repos {
+                if repo.is_dir()
+                    && let Err(e) = mothr_git::worktree::prune(&repo)
+                {
+                    tracing::warn!("pruning the worktrees of {}: {e:#}", repo.display());
+                }
+            }
+        });
+    }
+
+    /// What removing the chat's worktree would lose.
+    fn chat_worktree_status(&self, id: SessionId) -> anyhow::Result<WorktreeStatus> {
+        let meta = self.state.read().session(id).map(|s| s.meta.clone()).ok_or_else(|| anyhow::anyhow!("no such session"))?;
+        let w = meta.worktree.filter(|w| !w.creating).ok_or_else(|| anyhow::anyhow!("This chat has no worktree"))?;
+        Ok(mothr_git::worktree::status(&meta.project, &w.path, &w.branch))
+    }
+
+    /// Remove a chat's worktree (and its branch when asked) after stopping the agent running in
+    /// it. Without `force`, stops at work that would be lost. The chat stays, read-only.
+    fn remove_worktree(&self, id: SessionId, delete_branch: bool, force: bool) -> anyhow::Result<()> {
+        let meta = self.state.read().session(id).map(|s| s.meta.clone()).ok_or_else(|| anyhow::anyhow!("no such session"))?;
+        anyhow::ensure!(meta.parent.is_none(), "Subagents work in their orchestrator's worktree");
+        let w = meta.worktree.clone().filter(|w| !w.removed).ok_or_else(|| anyhow::anyhow!("This chat has no worktree"))?;
+        anyhow::ensure!(!w.creating, "The worktree is still being made");
+        if !force {
+            let s = mothr_git::worktree::status(&meta.project, &w.path, &w.branch);
+            let lost = if delete_branch { s.describe() } else { WorktreeStatus { unmerged: 0, ..s }.describe() };
+            if let Some(what) = lost {
+                anyhow::bail!("The worktree has {what}");
+            }
+        }
+        let hub = self.me.upgrade().ok_or_else(|| anyhow::anyhow!("hub is shutting down"))?;
+        self.rt.spawn(async move {
+            // Nothing may run in the folder while it goes: stop the agent and the terminal.
+            let tx = hub.state.read().drivers.get(&id).cloned();
+            if let Some(tx) = tx {
+                let _ = tx.send(SessionCommand::Shutdown);
+                for _ in 0..160 {
+                    if !hub.state.read().drivers.contains_key(&id) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+            if hub.terminals.close(id) {
+                hub.broadcast(HubEvent::TerminalClosed { id });
+            }
+            let (repo, path, branch) = (meta.project.clone(), w.path.clone(), w.branch.clone());
+            let mut result = Ok(());
+            // The agent may still be letting go of its files.
+            for attempt in 0..4 {
+                if attempt > 0 {
+                    tokio::time::sleep(Duration::from_millis(700)).await;
+                }
+                let (repo, path, branch) = (repo.clone(), path.clone(), branch.clone());
+                result = tokio::task::spawn_blocking(move || mothr_git::worktree::remove(&repo, &path, &branch, delete_branch, force)).await.map_err(anyhow::Error::from).and_then(|r| r);
+                if result.is_ok() {
+                    break;
+                }
+            }
+            match result {
+                Ok(()) => {
+                    let _ = hub.update_meta(id, |m| {
+                        if let Some(w) = m.worktree.as_mut() {
+                            w.removed = true;
+                        }
+                    });
+                    let text = if delete_branch { format!("Removed the worktree and the branch {}", w.branch) } else { format!("Removed the worktree; the branch {} is kept", w.branch) };
+                    hub.broadcast(HubEvent::Toast { level: NoticeLevel::Info, text });
+                }
+                Err(e) => hub.broadcast(HubEvent::Toast { level: NoticeLevel::Error, text: format!("Couldn't remove the worktree: {e}") }),
+            }
+        });
+        Ok(())
     }
 
     /// Change the context window of a running chat. Agents fix it when they start, so the
@@ -1401,8 +1579,8 @@ impl HubApi for Hub {
 
     fn dispatch(&self, command: AppCommand) -> anyhow::Result<Option<SessionId>> {
         match command {
-            AppCommand::NewSession { agent, kind, project, mode, model, effort, context, prompt, workspace, extra_projects } => {
-                let id = self.create_session(agent, kind, project, mode, model, effort, context, prompt, workspace, extra_projects)?;
+            AppCommand::NewSession { agent, kind, project, mode, model, effort, context, prompt, workspace, extra_projects, worktree } => {
+                let id = self.create_session(agent, kind, project, mode, model, effort, context, prompt, workspace, extra_projects, worktree)?;
                 // The mode the chat started in, which the agent may have mapped from the one asked for.
                 if let Some(mode) = self.state.read().session(id).map(|s| s.meta.permission_mode) {
                     self.remember_mode(agent, mode);
@@ -1531,6 +1709,7 @@ impl HubApi for Hub {
                 }
                 self.broadcast(HubEvent::SessionRemoved { id });
             }
+            AppCommand::RemoveWorktree { id, delete_branch, force } => self.remove_worktree(id, delete_branch, force)?,
             AppCommand::PinProject { path, pinned } => {
                 self.projects.set_pinned(&path, pinned);
                 self.broadcast_projects();
@@ -1586,6 +1765,10 @@ impl HubApi for Hub {
 
     fn search_projects(&self, query: &str, limit: usize) -> Vec<ProjectHit> {
         self.projects.search(query, limit)
+    }
+
+    fn worktree_status(&self, id: SessionId) -> anyhow::Result<WorktreeStatus> {
+        self.chat_worktree_status(id)
     }
 
     fn list_dir(&self, project: &std::path::Path, dir: &str) -> anyhow::Result<DirListing> {
