@@ -84,7 +84,7 @@ pub fn macos_dmg_asset(version: &semver::Version, arch: &str) -> String {
 }
 
 /// This build's macOS architecture as release assets name it: `arm64` (Apple silicon) or `x64`
-/// (Intel).
+/// (Intel, built from source only: releases stopped shipping it after 0.4.0).
 pub fn macos_arch() -> &'static str {
     if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" }
 }
@@ -262,7 +262,7 @@ mod tests {
         assert_eq!(windows_asset(&v), "mothr_1.2.3_windows_x64.zip");
         assert_eq!(windows_setup_asset(&v), "mothr_1.2.3_windows_x64_setup.exe");
         assert_eq!(macos_asset(&v, "arm64"), "mothr_1.2.3_macos_arm64.tar.gz");
-        assert_eq!(macos_dmg_asset(&v, "x64"), "mothr_1.2.3_macos_x64.dmg");
+        assert_eq!(macos_dmg_asset(&v, "arm64"), "mothr_1.2.3_macos_arm64.dmg");
         assert_eq!(android_asset(&v, "arm64-v8a"), "mothr_1.2.3_android_arm64-v8a.apk");
     }
 }

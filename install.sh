@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install Mothr on Linux (x86_64) or macOS (Apple silicon or Intel, macOS 11 or later).
+# Install Mothr on Linux (x86_64) or macOS (Apple silicon, macOS 11 or later).
 #
 #   curl -fsSL https://raw.githubusercontent.com/evolvedmesh/mothr/main/install.sh | bash
 #
@@ -117,7 +117,7 @@ main() {
 
 usage() {
     cat <<'USAGE'
-Install Mothr on Linux (x86_64) or macOS (Apple silicon or Intel), for the current user.
+Install Mothr on Linux (x86_64) or macOS (Apple silicon), for the current user.
 
   curl -fsSL https://raw.githubusercontent.com/evolvedmesh/mothr/main/install.sh | bash
   curl -fsSL https://raw.githubusercontent.com/evolvedmesh/mothr/main/install.sh | bash -s -- [options]
@@ -136,8 +136,8 @@ USAGE
 say() { printf '%s\n' "$*"; }
 die() { printf 'mothr install: %s\n' "$*" >&2; exit 1; }
 
-# Sets PLATFORM to the release build for this machine, as asset names spell it: linux_x64,
-# macos_arm64 or macos_x64.
+# Sets PLATFORM to the release build for this machine, as asset names spell it: linux_x64 or
+# macos_arm64. Intel Macs aren't released for (the last build for them was 0.4.0).
 detect_platform() {
     local arch
     arch="$(uname -m)"
@@ -153,7 +153,7 @@ detect_platform() {
         fi
         case "$arch" in
             arm64|aarch64) PLATFORM=macos_arm64 ;;
-            x86_64) PLATFORM=macos_x64 ;;
+            x86_64) die "Mothr is released for Apple silicon Macs only; this Mac has an Intel processor." ;;
             *) die "Mothr isn't released for this Mac ($arch)." ;;
         esac
     else
@@ -168,7 +168,6 @@ platform_label() {
     case "$1" in
         linux_x64) echo "Linux x86_64" ;;
         macos_arm64) echo "macOS on Apple silicon" ;;
-        macos_x64) echo "macOS on Intel" ;;
         *) echo "$1" ;;
     esac
 }

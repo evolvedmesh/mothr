@@ -6,8 +6,8 @@ over its machine protocol and never shows the agent's terminal UI. A companion A
 web client let you follow and answer your chats from your phone.
 
 Built in Rust with [GPUI](https://gpui.rs) via [`gpui-kit`](https://gpui-kit.com). Mothr is
-released for Linux (x86_64, X11 and Wayland), macOS (11 Big Sur and later, Apple silicon and
-Intel), Windows (x64, 10 version 1903 and later) and Android. Dark and light themes follow your system live, and
+released for Linux (x86_64, X11 and Wayland), macOS (11 Big Sur and later, Apple silicon),
+Windows (x64, 10 version 1903 and later) and Android. Dark and light themes follow your system live, and
 the interface size can be set from 100% to 145% for high-resolution screens. The visual
 language is documented in [DESIGN.md](DESIGN.md); type is set in Geist, which is bundled with
 the app.
@@ -17,7 +17,7 @@ the app.
 | Platform | How | Updates |
 | --- | --- | --- |
 | **Linux** (x86_64) | the install script below | automatic, in the app |
-| **macOS** (Apple silicon, Intel) | the same install script, or the disk image from the [latest release](https://github.com/evolvedmesh/mothr/releases/latest) | automatic, in the app |
+| **macOS** (Apple silicon) | the same install script, or the disk image from the [latest release](https://github.com/evolvedmesh/mothr/releases/latest) | automatic, in the app |
 | **Windows** (x64) | installer from the [latest release](https://github.com/evolvedmesh/mothr/releases/latest) | automatic, in the app |
 | **Android** phone app | APK from the [latest release](https://github.com/evolvedmesh/mothr/releases/latest) | in the app |
 | iOS | not released yet | — |
@@ -37,8 +37,8 @@ without `sudo`:
 
 - **Linux:** the app in `~/.local/lib/mothr`, one folder per version, and a Mothr entry with its
   icon in your application menu: search for "Mothr" in your desktop's launcher
-- **macOS:** `Mothr.app` in `~/Applications` (the build for Apple silicon or Intel, whichever
-  the Mac is): search for "Mothr" in Spotlight or find it in Launchpad, right after installing
+- **macOS:** `Mothr.app` in `~/Applications` (Apple silicon; Intel Macs aren't released for,
+  0.4.0 was the last build for them): search for "Mothr" in Spotlight or find it in Launchpad, right after installing
 - on both, the `mothr` command in `~/.local/bin`
 
 The download is checked against the release's `SHA256SUMS` before anything is installed. To
@@ -91,8 +91,7 @@ Chats and settings stay in `~/.config/mothr` and `~/.local/share/mothr` on Linux
 installed this way doesn't update itself; Settings → Updates tells you when there's a new
 version.
 
-**Disk image (macOS).** Download `mothr_<version>_macos_arm64.dmg` (Apple silicon) or
-`mothr_<version>_macos_x64.dmg` (Intel) from the
+**Disk image (macOS).** Download `mothr_<version>_macos_arm64.dmg` from the
 [latest release](https://github.com/evolvedmesh/mothr/releases/latest), open it and drag Mothr
 to Applications. Mothr isn't notarized by Apple yet, so the first time you open a copy
 downloaded in a browser, macOS says it can't check it: open System Settings → Privacy &
@@ -472,8 +471,8 @@ The installer is built from `apps/desktop/windows/mothr.iss` with Inno Setup:
 The `release` agent skill has the Wine recipe and its gaps.
 
 macOS builds with Xcode (its `metal` tool compiles GPUI's shaders) and stable Rust:
-`cargo build --release -p mothr-app`; add `--target x86_64-apple-darwin` on Apple silicon for
-an Intel build. `apps/desktop/macos/bundle.sh <x.y.z> <arm64|x64> <binary>` wraps the binary
+`cargo build --release -p mothr-app`. Releases are built for Apple silicon only; an Intel build
+(`--target x86_64-apple-darwin`) still compiles from source. `apps/desktop/macos/bundle.sh <x.y.z> <arm64|x64> <binary>` wraps the binary
 into `Mothr.app`, the release tarball and the disk image.
 
 ### Releases
@@ -491,7 +490,7 @@ same route from `main` (`hotfix/<x.y.z>`). Every night, `.github/workflows/night
 Releases attach the Linux x64 desktop
 build (`mothr_<version>_linux_x64.tar.gz`), the Windows x64 build
 (`mothr_<version>_windows_x64_setup.exe`, and the same app as a portable `.zip`), the macOS
-builds for Apple silicon and Intel (`mothr_<version>_macos_<arm64|x64>.tar.gz` and `.dmg`) and the
+build for Apple silicon (`mothr_<version>_macos_arm64.tar.gz` and `.dmg`) and the
 R8-optimized Android APK
 (`mothr_<version>_android_arm64-v8a.apk`) plus `SHA256SUMS`, which `install.sh` and both in-app
 updaters (`crates/mothr-update`) check every download against, and `main` is merged back into

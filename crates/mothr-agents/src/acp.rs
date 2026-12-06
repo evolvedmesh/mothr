@@ -70,6 +70,10 @@ struct Driver {
     settling: usize,
     /// Prompts waiting for those switches.
     held: Vec<SessionCommand>,
+    /// Model switches sent and not answered yet.
+    model_switches: usize,
+    /// An effort change waiting for those model switches (already counted in `settling`).
+    effort_after_switch: Option<String>,
     /// The `thought_level` config option (reasoning effort), when the agent has one.
     effort_config_id: Option<String>,
     /// Effort the session runs with now (the agent's choice until the user picks one).
@@ -210,6 +214,8 @@ pub async fn run(
         current_model: None,
         settling: 0,
         held: vec![],
+        model_switches: 0,
+        effort_after_switch: None,
         effort_config_id: None,
         effort: None,
         segment: None,
@@ -466,6 +472,7 @@ impl Driver {
             SessionCommand::SetMode { mode } => self.apply_mode(mode),
             SessionCommand::SetModel { model } => {
                 self.settling += 1;
+                self.model_switches += 1;
                 if let Some(cfg) = self.model_config_id.clone() {
                     self.call(
                         "session/set_config_option",
@@ -477,6 +484,15 @@ impl Driver {
                 }
             }
             SessionCommand::SetEffort { effort } => match self.effort_config_id.clone() {
+                // Copilot sets the effort on the model it has loaded, and runs requests
+                // concurrently: sent while a model switch is in flight (as at startup, where
+                // the model is pinned first) it can land first and be refused ("This model does
+                // not support reasoning_effort configuration"). So it waits for the switch.
+                Some(_) if self.model_switches > 0 => {
+                    if self.effort_after_switch.replace(effort).is_none() {
+                        self.settling += 1;
+                    }
+                }
                 Some(cfg) => {
                     self.settling += 1;
                     self.call("session/set_config_option", json!({"sessionId": self.sid(), "configId": cfg, "value": effort}), Call::SetEffort(effort));
@@ -822,6 +838,21 @@ impl Driver {
                         self.em.emit(SessionEvent::Model { model: m });
                     }
                 }
+                self.model_switches = self.model_switches.saturating_sub(1);
+                if self.model_switches == 0
+                    && let Some(effort) = self.effort_after_switch.take() {
+                        // Its place in `settling` was taken when it was held.
+                        match self.effort_config_id.clone() {
+                            Some(cfg) => {
+                                self.call(
+                                    "session/set_config_option",
+                                    json!({"sessionId": self.sid(), "configId": cfg, "value": effort}),
+                                    Call::SetEffort(effort),
+                                );
+                            }
+                            None => self.settled(),
+                        }
+                    }
                 self.settled();
             }
         }

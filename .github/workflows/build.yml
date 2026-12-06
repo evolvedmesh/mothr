@@ -7,9 +7,9 @@ name: Build (Linux x64, Windows x64, macOS, Android)
 #   mothr_<version>_linux_x64.tar.gz       the desktop app for Linux
 #   mothr_<version>_windows_x64_setup.exe  the Windows installer (per user, updates itself)
 #   mothr_<version>_windows_x64.zip        the same app, portable; installed copies update from it
-#   mothr_<version>_macos_<arch>.tar.gz    Mothr.app for macOS (arm64: Apple silicon, x64: Intel);
+#   mothr_<version>_macos_arm64.tar.gz     Mothr.app for macOS on Apple silicon (no Intel build);
 #                                          install.sh and installed copies install from it
-#   mothr_<version>_macos_<arch>.dmg       the same app on a disk image, to drag to Applications
+#   mothr_<version>_macos_arm64.dmg        the same app on a disk image, to drag to Applications
 #   mothr_<version>_android_arm64-v8a.apk  the companion phone app (R8-optimized)
 #
 # Secrets (pass them with `secrets: inherit`):
@@ -143,8 +143,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Built on macOS: GPUI compiles its Metal shaders with Xcode's `metal` tool. Both architectures
-  # build on the Apple silicon image; x64 is cross-compiled. apps/desktop/macos/bundle.sh makes
+  # Built on macOS: GPUI compiles its Metal shaders with Xcode's `metal` tool. Apple silicon only:
+  # Intel Macs aren't released for (0.4.1 dropped them). apps/desktop/macos/bundle.sh makes
   # Mothr.app (signed ad hoc, not notarized), the tarball and the disk image. Installed copies
   # update from the tarball, so keep its name and shape.
   macos:
@@ -154,8 +154,6 @@ jobs:
         include:
           - arch: arm64
             target: aarch64-apple-darwin
-          - arch: x64
-            target: x86_64-apple-darwin
     env:
       # Same as LSMinimumSystemVersion in apps/desktop/macos/Info.plist and install.sh's check.
       MACOSX_DEPLOYMENT_TARGET: "11.0"
