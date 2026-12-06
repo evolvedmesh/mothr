@@ -27,6 +27,13 @@ In a git repo the new-chat screen has a *This checkout* / *New worktree* chip (`
 the choice is remembered per repo on the phone). A chat in its own worktree shows its branch in the
 chat list and header (`ChatSummary.worktree`). Removing a worktree is done from the desktop or the web client.
 
+A chat's pull request shows in its header (`ChatSummary.pr`). The pull request button opens a sheet
+(`PrSheet.kt`) over `prPanel`/`prDraft`: commit, start a branch, push, create the pull request, read
+its checks and review comments, *Fix failing checks*, *Send to the agent* for ticked comments, and
+merge (`commitChanges`, `startBranch`, `pushBranch`, `createPr`, `mergePr`, `fixFailingChecks`,
+`sendReviewComments`, `draftPrText`, `refreshPr`). The desktop does the work. Removing the worktree
+or switching the checkout back after a merge is done on the desktop or the web client.
+
 ## Background and notifications
 
 When an agent stops to ask for a permission or to ask a question, the phone notifies you, even

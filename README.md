@@ -247,6 +247,22 @@ background so they're ready to install.
   the desktop's new-chat box (the box remembers your last pick); the web client and the phone
   remember the choice per repo. Branches keep the name they were made with when a chat is
   retitled.
+- **From a chat to a merged pull request.** A chat in a git repo has a pull request button in
+  its header (and a chip, `#12 open` with a dot for its checks, once it has one). Its panel walks
+  the steps: *Commit…* (everything changed in the chat's checkout; *Write message* has a small
+  Claude model draft it from the diff, so it needs Claude Code installed), *Start a branch…*
+  when the chat is on the repo's main branch, *Push* (`git push -u origin <branch>`) and *Create
+  pull request…* (title and description drafted from the commits and diff, or from
+  `.github/pull_request_template.md`; the base branch defaults to where a worktree chat started
+  or the repo's main branch; a draft switch). The chat keeps its pull request. While a chat with an
+  open one is running or on screen, Mothr reads its checks, review decision and review comments
+  through `gh` every 20 to 60 seconds. *Fix failing checks* sends the agent the failing checks and the
+  end of their logs, and *Send to the agent* sends the ticked review comments (file, line, text),
+  each as a normal message from you (queued while the agent works); nothing is ever sent on its
+  own. *Merge…* offers squash, merge commit or rebase, only what the repo allows, and asks first;
+  after a merge the panel offers to remove the worktree, or to switch the checkout back to the
+  base branch. Everything needs `gh` signed in (the panel shows the sign-in help otherwise);
+  the web client and the phone have the same panel.
 - **Resume any agent's chats.** "Resume a chat" under the new-chat box (`Ctrl+Shift+R`)
   lists the conversations every installed agent keeps on its own, newest first, with search
   and an agent filter. They include ones started in the agent's CLI, another app, or a Mothr

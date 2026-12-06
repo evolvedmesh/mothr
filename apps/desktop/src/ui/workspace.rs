@@ -134,6 +134,7 @@ pub struct Workspace {
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     _ticker: Task<()>,
+    _pr_watch: Task<()>,
 }
 
 impl Workspace {
@@ -251,6 +252,18 @@ impl Workspace {
                 }
             }
         });
+        // The chats on screen keep their checkout and pull request read: the hub only watches
+        // what a view keeps asking about.
+        let pr_watch = cx.spawn(async move |this, cx| {
+            // The first look waits for the window to settle on a chat.
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            loop {
+                if this.update(cx, |this, cx| this.refresh_pull_requests(cx)).is_err() {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_secs(45)).await;
+            }
+        });
         let focus = cx.focus_handle();
         let pref = store.read(cx).hub.settings().theme;
         theme::apply_preference(pref, window, cx);
@@ -290,6 +303,7 @@ impl Workspace {
             focus,
             _subs: subs,
             _ticker: ticker,
+            _pr_watch: pr_watch,
         };
         let home = this.home.clone();
         window.defer(cx, move |window, cx| home.update(cx, |h, cx| h.focus(window, cx)));
@@ -752,6 +766,17 @@ impl Workspace {
         }
     }
 
+    /// Ask the hub to read the checkout and pull request of the chats on screen.
+    fn refresh_pull_requests(&self, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        for id in self.visible_chats() {
+            let Some(m) = store.session(id).map(|s| &s.meta) else { continue };
+            if m.parent.is_none() && !m.general && m.kind == SessionKind::Chat && m.cwd().join(".git").exists() {
+                let _ = store.hub.dispatch(AppCommand::PrRefresh { id });
+            }
+        }
+    }
+
     /// The chat view for `id`, made the first time.
     fn ensure_chat(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
         if self.chats.contains_key(&id) {
@@ -1131,6 +1156,14 @@ impl Workspace {
                 let id = this.store.read(cx).sessions.iter().rev().find(|s| s.meta.parent.is_none()).map(|s| s.meta.id);
                 if let Some(id) = id {
                     this.open_session(id, window, cx);
+                }
+            }
+            // MOTHR_OPEN=pr:commit|pr:branch|pr:create|pr:merge: the latest chat with that form open.
+            Some(form) if form.starts_with("pr:") => {
+                let id = this.store.read(cx).sessions.iter().rev().find(|s| s.meta.parent.is_none()).map(|s| s.meta.id);
+                if let Some(id) = id {
+                    this.open_session(id, window, cx);
+                    super::pr::dev_form(&form[3..], this.store.clone(), id, window, cx);
                 }
             }
             _ => {}

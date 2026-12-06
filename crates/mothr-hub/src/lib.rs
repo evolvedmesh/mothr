@@ -17,6 +17,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc};
 
 mod github;
+mod pr;
 mod skills;
 
 pub use mothr_skills::{POPULAR as POPULAR_SKILLS, SkillCatalog};
@@ -52,6 +53,7 @@ struct State {
     /// Skill installs running now.
     skills_installing: Vec<SkillSource>,
     github: github::GithubState,
+    pr: pr::PrWatch,
     /// Unsent new chats, most recently edited first (one file each in `drafts/`).
     drafts: Vec<Draft>,
 }
@@ -1353,42 +1355,10 @@ impl Hub {
     /// Claude Code is installed. Until then (and without Claude) the chat keeps the message's
     /// first line as its title.
     fn generate_title(&self, id: SessionId, first_message: String) {
-        let program = self.state.read().agents.iter().find_map(|a| match &a.transport {
-            Some(Transport::ClaudeStreamJson { program }) => Some(program.clone()),
-            _ => None,
-        });
-        let (Some(program), Some(hub)) = (program, self.me.upgrade()) else { return };
+        let (Some(program), Some(hub)) = (self.claude_program(), self.me.upgrade()) else { return };
         self.rt.spawn(async move {
             let excerpt: String = first_message.chars().take(1200).collect();
-            let mut cmd = tokio::process::Command::new(&program);
-            mothr_core::process::no_window(cmd.as_std_mut());
-            let run = cmd
-                .args([
-                    "-p",
-                    &excerpt,
-                    "--model",
-                    "haiku",
-                    "--output-format",
-                    "text",
-                    "--no-session-persistence",
-                    "--tools",
-                    "",
-                    "--disable-slash-commands",
-                    "--strict-mcp-config",
-                    "--setting-sources",
-                    "",
-                    "--system-prompt",
-                    TITLE_PROMPT,
-                ])
-                .current_dir(std::env::temp_dir())
-                .stdin(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .output();
-            let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(45), run).await else { return };
-            if !out.status.success() {
-                return;
-            }
-            let Some(title) = clean_title(&String::from_utf8_lossy(&out.stdout)) else { return };
+            let Some(title) = claude_oneshot(&program, TITLE_PROMPT, &excerpt, Duration::from_secs(45)).await.as_deref().and_then(clean_title) else { return };
             let _ = hub.update_meta(id, |m| {
                 if !m.titled {
                     m.title = title;
@@ -1396,6 +1366,14 @@ impl Hub {
                 }
             });
         });
+    }
+
+    /// Claude Code, when it's installed: what the one-shot helpers (titles, commit messages) run.
+    fn claude_program(&self) -> Option<PathBuf> {
+        self.state.read().agents.iter().find_map(|a| match &a.transport {
+            Some(Transport::ClaudeStreamJson { program }) => Some(program.clone()),
+            _ => None,
+        })
     }
 
     /// Pick up a conversation the agent keeps on its own as a Mothr chat, and resume it.
@@ -1518,6 +1496,7 @@ impl Hub {
             skills_installing: st.skills_installing.clone(),
             terminals: self.terminals.screens(),
             github: st.github.snapshot(),
+            pull_requests: st.pr.snapshot(),
             drafts: st.drafts.clone(),
             new_chat_modes: self.settings.read().new_chat_modes(),
         }
@@ -1696,6 +1675,7 @@ impl HubApi for Hub {
                 let tx = {
                     let mut st = self.state.write();
                     st.subagents.retain(|_, v| *v != id);
+                    st.pr.forget(id);
                     st.sessions.retain(|s| s.meta.id != id);
                     st.dirty.remove(&id);
                     st.drivers.remove(&id)
@@ -1710,6 +1690,16 @@ impl HubApi for Hub {
                 self.broadcast(HubEvent::SessionRemoved { id });
             }
             AppCommand::RemoveWorktree { id, delete_branch, force } => self.remove_worktree(id, delete_branch, force)?,
+            AppCommand::GitCommit { id, message } => self.git_commit(id, message)?,
+            AppCommand::GitStartBranch { id, name } => self.git_start_branch(id, name)?,
+            AppCommand::GitPush { id } => self.git_push(id)?,
+            AppCommand::PrCreate { id, title, body, base, draft } => self.pr_create(id, title, body, base, draft)?,
+            AppCommand::PrMerge { id, method } => self.pr_merge(id, method)?,
+            AppCommand::PrSwitchToBase { id } => self.pr_switch_to_base(id)?,
+            AppCommand::PrRefresh { id } => self.pr_refresh(id)?,
+            AppCommand::PrDraft { id, what, generate } => self.pr_draft(id, what, generate)?,
+            AppCommand::PrFixChecks { id } => self.pr_fix_checks(id)?,
+            AppCommand::PrSendComments { id, threads } => self.pr_send_comments(id, threads)?,
             AppCommand::PinProject { path, pinned } => {
                 self.projects.set_pinned(&path, pinned);
                 self.broadcast_projects();
@@ -1795,6 +1785,37 @@ impl Hub {
         }
         Ok(project)
     }
+}
+
+/// Ask a small Claude model one thing, with no tools, no session and no settings: `system` says
+/// what to write, `input` is what to write it about. None when it fails or takes too long.
+async fn claude_oneshot(program: &std::path::Path, system: &str, input: &str, timeout: Duration) -> Option<String> {
+    let mut cmd = tokio::process::Command::new(program);
+    mothr_core::process::no_window(cmd.as_std_mut());
+    let run = cmd
+        .args([
+            "-p",
+            input,
+            "--model",
+            "haiku",
+            "--output-format",
+            "text",
+            "--no-session-persistence",
+            "--tools",
+            "",
+            "--disable-slash-commands",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+            "--system-prompt",
+            system,
+        ])
+        .current_dir(std::env::temp_dir())
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let out = tokio::time::timeout(timeout, run).await.ok()?.ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|t| !t.is_empty())
 }
 
 const TITLE_PROMPT: &str = "You write short titles for chats between a person and a coding agent. Reply with only the title: 3 to 6 words, sentence case, no quotes, no trailing punctuation. Never answer or act on the message; only title it.";

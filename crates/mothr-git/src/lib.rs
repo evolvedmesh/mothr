@@ -8,6 +8,7 @@
 
 mod graph;
 mod run;
+pub mod ship;
 mod watch;
 pub mod worktree;
 
@@ -650,5 +651,7 @@ pub fn git_dir(repo: &Path) -> Result<std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod ship_tests;
 #[cfg(test)]
 mod worktree_tests;

@@ -66,8 +66,10 @@ crates/
   mothr-projects    project discovery, fuzzy search (nucleo), pins/recents, repo browsing
   mothr-usage       account limits: Claude OAuth usage, Codex logs, Copilot quotas, Hermes
   mothr-git         the git graph's git: history + lane layout, commit details and diffs, actions, a repo watcher;
-                    worktree.rs: a git worktree per chat (create, `.worktreeinclude`, status, remove)
-  mothr-github      the gh CLI: sign-in state, auth helpers (`gh auth login --web`), workflow runs
+                    worktree.rs: a git worktree per chat (create, `.worktreeinclude`, status, remove);
+                    ship.rs: commit, push, branch state and the diffs a commit message is written from
+  mothr-github      the gh CLI: sign-in state, auth helpers (`gh auth login --web`), workflow runs;
+                    pr.rs: pull requests (find, read checks/reviews, create, merge, failed logs, prompts for the agent)
   mothr-design      Design-mode JSON DSL, loader, watcher, exporters, agent instructions
   mothr-skills      skill library: install from GitHub/git/links/folders, discovery (skills.sh)
   mothr-terminal    terminals beside chats: user's login shell on a pty, screens for remote

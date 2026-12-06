@@ -1,0 +1,879 @@
+//! A chat's pull request in the desktop app: the chip in its header, the panel behind it (what
+//! stands between the chat's edits and a merge, its checks and review comments) and the small
+//! forms to commit, start a branch, open the pull request and merge it.
+
+use super::github::{PULL_REQUESTS, connect_body};
+use super::kit::*;
+use super::tokens::{self, sz};
+use crate::store::{Store, StoreEvent};
+use gpui_kit::component::{
+    Disableable as _, Sizable as _, WindowExt as _,
+    button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
+    dialog::DialogContent,
+    h_flex,
+    input::{Input, InputState, Textarea, TextareaState},
+    popover::Popover,
+    switch::Switch,
+    v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use mothr_core::*;
+use std::collections::{HashMap, HashSet};
+
+// ---------------------------------------------------------------------- what the user ticked
+
+/// The review threads ticked to send, per chat. Until the user ticks something, the open ones
+/// count as ticked.
+#[derive(Default)]
+struct Picks(HashMap<SessionId, (bool, HashSet<String>)>);
+
+impl Global for Picks {}
+
+fn picked(cx: &App, id: SessionId, pr: &PrDetails) -> HashSet<String> {
+    match cx.try_global::<Picks>().and_then(|p| p.0.get(&id)) {
+        Some((true, ids)) => ids.iter().filter(|i| pr.threads.iter().any(|t| &t.id == *i)).cloned().collect(),
+        _ => pr.open_threads().map(|t| t.id.clone()).collect(),
+    }
+}
+
+fn toggle_pick(cx: &mut App, id: SessionId, pr: &PrDetails, thread: &str) {
+    let mut ids = picked(cx, id, pr);
+    if !ids.remove(thread) {
+        ids.insert(thread.to_string());
+    }
+    if !cx.has_global::<Picks>() {
+        cx.set_global(Picks::default());
+    }
+    cx.global_mut::<Picks>().0.insert(id, (true, ids));
+}
+
+// ---------------------------------------------------------------------- colors and wording
+
+fn state_color(state: PrState, pal: &tokens::Palette) -> Hsla {
+    match state {
+        PrState::Open => pal.success,
+        PrState::Draft => pal.text_faint,
+        PrState::Merged => pal.brand,
+        PrState::Closed => pal.danger,
+    }
+}
+
+fn state_icon(state: PrState) -> &'static str {
+    match state {
+        PrState::Open => "git-pull-request",
+        PrState::Draft => "git-pull-request-draft",
+        PrState::Merged => "git-merge",
+        PrState::Closed => "git-pull-request-closed",
+    }
+}
+
+fn checks_color(state: ChecksState, pal: &tokens::Palette) -> Option<Hsla> {
+    match state {
+        ChecksState::None => None,
+        ChecksState::Pending => Some(pal.warning),
+        ChecksState::Passing => Some(pal.success),
+        ChecksState::Failing => Some(pal.danger),
+    }
+}
+
+fn check_color(state: CheckState, pal: &tokens::Palette) -> Hsla {
+    match state {
+        CheckState::Passing => pal.success,
+        CheckState::Failing => pal.danger,
+        CheckState::Pending => pal.warning,
+        CheckState::Skipped => pal.text_faint,
+    }
+}
+
+fn check_icon(state: CheckState, pal: &tokens::Palette) -> AnyElement {
+    let color = check_color(state, pal);
+    match state {
+        CheckState::Passing => icon("circle-check").size(sz(15.)).text_color(color).into_any_element(),
+        CheckState::Failing => icon("circle-x").size(sz(15.)).text_color(color).into_any_element(),
+        CheckState::Pending => div().size(sz(15.)).flex().items_center().justify_center().child(pulse_dot("pr-check-pulse", color)).into_any_element(),
+        CheckState::Skipped => icon("circle-slash").size(sz(15.)).text_color(color).into_any_element(),
+    }
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+// ---------------------------------------------------------------------- header triggers
+
+/// The quiet chip in a chat's header: #number, state and checks. Opens the panel.
+pub fn chip(store: Entity<Store>, id: SessionId, pr: &PullRequest, anchor: Anchor, cx: &App) -> AnyElement {
+    let pal = tokens::p(cx);
+    let tint = checks_color(pr.checks, &pal).filter(|_| pr.state.is_live());
+    let tip = if pr.state.is_live() { format!("Pull request #{} · {} · {}", pr.number, pr.state.label().to_lowercase(), pr.checks.label().to_lowercase()) } else { format!("Pull request #{} · {}", pr.number, pr.state.label().to_lowercase()) };
+    let trigger = Button::new("pr-chip").ghost().small().h(sz(20.)).tooltip(tip).child(
+        h_flex()
+            .gap(sz(5.))
+            .items_center()
+            .text_size(sz(tokens::text::XS))
+            .child(icon(state_icon(pr.state)).size(sz(12.)).text_color(state_color(pr.state, &pal)))
+            .child(div().text_color(pal.text_muted).child(format!("#{}", pr.number)))
+            .child(div().text_color(pal.text_faint).child(pr.state.label().to_lowercase()))
+            .when_some(tint, |d, c| d.child(if pr.checks == ChecksState::Pending { pulse_dot("pr-chip-pulse", c).into_any_element() } else { div().flex_none().size(sz(7.)).rounded_full().bg(c).into_any_element() })),
+    );
+    popover("pr-chip-popover", trigger, store, id, anchor).into_any_element()
+}
+
+/// The tools button for a chat without a pull request: the way to commit, push and open one.
+pub fn ship_button(store: Entity<Store>, id: SessionId, anchor: Anchor, cx: &App) -> AnyElement {
+    let pal = tokens::p(cx);
+    let trigger = Button::new("pr-ship").ghost().small().h(sz(26.)).min_w(sz(28.)).tooltip("Commit, push and open a pull request").child(icon("git-pull-request").size(sz(14.)).text_color(pal.text_muted));
+    popover("pr-ship-popover", trigger, store, id, anchor).into_any_element()
+}
+
+fn popover(key: &'static str, trigger: Button, store: Entity<Store>, id: SessionId, anchor: Anchor) -> Popover {
+    Popover::new(key)
+        .anchor(anchor)
+        // Developer hook: screenshots can't click, so MOTHR_DEV_PR=open starts it open.
+        .default_open(std::env::var("MOTHR_DEV_PR").is_ok_and(|v| v == "open"))
+        .trigger(trigger)
+        .content(move |_, _, cx| panel(&store, id, cx))
+}
+
+// ---------------------------------------------------------------------- the panel
+
+fn panel(store: &Entity<Store>, id: SessionId, cx: &App) -> AnyElement {
+    let pal = tokens::p(cx);
+    let s = store.read(cx);
+    let Some(meta) = s.session(id).map(|s| s.meta.clone()) else { return div().into_any_element() };
+    let status = s.pull_requests.get(&id).cloned();
+    let gh = s.github.clone();
+    let ready = gh.status.is_ready();
+    let details = status.as_ref().and_then(|s| s.pr.clone());
+    let pr = details.clone().or_else(|| meta.pr.as_ref().map(stub));
+    let git = status.as_ref().map(|s| s.git.clone());
+    let error = status.as_ref().and_then(|s| s.error.clone());
+
+    let refresh = {
+        let store = store.clone();
+        Button::new("pr-refresh").ghost().small().icon(icon("refresh-cw")).tooltip("Check GitHub now").on_click(move |_, window, cx| {
+            store.update(cx, |s, cx| {
+                s.dispatch(AppCommand::PrRefresh { id }, window, cx);
+            });
+        })
+    };
+    let head = match &pr {
+        Some(pr) => {
+            let url = pr.url.clone();
+            h_flex()
+                .px(sz(8.))
+                .pb(sz(6.))
+                .gap(sz(8.))
+                .items_center()
+                .child(icon(state_icon(pr.state)).size(sz(15.)).text_color(state_color(pr.state, &pal)))
+                .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(format!("#{} {}", pr.number, pr.title)))
+                .child(div().flex_none().text_size(sz(tokens::text::XS)).text_color(state_color(pr.state, &pal)).child(pr.state.label()))
+                .child(refresh)
+                .child(Button::new("pr-open").ghost().small().icon(icon("external-link")).tooltip("Open on GitHub").on_click(move |_, _, cx| cx.open_url(&url)))
+        }
+        None => h_flex()
+            .px(sz(8.))
+            .pb(sz(6.))
+            .gap(sz(8.))
+            .items_center()
+            .child(icon("git-pull-request").size(sz(15.)).text_color(pal.text_muted))
+            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child("Pull request"))
+            .child(refresh),
+    };
+
+    let mut body = v_flex().id("pr-panel-body").gap(sz(10.)).max_h(sz(440.)).overflow_y_scroll();
+    if let Some(e) = &error {
+        body = body.child(note(e.clone(), Some(pal.warning), &pal));
+    }
+    // What stays in view under the scrolling list: merging, or tidying up after it.
+    let mut footer: Option<AnyElement> = None;
+    match (&pr, &git) {
+        (_, None) if pr.is_none() => body = body.child(note("Reading the checkout…", None, &pal)),
+        (Some(pr), _) => {
+            body = body.child(pr_sub(pr, &pal));
+            let merged_or_closed = !pr.state.is_live();
+            if !ready && !merged_or_closed {
+                body = body.children(connect_body(store, &gh, &PULL_REQUESTS, &pal));
+            } else if !merged_or_closed {
+                body = body.child(checks_section(store, id, pr, &pal)).child(threads_section(store, id, pr, cx));
+                footer = Some(merge_row(store, id, pr, &pal));
+            }
+            if merged_or_closed {
+                footer = Some(after_row(store, id, &meta, pr, &pal));
+            }
+            // Local work still goes on: more commits go to the same pull request.
+            if let Some(g) = git.as_ref().filter(|_| !merged_or_closed) {
+                body = body.child(ship_steps(store, id, g, None, ready, &gh, &pal));
+            }
+        }
+        (None, Some(g)) => body = body.child(ship_steps(store, id, g, Some(&meta), ready, &gh, &pal)),
+        (None, None) => {}
+    }
+    v_flex()
+        .w(sz(460.))
+        .child(head)
+        .child(body)
+        .when_some(footer, |d, f| d.child(div().mt(sz(6.)).pt(sz(8.)).border_t_1().border_color(pal.border).child(f)))
+        .into_any_element()
+}
+
+/// The little a chat remembers of its pull request, shown until the hub has read GitHub.
+fn stub(p: &PullRequest) -> PrDetails {
+    PrDetails {
+        number: p.number,
+        title: String::new(),
+        url: p.url.clone(),
+        state: p.state,
+        head: p.head.clone(),
+        base: p.base.clone(),
+        checks: vec![],
+        review: ReviewDecision::None,
+        threads: vec![],
+        mergeable: Mergeable::Unknown,
+        merge_methods: vec![],
+    }
+}
+
+fn note(text: impl Into<SharedString>, tone: Option<Hsla>, pal: &tokens::Palette) -> Div {
+    div().px(sz(8.)).py(sz(2.)).text_size(sz(tokens::text::SM)).text_color(tone.unwrap_or(pal.text_muted)).child(text.into())
+}
+
+fn section_head(title: impl Into<SharedString>, detail: Option<String>, action: Option<Button>, pal: &tokens::Palette) -> Div {
+    h_flex()
+        .px(sz(8.))
+        .gap(sz(8.))
+        .items_center()
+        .child(div().text_size(sz(tokens::text::XS)).font_weight(FontWeight::SEMIBOLD).text_color(pal.text_faint).child(title.into()))
+        .when_some(detail, |d, t| d.child(div().text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child(t)))
+        .child(div().flex_1())
+        .children(action)
+}
+
+/// Branches, and what the reviewers think.
+fn pr_sub(pr: &PrDetails, pal: &tokens::Palette) -> Div {
+    let decision = pr.review.label();
+    h_flex()
+        .px(sz(8.))
+        .gap(sz(6.))
+        .items_center()
+        .text_size(sz(tokens::text::XS))
+        .text_color(pal.text_faint)
+        .child(icon("git-branch").size(sz(11.)))
+        .child(div().min_w_0().truncate().child(pr.head.clone()))
+        .child(icon("arrow-right").size(sz(11.)))
+        .child(div().min_w_0().truncate().child(pr.base.clone()))
+        .when_some(decision, |d, t| {
+            let tone = match pr.review {
+                ReviewDecision::Approved => pal.success,
+                ReviewDecision::ChangesRequested => pal.warning,
+                _ => pal.text_muted,
+            };
+            d.child(div().flex_none().child("·")).child(div().flex_none().text_color(tone).child(t))
+        })
+        .when(pr.mergeable == Mergeable::Conflicting, |d| d.child(div().flex_none().child("·")).child(div().flex_none().text_color(pal.warning).child("Has conflicts")))
+}
+
+fn checks_section(store: &Entity<Store>, id: SessionId, pr: &PrDetails, pal: &tokens::Palette) -> AnyElement {
+    let pal = *pal;
+    if pr.checks.is_empty() {
+        return v_flex().child(section_head("Checks", None, None, &pal)).child(note("No checks reported", None, &pal)).into_any_element();
+    }
+    let failing = pr.failing().count();
+    let running = pr.checks.iter().filter(|c| c.state == CheckState::Pending).count();
+    let passed = pr.checks.iter().filter(|c| c.state == CheckState::Passing).count();
+    let mut parts = vec![];
+    if failing > 0 {
+        parts.push(format!("{failing} failing"));
+    }
+    if running > 0 {
+        parts.push(format!("{running} running"));
+    }
+    if passed > 0 {
+        parts.push(format!("{passed} passed"));
+    }
+    let fix = (failing > 0).then(|| {
+        let store = store.clone();
+        Button::new("pr-fix").small().icon(icon("wrench")).label("Fix failing checks").tooltip("Send the agent the failing checks and the end of their logs").on_click(move |_, window, cx| {
+            store.update(cx, |s, cx| {
+                s.dispatch(AppCommand::PrFixChecks { id }, window, cx);
+            });
+        })
+    });
+    let mut list = v_flex().gap(sz(1.));
+    for (i, c) in pr.checks.iter().enumerate() {
+        let url = c.url.clone();
+        let label = if c.workflow.is_empty() || c.workflow == c.name { c.name.clone() } else { format!("{} / {}", c.workflow, c.name) };
+        list = list.child(
+            h_flex()
+                .id(SharedString::from(format!("pr-check-{i}")))
+                .px(sz(8.))
+                .py(sz(4.))
+                .gap(sz(10.))
+                .items_center()
+                .rounded(sz(tokens::radius::MD))
+                .when(!url.is_empty(), |d| d.cursor_pointer().hover(move |d| d.bg(pal.surface_hover)).on_click(move |_, _, cx| cx.open_url(&url)))
+                .child(div().flex_none().child(check_icon(c.state, &pal)))
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .child(div().flex_none().text_size(sz(tokens::text::XS)).text_color(check_color(c.state, &pal)).child(c.state.label())),
+        );
+    }
+    v_flex().gap(sz(2.)).child(section_head("Checks", Some(parts.join(" · ")), fix, &pal)).child(list).into_any_element()
+}
+
+fn threads_section(store: &Entity<Store>, id: SessionId, pr: &PrDetails, cx: &App) -> AnyElement {
+    let pal = tokens::p(cx);
+    if pr.threads.is_empty() {
+        return v_flex().child(section_head("Review comments", None, None, &pal)).child(note("No comments yet", None, &pal)).into_any_element();
+    }
+    let ticked = picked(cx, id, pr);
+    let open = pr.open_threads().count();
+    let send = {
+        let store = store.clone();
+        let ids: Vec<String> = pr.threads.iter().filter(|t| ticked.contains(&t.id)).map(|t| t.id.clone()).collect();
+        let n = ids.len();
+        Button::new("pr-send-comments")
+            .small()
+            .icon(icon("message-square-share"))
+            .label(if n == 0 { "Send to the agent".to_string() } else { format!("Send {n} to the agent") })
+            .disabled(n == 0)
+            .tooltip("Send the ticked comments to the agent as a message")
+            .on_click(move |_, window, cx| {
+                store.update(cx, |s, cx| {
+                    s.dispatch(AppCommand::PrSendComments { id, threads: ids.clone() }, window, cx);
+                });
+            })
+    };
+    let mut list = v_flex().gap(sz(1.));
+    for t in &pr.threads {
+        let first = t.comments.first();
+        let url = first.map(|c| c.url.clone()).unwrap_or_default();
+        let on = ticked.contains(&t.id);
+        let (thread_id, pr_for_toggle) = (t.id.clone(), pr.clone());
+        let by = t.comments.iter().map(|c| c.author.clone()).fold(Vec::<String>::new(), |mut a, n| {
+            if !a.contains(&n) {
+                a.push(n);
+            }
+            a
+        });
+        let text = first.map(|c| c.body.trim().to_string()).unwrap_or_default();
+        list = list.child(
+            h_flex()
+                .id(SharedString::from(format!("pr-thread-{}", t.id)))
+                .px(sz(8.))
+                .py(sz(5.))
+                .gap(sz(8.))
+                .items_start()
+                .rounded(sz(tokens::radius::MD))
+                .hover(move |d| d.bg(pal.surface_hover))
+                .child(
+                    div().flex_none().pt(sz(1.)).child(Checkbox::new(SharedString::from(format!("pr-pick-{}", t.id))).checked(on).on_click(move |_, window, cx| {
+                        toggle_pick(cx, id, &pr_for_toggle, &thread_id);
+                        window.refresh();
+                    })),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(sz(1.))
+                        .child(
+                            h_flex()
+                                .gap(sz(6.))
+                                .items_center()
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("pr-place-{}", t.id)))
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_family("monospace")
+                                        .text_size(sz(tokens::text::XS))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .when(!url.is_empty(), |d| {
+                                            let url = url.clone();
+                                            d.cursor_pointer().hover(move |d| d.text_color(pal.brand)).on_click(move |_, _, cx| cx.open_url(&url))
+                                        })
+                                        .child(t.place()),
+                                )
+                                .when(t.resolved, |d| d.child(div().flex_none().text_size(sz(tokens::text::XS)).text_color(pal.success).child("resolved")))
+                                .when(t.outdated && !t.resolved, |d| d.child(div().flex_none().text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child("outdated"))),
+                        )
+                        .child(div().max_h(sz(54.)).overflow_hidden().text_size(sz(tokens::text::SM)).text_color(pal.text_muted).child(text))
+                        .child(
+                            div()
+                                .text_size(sz(tokens::text::XS))
+                                .text_color(pal.text_faint)
+                                .child(format!("{}{}", by.join(", "), if t.comments.len() > 1 { format!(" · {}", plural(t.comments.len(), "comment", "comments")) } else { String::new() })),
+                        )
+                ),
+        );
+    }
+    v_flex().gap(sz(2.)).child(section_head("Review comments", Some(format!("{open} open")), Some(send), &pal)).child(list).into_any_element()
+}
+
+fn merge_row(store: &Entity<Store>, id: SessionId, pr: &PrDetails, pal: &tokens::Palette) -> AnyElement {
+    let store = store.clone();
+    let pr = pr.clone();
+    let blocked = pr.mergeable == Mergeable::Conflicting;
+    h_flex()
+        .px(sz(8.))
+        .pt(sz(2.))
+        .gap(sz(8.))
+        .items_center()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(sz(tokens::text::XS))
+                .text_color(if blocked { pal.warning } else { pal.text_faint })
+                .child(if blocked { "Resolve the conflicts before merging".to_string() } else if pr.state == PrState::Draft { "Still a draft".to_string() } else { String::new() }),
+        )
+        .child(Button::new("pr-merge").small().icon(icon("git-merge")).label("Merge…").disabled(blocked || pr.state == PrState::Draft).on_click(move |_, window, cx| open_merge(store.clone(), id, pr.clone(), window, cx)))
+        .into_any_element()
+}
+
+/// After a merge (or a close): what can be tidied up.
+fn after_row(store: &Entity<Store>, id: SessionId, meta: &SessionMeta, pr: &PrDetails, pal: &tokens::Palette) -> AnyElement {
+    let mut row = h_flex().px(sz(8.)).gap(sz(8.)).items_center().flex_wrap();
+    let text = if pr.state == PrState::Merged { format!("Merged into {}.", pr.base) } else { "Closed without merging.".to_string() };
+    row = row.child(div().flex_1().min_w_0().text_size(sz(tokens::text::SM)).text_color(pal.text_muted).child(text));
+    if pr.state == PrState::Merged {
+        if super::worktree::live(meta).is_some() {
+            let store = store.clone();
+            row = row.child(Button::new("pr-remove-worktree").small().icon(icon("folder-x")).label("Remove worktree…").on_click(move |_, window, cx| super::worktree::ask(store.clone(), id, false, window, cx)));
+        } else if meta.worktree.is_none() && !pr.base.is_empty() {
+            let store = store.clone();
+            row = row.child(Button::new("pr-switch-base").small().icon(icon("git-branch")).label(format!("Switch to {}", pr.base)).tooltip("Check out the branch it merged into and pull it").on_click(move |_, window, cx| {
+                store.update(cx, |s, cx| {
+                    s.dispatch(AppCommand::PrSwitchToBase { id }, window, cx);
+                });
+            }));
+        }
+    }
+    row.into_any_element()
+}
+
+/// The steps from edits to a pull request: commit, branch, push, open.
+fn ship_steps(store: &Entity<Store>, id: SessionId, g: &GitState, meta: Option<&SessionMeta>, ready: bool, gh: &GithubSnapshot, pal: &tokens::Palette) -> AnyElement {
+    let pal = *pal;
+    let step = |key: &'static str, done: bool, title: String, detail: Option<String>, action: Option<Button>| {
+        h_flex()
+            .px(sz(8.))
+            .py(sz(4.))
+            .gap(sz(10.))
+            .items_center()
+            .child(div().flex_none().child(if done { icon("circle-check").size(sz(15.)).text_color(pal.success) } else { icon("circle").size(sz(15.)).text_color(pal.text_faint) }))
+            .child(
+                v_flex()
+                    .id(key)
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().child(title))
+                    .when_some(detail, |d, t| d.child(div().truncate().text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child(t))),
+            )
+            .children(action)
+    };
+    let mut col = v_flex().gap(sz(1.));
+    if meta.is_some() {
+        col = col.child(section_head("Open a pull request", None, None, &pal));
+    } else {
+        col = col.child(section_head("More work", None, None, &pal));
+    }
+    if !g.remote || g.github.is_none() {
+        let why = if !g.remote { "This checkout has no origin to push to" } else { "The origin isn't a GitHub repo" };
+        // Committing still works.
+        col = col.child(note(why, Some(pal.text_muted), &pal));
+    }
+    let branch = g.branch.clone();
+    // Commit.
+    let files = g.uncommitted;
+    let commit = (files > 0).then(|| {
+        let store = store.clone();
+        let branch = branch.clone();
+        Button::new("pr-commit").small().icon(icon("git-commit-horizontal")).label("Commit…").on_click(move |_, window, cx| open_commit(store.clone(), id, files, branch.clone(), window, cx))
+    });
+    col = col.child(step("pr-step-commit", files == 0, if files == 0 { "Everything is committed".to_string() } else { plural(files, "file changed", "files changed") }, branch.clone().map(|b| format!("on {b}")), commit));
+    // Branch, when the checkout sits on the main branch.
+    if g.on_default_branch() {
+        let store = store.clone();
+        let suggested = g.suggested_branch.clone();
+        let default = g.default_branch.clone().unwrap_or_default();
+        col = col.child(step(
+            "pr-step-branch",
+            false,
+            format!("On {default}, the main branch"),
+            Some("Start a branch for this work before pushing".into()),
+            Some(Button::new("pr-branch").small().icon(icon("git-branch")).label("Start a branch…").on_click(move |_, window, cx| open_branch(store.clone(), id, suggested.clone(), window, cx))),
+        ));
+        return col.into_any_element();
+    }
+    if !ready && let Some(connect) = connect_body(store, gh, &PULL_REQUESTS, &pal) {
+        return col.child(connect).into_any_element();
+    }
+    let can_push = g.remote && g.github.is_some() && g.branch.is_some();
+    // Push.
+    let push = (can_push && (!g.pushed || g.unpushed > 0)).then(|| {
+        let store = store.clone();
+        Button::new("pr-push").small().icon(icon("upload")).label("Push").on_click(move |_, window, cx| {
+            store.update(cx, |s, cx| {
+                s.dispatch(AppCommand::GitPush { id }, window, cx);
+            });
+        })
+    });
+    let pushed = g.pushed && g.unpushed == 0;
+    col = col.child(step(
+        "pr-step-push",
+        pushed,
+        if pushed {
+            "Pushed".to_string()
+        } else if g.pushed {
+            plural(g.unpushed, "commit not pushed", "commits not pushed")
+        } else if g.unpushed > 0 {
+            format!("{} to publish", plural(g.unpushed, "commit", "commits"))
+        } else {
+            "Not pushed yet".to_string()
+        },
+        branch.clone().filter(|_| !pushed).map(|b| format!("to origin/{b}")),
+        push,
+    ));
+    // Open.
+    if let Some(meta) = meta {
+        let base = g.base.clone();
+        let open = (can_push && pushed).then(|| {
+            let (store, title) = (store.clone(), meta.title.clone());
+            Button::new("pr-create").small().primary().icon(icon("git-pull-request")).label("Create pull request…").on_click(move |_, window, cx| open_create(store.clone(), id, base.clone().unwrap_or_default(), title.clone(), window, cx))
+        });
+        col = col.child(step("pr-step-open", false, "No pull request yet".to_string(), g.base.clone().map(|b| format!("into {b}")), open));
+    }
+    col.into_any_element()
+}
+
+// ---------------------------------------------------------------------- the forms
+
+/// A dialog around a form view; the form brings its own buttons.
+fn open_form<V: Render + 'static>(title: &'static str, width: f32, form: Entity<V>, window: &mut Window, cx: &mut App) {
+    window.open_dialog(cx, move |dialog, _, _| {
+        let form = form.clone();
+        dialog.title(title).w(sz(width)).content(move |content: DialogContent, _: &mut Window, _: &mut App| content.child(form.clone()))
+    });
+}
+
+fn dispatch(store: &Entity<Store>, command: AppCommand, window: &mut Window, cx: &mut App) {
+    store.update(cx, |s, cx| {
+        s.dispatch(command, window, cx);
+    });
+}
+
+fn hint(text: impl Into<SharedString>, tone: Hsla) -> Div {
+    div().text_size(sz(tokens::text::SM)).text_color(tone).child(text.into())
+}
+
+// ---- commit
+
+struct CommitForm {
+    store: Entity<Store>,
+    id: SessionId,
+    files: usize,
+    branch: Option<String>,
+    message: Entity<TextareaState>,
+    writing: bool,
+    error: Option<String>,
+    _sub: Subscription,
+}
+
+pub fn open_commit(store: Entity<Store>, id: SessionId, files: usize, branch: Option<String>, window: &mut Window, cx: &mut App) {
+    let form = cx.new(|cx| {
+        let message = cx.new(|cx| TextareaState::new(window, cx).auto_grow(4, 12).placeholder("Commit message"));
+        let sub = cx.subscribe_in(&store, window, move |this: &mut CommitForm, _, ev: &StoreEvent, window, cx| {
+            if let StoreEvent::PrDraft { id, what: PrDraftKind::Commit, title, body, error, .. } = ev
+                && *id == this.id
+            {
+                this.writing = false;
+                this.error = error.clone();
+                if error.is_none() {
+                    let text = if body.is_empty() { title.clone() } else { format!("{title}\n\n{body}") };
+                    this.message.update(cx, |m, cx| m.set_value(text, window, cx));
+                }
+                cx.notify();
+            }
+        });
+        message.update(cx, |m, cx| m.focus(window, cx));
+        CommitForm { store: store.clone(), id, files, branch, message, writing: false, error: None, _sub: sub }
+    });
+    open_form("Commit", 520., form, window, cx);
+}
+
+impl Render for CommitForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = tokens::p(cx);
+        let id = self.id;
+        let empty = self.message.read(cx).value().trim().is_empty();
+        v_flex()
+            .w_full()
+            .gap(sz(10.))
+            .child(hint(
+                format!("{} will be committed{}.", plural(self.files, "changed file", "changed files"), self.branch.as_ref().map(|b| format!(" on {b}")).unwrap_or_default()),
+                pal.text_muted,
+            ))
+            .child(div().w_full().p(sz(8.)).rounded(sz(tokens::radius::MD)).border_1().border_color(pal.border).bg(pal.surface).child(Textarea::new(&self.message).appearance(false)))
+            .when_some(self.error.clone(), |d, e| d.child(hint(e, pal.warning)))
+            .child(
+                h_flex()
+                    .gap(sz(8.))
+                    .items_center()
+                    .child(
+                        Button::new("commit-write")
+                            .small()
+                            .icon(icon("wand-sparkles"))
+                            .label("Write message")
+                            .loading(self.writing)
+                            .tooltip("Have a small model describe the changes")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.writing = true;
+                                this.error = None;
+                                let store = this.store.clone();
+                                let _ = store.read(cx).hub.dispatch(AppCommand::PrDraft { id, what: PrDraftKind::Commit, generate: true });
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().flex_1())
+                    .child(Button::new("commit-cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("commit-go").primary().label("Commit").disabled(empty).on_click(cx.listener(move |this, _, window, cx| {
+                        let message = this.message.read(cx).value().to_string();
+                        window.close_dialog(cx);
+                        dispatch(&this.store, AppCommand::GitCommit { id, message }, window, cx);
+                    }))),
+            )
+    }
+}
+
+// ---- branch
+
+struct BranchForm {
+    store: Entity<Store>,
+    id: SessionId,
+    name: Entity<InputState>,
+}
+
+pub fn open_branch(store: Entity<Store>, id: SessionId, suggested: String, window: &mut Window, cx: &mut App) {
+    let form = cx.new(|cx| {
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Branch name").default_value(suggested));
+        name.update(cx, |n, cx| n.focus(window, cx));
+        BranchForm { store, id, name }
+    });
+    open_form("Start a branch", 460., form, window, cx);
+}
+
+impl Render for BranchForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = tokens::p(cx);
+        let id = self.id;
+        let empty = self.name.read(cx).value().trim().is_empty();
+        v_flex()
+            .w_full()
+            .gap(sz(10.))
+            .child(hint("This checkout is on the main branch. The branch starts here and keeps your changes; the pull request comes from it.", pal.text_muted))
+            .child(Input::new(&self.name))
+            .child(
+                h_flex()
+                    .gap(sz(8.))
+                    .justify_end()
+                    .child(Button::new("branch-cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("branch-go").primary().label("Start branch").disabled(empty).on_click(cx.listener(move |this, _, window, cx| {
+                        let name = this.name.read(cx).value().trim().to_string();
+                        window.close_dialog(cx);
+                        dispatch(&this.store, AppCommand::GitStartBranch { id, name }, window, cx);
+                    }))),
+            )
+    }
+}
+
+// ---- create
+
+struct CreateForm {
+    store: Entity<Store>,
+    id: SessionId,
+    title: Entity<InputState>,
+    body: Entity<TextareaState>,
+    base: Entity<InputState>,
+    draft: bool,
+    writing: bool,
+    error: Option<String>,
+    _sub: Subscription,
+}
+
+pub fn open_create(store: Entity<Store>, id: SessionId, base: String, fallback_title: String, window: &mut Window, cx: &mut App) {
+    let form = cx.new(|cx| {
+        let title = cx.new(|cx| InputState::new(window, cx).placeholder("Title").default_value(fallback_title));
+        let body = cx.new(|cx| TextareaState::new(window, cx).auto_grow(6, 14).placeholder("Description"));
+        let base = cx.new(|cx| InputState::new(window, cx).placeholder("Base branch").default_value(base));
+        let sub = cx.subscribe_in(&store, window, move |this: &mut CreateForm, _, ev: &StoreEvent, window, cx| {
+            if let StoreEvent::PrDraft { id, what: PrDraftKind::PullRequest, title, body, generated, error } = ev
+                && *id == this.id
+            {
+                let asked = this.writing;
+                this.writing = false;
+                this.error = error.clone();
+                // What the hub fills in on its own never replaces what was typed; a requested draft does.
+                let blank = this.title.read(cx).value().trim().is_empty() || this.body.read(cx).value().trim().is_empty();
+                if (asked || blank) && !title.is_empty() && (*generated || asked || blank) {
+                    this.title.update(cx, |t, cx| t.set_value(title.clone(), window, cx));
+                    this.body.update(cx, |b, cx| b.set_value(body.clone(), window, cx));
+                }
+                cx.notify();
+            }
+        });
+        // The repo's template and the commits fill in the fields at once.
+        let _ = store.read(cx).hub.dispatch(AppCommand::PrDraft { id, what: PrDraftKind::PullRequest, generate: false });
+        title.update(cx, |t, cx| t.focus(window, cx));
+        CreateForm { store: store.clone(), id, title, body, base, draft: false, writing: false, error: None, _sub: sub }
+    });
+    open_form("Create pull request", 600., form, window, cx);
+}
+
+impl Render for CreateForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = tokens::p(cx);
+        let id = self.id;
+        let empty = self.title.read(cx).value().trim().is_empty() || self.base.read(cx).value().trim().is_empty();
+        let draft = self.draft;
+        let field = |label: &'static str, el: AnyElement| v_flex().gap(sz(4.)).child(div().text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child(label)).child(el);
+        v_flex()
+            .w_full()
+            .gap(sz(10.))
+            .child(field("Title", Input::new(&self.title).into_any_element()))
+            .child(field(
+                "Description",
+                div().w_full().p(sz(8.)).rounded(sz(tokens::radius::MD)).border_1().border_color(pal.border).bg(pal.surface).child(Textarea::new(&self.body).appearance(false)).into_any_element(),
+            ))
+            .child(field("Merge into", div().w(sz(220.)).child(Input::new(&self.base)).into_any_element()))
+            .when_some(self.error.clone(), |d, e| d.child(hint(e, pal.warning)))
+            .child(
+                h_flex()
+                    .gap(sz(8.))
+                    .items_center()
+                    .child(
+                        Button::new("pr-write")
+                            .small()
+                            .icon(icon("wand-sparkles"))
+                            .label("Write title and description")
+                            .loading(self.writing)
+                            .tooltip("Have a small model describe the commits and changes")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.writing = true;
+                                this.error = None;
+                                let _ = this.store.read(cx).hub.dispatch(AppCommand::PrDraft { id, what: PrDraftKind::PullRequest, generate: true });
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        h_flex()
+                            .gap(sz(8.))
+                            .items_center()
+                            .text_color(pal.text_muted)
+                            .child(Switch::new("pr-draft").checked(draft).on_change(cx.listener(|this, v: &bool, _, cx| {
+                                this.draft = *v;
+                                cx.notify();
+                            })))
+                            .child("Draft"),
+                    )
+                    .child(Button::new("pr-cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("pr-go").primary().label("Create").disabled(empty).on_click(cx.listener(move |this, _, window, cx| {
+                        let command = AppCommand::PrCreate {
+                            id,
+                            title: this.title.read(cx).value().trim().to_string(),
+                            body: this.body.read(cx).value().to_string(),
+                            base: Some(this.base.read(cx).value().trim().to_string()),
+                            draft: this.draft,
+                        };
+                        window.close_dialog(cx);
+                        dispatch(&this.store, command, window, cx);
+                    }))),
+            )
+    }
+}
+
+// ---- merge
+
+struct MergeForm {
+    store: Entity<Store>,
+    id: SessionId,
+    pr: PrDetails,
+    methods: Vec<MergeMethod>,
+    method: MergeMethod,
+}
+
+/// Ask how to merge, then merge. Offers only what the repo allows.
+pub fn open_merge(store: Entity<Store>, id: SessionId, pr: PrDetails, window: &mut Window, cx: &mut App) {
+    let methods = if pr.merge_methods.is_empty() { MergeMethod::ALL.to_vec() } else { pr.merge_methods.clone() };
+    let method = methods[0];
+    let form = cx.new(|_| MergeForm { store, id, pr, methods, method });
+    open_form("Merge pull request", 480., form, window, cx);
+}
+
+impl Render for MergeForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = tokens::p(cx);
+        let (id, method) = (self.id, self.method);
+        let checks = self.pr.checks_state();
+        let warn = match (checks, self.pr.review) {
+            (ChecksState::Failing, _) => Some("Some checks are failing."),
+            (ChecksState::Pending, _) => Some("Checks are still running."),
+            (_, ReviewDecision::ChangesRequested) => Some("Changes were requested in a review."),
+            (_, ReviewDecision::ReviewRequired) => Some("A review is still required."),
+            _ => None,
+        };
+        let mut options = segment_track(&pal);
+        for m in self.methods.clone() {
+            options = options.child(segment(SharedString::from(format!("merge-{m:?}")), m.label(), m == method, &pal).on_click(cx.listener(move |this, _, _, cx| {
+                this.method = m;
+                cx.notify();
+            })));
+        }
+        v_flex()
+            .w_full()
+            .gap(sz(10.))
+            .child(hint(format!("Merge #{} into {} on GitHub. Mothr can't undo it.", self.pr.number, self.pr.base), pal.text_muted))
+            .child(h_flex().child(options))
+            .when_some(warn, |d, w| d.child(h_flex().gap(sz(8.)).items_center().text_color(pal.warning).child(icon("triangle-alert").size(sz(15.))).child(div().text_size(sz(tokens::text::SM)).child(w))))
+            .child(
+                h_flex()
+                    .gap(sz(8.))
+                    .justify_end()
+                    .child(Button::new("merge-cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("merge-go").primary().label("Merge").on_click(cx.listener(move |this, _, window, cx| {
+                        window.close_dialog(cx);
+                        dispatch(&this.store, AppCommand::PrMerge { id, method }, window, cx);
+                    }))),
+            )
+    }
+}
+
+/// Developer hook (`MOTHR_OPEN=pr:<form>`): open a form for screenshots.
+pub fn dev_form(form: &str, store: Entity<Store>, id: SessionId, window: &mut Window, cx: &mut App) {
+    let Some(meta) = store.read(cx).session(id).map(|s| s.meta.clone()) else { return };
+    match form {
+        "commit" => open_commit(store, id, 3, Some("mothr/fix-login-redirect".into()), window, cx),
+        "branch" => open_branch(store, id, "mothr/tidy-the-notes".into(), window, cx),
+        "create" => open_create(store, id, "main".into(), meta.title, window, cx),
+        "merge" => {
+            let pr = PrDetails {
+                number: 12,
+                title: meta.title,
+                url: String::new(),
+                state: PrState::Open,
+                head: "mothr/fix-login-redirect".into(),
+                base: "main".into(),
+                checks: vec![PrCheck { name: "test".into(), state: CheckState::Failing, workflow: "CI".into(), url: String::new() }],
+                review: ReviewDecision::Approved,
+                threads: vec![],
+                mergeable: Mergeable::Clean,
+                merge_methods: vec![MergeMethod::Squash, MergeMethod::Merge],
+            };
+            open_merge(store, id, pr, window, cx)
+        }
+        _ => {}
+    }
+}

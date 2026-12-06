@@ -15,10 +15,12 @@ pub use update::{AppUpdate, check_app_update, download_app_update};
 
 pub mod model;
 mod pairing;
+mod pr;
 mod socket;
 mod views;
 
 pub use pairing::Pairing;
+pub use pr::*;
 pub use views::*;
 
 use futures::{SinkExt, StreamExt};
@@ -580,6 +582,82 @@ impl MothrClient {
     pub fn close_terminal(&self, chat_id: String) -> Result<(), ClientError> {
         let id = parse_id(&chat_id)?;
         self.command(&AppCommand::TerminalClose { id }).map(|_| ())
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Pull request of a chat (commit, push, open, watch, send feedback, merge)
+
+    /// What the desktop knows of the chat's pull request and checkout.
+    pub fn pr_panel(&self, chat_id: String) -> Option<PrPanelView> {
+        let id = SessionId::parse_str(&chat_id).ok()?;
+        self.shared.store.lock().pr_panel(id)
+    }
+
+    /// The last commit message or pull request text the desktop drafted for the chat.
+    pub fn pr_draft(&self, chat_id: String) -> Option<PrDraftView> {
+        let id = SessionId::parse_str(&chat_id).ok()?;
+        self.shared.store.lock().pr_draft(id)
+    }
+
+    /// Read the chat's checkout and pull request now, and keep them watched while it is on screen.
+    pub fn refresh_pr(&self, chat_id: String) -> Result<(), ClientError> {
+        let id = parse_id(&chat_id)?;
+        self.command(&AppCommand::PrRefresh { id }).map(|_| ())
+    }
+
+    /// Ask the desktop to draft a commit message or pull request text; it arrives as
+    /// [`MothrClient::pr_draft`]. `generate` has a small model write it from the changes;
+    /// without it the desktop fills in what it can at once (the repo's template).
+    pub fn draft_pr_text(&self, chat_id: String, kind: PrDraftKindView, generate: bool) -> Result<(), ClientError> {
+        let id = parse_id(&chat_id)?;
+        let what = match kind {
+            PrDraftKindView::Commit => mothr_core::PrDraftKind::Commit,
+            PrDraftKindView::PullRequest => mothr_core::PrDraftKind::PullRequest,
+        };
+        self.command(&AppCommand::PrDraft { id, what, generate }).map(|_| ())
+    }
+
+    /// Commit everything changed in the chat's checkout.
+    pub fn commit_changes(&self, chat_id: String, message: String) -> Result<(), ClientError> {
+        let id = parse_id(&chat_id)?;
+        self.command(&AppCommand::GitCommit { id, message }).map(|_| ())
+    }
+
+    /// Start a branch from the checkout and switch to it.
+    pub fn start_branch(&self, chat_id: String, name: String) -> Result<(), ClientError> {
+        let id = parse_id(&chat_id)?;
+        self.command(&AppCommand::GitStartBranch { id, name }).map(|_| ())
+    }
+
+    /// Publish the chat's branch to `origin`.
+    pub fn push_branch(&self, chat_id: String) -> Result<(), ClientError> {
+        let id = parse_id(&chat_id)?;
+        self.command(&AppCommand::GitPush { id }).map(|_| ())
+    }
+
+    /// Open a pull request for the chat's pushed branch. `base` None = where it started.
+    pub fn create_pr(&self, chat_id: String, title: String, body: String, base: Option<String>, draft: bool) -> Result<(), ClientError> {
+        let id = parse_id(&chat_id)?;
+        self.command(&AppCommand::PrCreate { id, title, body, base, draft }).map(|_| ())
+    }
+
+    /// Merge the chat's pull request; `method` is a [`MergeMethodView::id`].
+    pub fn merge_pr(&self, chat_id: String, method: String) -> Result<(), ClientError> {
+        let id = parse_id(&chat_id)?;
+        let method = pr::parse_method(&method).ok_or_else(|| ClientError::Rejected { reason: format!("unknown way to merge: {method}") })?;
+        self.command(&AppCommand::PrMerge { id, method }).map(|_| ())
+    }
+
+    /// Send the agent the chat's failing checks and the end of their logs, as a message.
+    pub fn fix_failing_checks(&self, chat_id: String) -> Result<(), ClientError> {
+        let id = parse_id(&chat_id)?;
+        self.command(&AppCommand::PrFixChecks { id }).map(|_| ())
+    }
+
+    /// Send the agent these review threads ([`ReviewThreadView::id`]), as a message.
+    pub fn send_review_comments(&self, chat_id: String, thread_ids: Vec<String>) -> Result<(), ClientError> {
+        let id = parse_id(&chat_id)?;
+        self.command(&AppCommand::PrSendComments { id, threads: thread_ids }).map(|_| ())
     }
 }
 

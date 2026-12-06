@@ -823,6 +823,7 @@ impl ChatView {
                             })
                             .child(div().min_w_0().truncate().text_color(pal.text_faint).child(tildify(&m.project)))
                             .when_some(worktree, |d, w| d.child(super::worktree::tag(&w, &pal)))
+                            .when_some(m.pr.clone(), |d, pr| d.child(div().flex_none().child(super::pr::chip(self.store.clone(), id, &pr, Anchor::BottomLeft, cx))))
                             .when(multi, |d| d.child(self.render_projects_chip(&project, &extra, cx))),
                     ),
             )
@@ -844,6 +845,8 @@ impl ChatView {
         let changes_open = self.changes_open;
         let graph_open = self.graph_open;
         let is_repo = m.kind == SessionKind::Chat && !m.general && m.cwd().join(".git").exists();
+        // A chat in a repo can ship its work; once it has a pull request, the header chip does.
+        let ships = is_repo && m.parent.is_none() && m.pr.is_none() && super::worktree::live(m).is_some() == m.worktree.is_some();
         let terminal_open = self.terminal_open;
         let tool = |id: &'static str| Button::new(id).ghost().small().h(sz(26.)).min_w(sz(28.));
         let pane = self.pane;
@@ -889,6 +892,7 @@ impl ChatView {
                         .on_click(cx.listener(move |this, _, window, cx| this.set_graph_open(!graph_open, window, cx))),
                 )
             })
+            .when(ships, |el| el.child(super::pr::ship_button(self.store.clone(), id, Anchor::BottomRight, cx)))
             .children(super::github::actions_button("github-actions", m.project.clone(), self.store.clone(), Anchor::BottomRight, cx))
             .child(
                 tool("terminal-toggle")

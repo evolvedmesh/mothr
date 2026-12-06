@@ -276,8 +276,10 @@ impl HubApi for DemoHub {
             tags: vec!["rust".into()],
             ..ProjectRef::from_path(p.into())
         };
+        let sessions = self.sessions.lock().unwrap().clone();
+        let pull_requests = sessions.iter().filter(|s| s.meta.pr.is_some()).map(|s| demo_pr_status(s.meta.id)).collect();
         HubSnapshot {
-            sessions: self.sessions.lock().unwrap().clone(),
+            sessions,
             agents: vec![
                 agent(AgentKind::ClaudeCode, true),
                 agent(AgentKind::Codex, true),
@@ -294,6 +296,8 @@ impl HubApi for DemoHub {
             terminals: self.terminals.screens(),
             agent_models: [(AgentKind::ClaudeCode, claude_models())].into(),
             drafts: self.drafts.lock().unwrap().clone(),
+            github: GithubSnapshot { status: GithubStatus::Ready { user: "me".into() }, ..Default::default() },
+            pull_requests,
             ..Default::default()
         }
     }
@@ -485,6 +489,25 @@ impl HubApi for DemoHub {
                 let _ = self.tx.send(HubEvent::SessionRemoved { id });
                 Ok(None)
             }
+            AppCommand::PrDraft { id, what, .. } => {
+                let (title, body) = match what {
+                    PrDraftKind::Commit => ("fix(auth): keep the session across restarts".to_string(), "The cookie was dropped when the server restarted.".to_string()),
+                    PrDraftKind::PullRequest => ("fix(auth): refactor the middleware".to_string(), "## Summary\n\nSplits the auth middleware in two.".to_string()),
+                };
+                let _ = self.tx.send(HubEvent::PrDraft { id, what, title, body, generated: true, error: None });
+                Ok(None)
+            }
+            AppCommand::PrRefresh { id } => {
+                let has_pr = self.session(id).is_some_and(|s| s.meta.pr.is_some());
+                let status = if has_pr {
+                    demo_pr_status(id)
+                } else {
+                    // A chat on the main branch with changes: the first steps of the way out.
+                    PrStatus { chat: id, git: GitState { branch: Some("main".into()), default_branch: Some("main".into()), base: Some("main".into()), remote: true, github: Some("me/website".into()), uncommitted: 3, suggested_branch: "mothr/landing-page-copy".into(), ..Default::default() }, pr: None, error: None }
+                };
+                let _ = self.tx.send(HubEvent::PrStatus { status });
+                Ok(None)
+            }
             other => {
                 let _ = self.tx.send(HubEvent::Toast {
                     level: NoticeLevel::Info,
@@ -630,6 +653,7 @@ fn demo_sessions() -> Vec<SessionState> {
         streaming: true,
     });
     b.meta.worktree = Some(Worktree { path: "/tmp/mothr-demo/worktrees/refactor-auth-middleware".into(), branch: "mothr/refactor-auth-middleware".into(), base: "main".into(), creating: false, removed: false });
+    b.meta.pr = Some(PullRequest { number: 41, url: "https://github.com/me/api/pull/41".into(), state: PrState::Open, checks: ChecksState::Failing, head: "mothr/refactor-auth-middleware".into(), base: "main".into() });
     let mut c = mk(
         AgentKind::Copilot,
         "/home/me/projects/website",
@@ -744,4 +768,31 @@ fn demo_root(project: &std::path::Path) -> anyhow::Result<PathBuf> {
         anyhow::bail!("The demo only has files for the mothr project");
     }
     Ok(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))
+}
+
+/// What the hub would know of a chat with an open pull request.
+fn demo_pr_status(chat: SessionId) -> PrStatus {
+    let check = |name: &str, state| PrCheck { name: name.into(), state, workflow: "CI".into(), url: "https://github.com/me/api/actions/runs/1/job/2".into() };
+    let comment = |author: &str, body: &str| ThreadComment { author: author.into(), body: body.into(), url: "https://github.com/me/api/pull/41#discussion_r1".into() };
+    PrStatus {
+        chat,
+        git: GitState { branch: Some("mothr/refactor-auth-middleware".into()), default_branch: Some("main".into()), base: Some("main".into()), remote: true, github: Some("me/api".into()), pushed: true, ..Default::default() },
+        pr: Some(PrDetails {
+            number: 41,
+            title: "refactor(auth): split the middleware".into(),
+            url: "https://github.com/me/api/pull/41".into(),
+            state: PrState::Open,
+            head: "mothr/refactor-auth-middleware".into(),
+            base: "main".into(),
+            checks: vec![check("clippy", CheckState::Passing), check("test", CheckState::Failing), check("windows", CheckState::Pending)],
+            review: ReviewDecision::ChangesRequested,
+            threads: vec![
+                ReviewThread { id: "T1".into(), path: Some("src/auth/mod.rs".into()), line: Some(42), resolved: false, outdated: false, comments: vec![comment("alice", "This drops the query string.")] },
+                ReviewThread { id: "T2".into(), path: None, line: None, resolved: false, outdated: false, comments: vec![comment("bob", "Please add a test.")] },
+            ],
+            mergeable: Mergeable::Clean,
+            merge_methods: vec![MergeMethod::Squash, MergeMethod::Merge],
+        }),
+        error: None,
+    }
 }

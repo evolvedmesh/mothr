@@ -3,7 +3,7 @@ name = "mothr-github"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "GitHub through the gh CLI: sign-in state, sign-in helpers and workflow runs."
+description = "GitHub through the gh CLI: sign-in state, sign-in helpers, workflow runs and pull requests."
 
 [dependencies]
 mothr-core.workspace = true
@@ -13,3 +13,6 @@ chrono.workspace = true
 which.workspace = true
 tracing.workspace = true
 parking_lot.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

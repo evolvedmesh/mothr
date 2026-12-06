@@ -32,6 +32,8 @@ pub struct Store {
     pub github: GithubSnapshot,
     /// Unsent new chats, most recently edited first (kept by the hub, shared with remote views).
     pub drafts: Vec<Draft>,
+    /// What the hub knows of each chat's checkout and pull request (for the chats it was asked about).
+    pub pull_requests: BTreeMap<SessionId, PrStatus>,
     /// Limit windows we already warned about (provider, label, level).
     warned: HashSet<(Provider, String, UsageLevel)>,
     _task: Task<()>,
@@ -49,6 +51,8 @@ pub enum StoreEvent {
     Draft(Draft),
     /// A draft was sent or deleted.
     DraftRemoved(DraftId),
+    /// The hub drafted a commit message or pull request text for a chat.
+    PrDraft { id: SessionId, what: PrDraftKind, title: String, body: String, generated: bool, error: Option<String> },
     /// The drafts were reloaded wholesale (after falling behind).
     Drafts,
 }
@@ -93,6 +97,7 @@ impl Store {
             skills_installing: vec![],
             github: GithubSnapshot::default(),
             drafts: vec![],
+            pull_requests: BTreeMap::new(),
             _task: task,
         };
         store.apply_snapshot(snap);
@@ -120,6 +125,7 @@ impl Store {
         self.skills_installing = snap.skills_installing;
         self.github = snap.github;
         self.drafts = snap.drafts;
+        self.pull_requests = snap.pull_requests.into_iter().map(|p| (p.chat, p)).collect();
     }
 
     fn resync(&mut self, cx: &mut Context<Self>) {
@@ -230,6 +236,11 @@ impl Store {
                 cx.emit(StoreEvent::Changed);
             }
             HubEvent::GithubAuth { flow } => self.github.auth = flow,
+            HubEvent::PrStatus { status } => {
+                self.pull_requests.insert(status.chat, status);
+                cx.emit(StoreEvent::Changed);
+            }
+            HubEvent::PrDraft { id, what, title, body, generated, error } => cx.emit(StoreEvent::PrDraft { id, what, title, body, generated, error }),
             HubEvent::Draft { draft } => {
                 self.drafts.retain(|d| d.id != draft.id);
                 self.drafts.insert(0, draft.clone());

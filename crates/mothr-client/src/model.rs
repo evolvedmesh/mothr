@@ -76,6 +76,11 @@ pub struct Store {
     pub terminals: HashMap<SessionId, mothr_core::TerminalScreen>,
     /// Unsent new chats, most recently edited first.
     pub drafts: Vec<mothr_core::Draft>,
+    /// What the desktop knows of each chat's pull request and checkout.
+    pub pull_requests: HashMap<SessionId, mothr_core::PrStatus>,
+    /// The last commit message or pull request text the desktop drafted for each chat; its
+    /// `seq` goes up each time, so the screen notices a new one.
+    pub pr_drafts: HashMap<SessionId, crate::pr::PrDraftView>,
     /// The desktop sends chats as outlines, and a transcript when asked.
     on_demand: bool,
     /// This connection takes transcript requests (its snapshot has arrived and said so).
@@ -105,6 +110,7 @@ impl Store {
         self.new_chat_modes = snap.new_chat_modes;
         self.terminals = snap.terminals.into_iter().map(|t| (t.id, t)).collect();
         self.drafts = snap.drafts;
+        self.pull_requests = snap.pull_requests.into_iter().map(|p| (p.chat, p)).collect();
         self.loaded = true;
     }
 
@@ -264,6 +270,16 @@ impl Store {
                 self.new_chat_modes = modes;
                 None
             }
+            HubEvent::PrStatus { status } => {
+                let id = status.chat;
+                self.pull_requests.insert(id, status);
+                Some(id)
+            }
+            HubEvent::PrDraft { id, what, title, body, generated, error } => {
+                let seq = self.pr_drafts.get(&id).map_or(1, |d| d.seq + 1);
+                self.pr_drafts.insert(id, crate::pr::draft_view(seq, what, title, body, generated, error));
+                Some(id)
+            }
             HubEvent::Draft { draft } => {
                 self.drafts.retain(|d| d.id != draft.id);
                 self.drafts.insert(0, draft);
@@ -361,6 +377,7 @@ impl Store {
             subagents_total: total as u32,
             queued: m.queue.len() as u32,
             parent_id: m.parent.map(|p| p.to_string()),
+            pr: m.pr.as_ref().map(crate::pr::chip),
             worktree: m.worktree.as_ref().map(|w| WorktreeView {
                 branch: w.branch.clone(),
                 base: w.base.clone(),

@@ -424,8 +424,8 @@ pub struct Settings {
     /// Start new chats in a git worktree of their own (a branch beside the repo's checkout) unless
     /// the new-chat box says otherwise. Off: chats run in the repo's checkout.
     pub worktree_by_default: bool,
-    /// Watch the GitHub Actions runs of your repos through the `gh` CLI, and tell the chats
-    /// working in a repo when a run finishes.
+    /// Watch the GitHub Actions runs of your repos and the pull requests of running chats
+    /// through the `gh` CLI, and tell the chats working in a repo when a run finishes.
     pub github_actions: bool,
 }
 
