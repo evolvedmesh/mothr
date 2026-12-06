@@ -77,9 +77,12 @@ crates/
                     ship.rs: commit, push, branch state and the diffs a commit message is written from
   mothr-github      the gh CLI: sign-in state, auth helpers (`gh auth login --web`), workflow runs;
                     pr.rs: pull requests (find, read checks/reviews, create, merge, failed logs, prompts for the agent)
-  mothr-design      Design-mode JSON DSL, loader, watcher, exporters, agent instructions
+  mothr-design      Design-mode JSON DSL, loader, watcher, exporters, the live Storybook / preview
+                    servers (studio.rs), agent instructions
   mothr-skills      skill library: install from GitHub/git/links/folders, discovery (skills.sh)
   mothr-terminal    terminals beside chats: user's login shell on a pty, screens for remote
+  mothr-webview     helper binary `mothr-webview` (wry + tao, `--features window`): one page in
+                    a window with a persistent profile; ships next to `mothr` in every build
   mothr-remote      axum server (server.rs) + embedded web client (assets/index.html),
                     auth, tunnels (Tailscale, Dev Tunnels), QR; LocalServer = the hub's loopback
                     endpoint for the desktop
@@ -131,7 +134,10 @@ scripts/            set-version.sh (sets the version), changes.sh (next version 
   keep hub-side state in the hub. Local-only shortcuts that remain (`mothr-git` on repo paths,
   `mothr_git::watch_tree` in the Changes panel (it only learns when to re-read; the changes
   themselves come over `HubClient::chat_changes`),
-  diffs, design file watching, opening files and images, tunnel detection) assume the hub is on
+  diffs, design file watching and the design studio (the Storybook and live-preview servers
+  and the web window of `mothr-webview`: they run beside the desktop, which owns the design
+  view's lifetime and the fonts and icons their pages embed; the phone and web client get the
+  hub's one-page `GET /api/sessions/{id}/design` instead), opening files and images, tunnel detection) assume the hub is on
   this computer; they are what a "hub on another computer" needs to turn into routes.
 - **Terminals stream raw bytes.** The hub keeps each shell's bytes (`mothr-terminal` stream.rs)
   and a viewer feeds them to its own `Mirror`; phones and the web client get screen snapshots.
@@ -200,7 +206,9 @@ cargo clippy --workspace --all-targets        # keep it warning-free
   (CI's `windows` job runs the same, but only on pull requests into `main`); the `release` skill
   has the Wine recipe.
 - Linux needs the GPUI system libraries: Vulkan, xkbcommon (+x11), wayland, x11-xcb,
-  fontconfig, freetype (the release workflow's apt list is the reference).
+  fontconfig, freetype (the release workflow's apt list is the reference), and GTK 3 with
+  WebKitGTK 4.1 (`libgtk-3-dev`, `libwebkit2gtk-4.1-dev`) for the `mothr-webview` helper, which
+  is built apart: `cargo build -p mothr-webview --features window`. CI lints it too.
 - **Mobile** needs JDK 17, the Android SDK and NDK r28. Gotchas:
   - Gobley 0.3.7 can't read Cargo 1.100+'s build-dir layout; build with
     `RUSTUP_TOOLCHAIN=1.93.0 ./gradlew …` (CI pins the same).

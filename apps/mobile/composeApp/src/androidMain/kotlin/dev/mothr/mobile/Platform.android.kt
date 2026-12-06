@@ -33,6 +33,19 @@ actual fun rememberShareFile(): (name: String, mime: String, bytes: ByteArray) -
 }
 
 @Composable
+actual fun rememberOpenUrl(): (url: String) -> Unit {
+    val context = LocalContext.current
+    return remember(context) {
+        { url ->
+            // Only web addresses: the address comes from the computer's chat.
+            if (url.startsWith("https://")) {
+                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            }
+        }
+    }
+}
+
+@Composable
 actual fun ArtifactWebView(html: String, modifier: Modifier) {
     AndroidView(
         modifier = modifier,

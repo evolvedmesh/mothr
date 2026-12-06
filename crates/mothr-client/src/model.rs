@@ -364,6 +364,7 @@ impl Store {
             project_path: m.project.display().to_string(),
             general: m.general,
             design: m.kind == SessionKind::Design,
+            design_files: m.kind == SessionKind::Design && m.design_engine != Some(mothr_core::DesignEngine::ClaudeDesign),
             status: chat_status(&m.status),
             status_label: if m.worktree.as_ref().is_some_and(|w| w.creating) { "Creating worktree".into() } else { m.status.label().into() },
             error: match &m.status {
@@ -1042,12 +1043,13 @@ pub fn entry_view(e: &Entry) -> EntryView {
             name: stored_image(path),
             label: format!("Image: {}", file_name(path)),
         },
-        Entry::Artifact { id, title, kind, versions, .. } => EntryView::Artifact {
+        Entry::Artifact { id, title, kind, versions, url, .. } => EntryView::Artifact {
             id: id.clone(),
             title: title.clone(),
             kind: serde_json::to_value(kind).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "other".into()),
             versions: versions.len() as u32,
             formats: kind.formats().iter().map(|f| ArtifactFormatView { id: f.id().into(), label: f.label(*kind).into() }).collect(),
+            url: url.clone(),
         },
         Entry::TurnEnd { id, stop_reason, duration_ms, cost_usd } => {
             let mut parts = Vec::new();
@@ -1128,10 +1130,13 @@ mod tests {
         assert_eq!(stored_image(Path::new("/home/u/project/out.png")), None);
         assert_eq!(stored_image(Path::new("/x/images/notes.txt")), None);
         assert_eq!(stored_image(Path::new("/x/images/.hidden.png")), None);
-        let art = Entry::Artifact { id: "a".into(), title: "Deck".into(), kind: mothr_core::ArtifactKind::Slides, path: "/p/deck.md".into(), versions: vec![], at: chrono::Utc::now() };
+        let art = Entry::Artifact { id: "a".into(), title: "Deck".into(), kind: mothr_core::ArtifactKind::Slides, path: "/p/deck.md".into(), versions: vec![], at: chrono::Utc::now(), url: None };
         let EntryView::Artifact { kind, formats, .. } = entry_view(&art) else { panic!("not an artifact") };
         assert_eq!(kind, "slides");
         assert_eq!(formats.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["pdf", "pptx", "html", "source"]);
+        let link = mothr_core::link_entry(&mothr_core::ClaudeLink { url: "https://claude.ai/artifact/x".into(), title: Some("Card".into()) });
+        let EntryView::Artifact { kind, formats, url, .. } = entry_view(&link) else { panic!("not an artifact") };
+        assert_eq!((kind.as_str(), formats.len(), url.as_deref()), ("link", 0, Some("https://claude.ai/artifact/x")));
         let e = entry_view(&Entry::Image { id: "i".into(), path: "/home/u/project/plot.png".into(), mime: None });
         assert_eq!(e, EntryView::Image { id: "i".into(), name: None, label: "Image: plot.png".into() });
     }

@@ -10,6 +10,7 @@ pub mod acp;
 mod ask_mcp;
 pub mod claude;
 mod edits;
+mod links;
 pub mod detect;
 pub mod history;
 mod policy;

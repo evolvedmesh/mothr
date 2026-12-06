@@ -32,6 +32,10 @@ pub struct ChatSummary {
     pub project_path: String,
     pub general: bool,
     pub design: bool,
+    /// A design made as Mothr design files: the computer can show it as one page
+    /// ([`crate::MothrClient::design_page`]). Designs made in Claude Design have claude.ai pages
+    /// instead, which are cards in the chat.
+    pub design_files: bool,
     pub status: ChatStatus,
     pub status_label: String,
     pub error: Option<String>,
@@ -211,6 +215,8 @@ pub enum EntryView {
         versions: u32,
         /// What it can be exported as.
         formats: Vec<ArtifactFormatView>,
+        /// For a "link": the page on claude.ai, to open in the browser (there is no file).
+        url: Option<String>,
     },
 }
 

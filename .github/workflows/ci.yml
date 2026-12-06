@@ -42,13 +42,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # GPUI's build scripts look these up (same list as release.yml).
+      # GPUI's build scripts look these up, and the web view helper's (GTK and WebKitGTK); the
+      # same list as build.yml.
       - name: Install system libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             clang pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libvulkan-dev
+            libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libvulkan-dev \
+            libgtk-3-dev libwebkit2gtk-4.1-dev
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -61,6 +63,11 @@ jobs:
 
       - name: clippy
         run: cargo clippy --workspace --all-targets --locked --config 'profile.dev.package."*".opt-level=0' -- -D warnings
+
+      # The web view helper's window code is behind its `window` feature, which the workspace
+      # run leaves off. Same cache and profile, so only wry, tao and the helper are new.
+      - name: clippy (web view helper)
+        run: cargo clippy -p mothr-webview --features window --all-targets --locked --config 'profile.dev.package."*".opt-level=0' -- -D warnings
 
   # Same lint for the Windows target: the cfg(windows) code paths only compile here. Only for
   # pull requests into main; on the others this job is skipped.
@@ -89,6 +96,10 @@ jobs:
         shell: bash
         run: cargo clippy --workspace --all-targets --locked --config 'profile.dev.package."*".opt-level=0' -- -D warnings
 
+      - name: clippy (web view helper)
+        shell: bash
+        run: cargo clippy -p mothr-webview --features window --all-targets --locked --config 'profile.dev.package."*".opt-level=0' -- -D warnings
+
       # The installer script compiles (with placeholder files; the release packs the real ones).
       # A dev build's version, the stricter case: its version resource takes only the 0.0.0.
       - name: installer
@@ -96,7 +107,7 @@ jobs:
         run: |
           $src = Join-Path $env:RUNNER_TEMP "mothr_0.0.0-dev.1_windows_x64"
           New-Item -ItemType Directory -Force "$src\licenses" | Out-Null
-          foreach ($f in "mothr.exe", "mothr-hubd.exe", "LICENSE.txt", "licenses\OFL-Geist.txt") { Set-Content (Join-Path $src $f) "placeholder" }
+          foreach ($f in "mothr.exe", "mothr-hubd.exe", "mothr-webview.exe", "LICENSE.txt", "licenses\OFL-Geist.txt") { Set-Content (Join-Path $src $f) "placeholder" }
           ./apps/desktop/windows/build-installer.ps1 -Version 0.0.0-dev.1 -Source $src -OutDir $env:RUNNER_TEMP
 
   # Same lint for macOS (Apple silicon), and the app bundle and disk image build. Only for pull
@@ -124,15 +135,20 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets --locked --config 'profile.dev.package."*".opt-level=0' -- -D warnings
 
+      - name: clippy (web view helper)
+        run: cargo clippy -p mothr-webview --features window --all-targets --locked --config 'profile.dev.package."*".opt-level=0' -- -D warnings
+
       # bundle.sh signs, lints Info.plist and makes the disk image; a tiny binary stands in for
       # the app (the release builds the real one). With a dev build's version, as nightlies have.
       - name: bundle
         run: |
           echo 'int main(void) { return 0; }' | cc -x c - -o "$RUNNER_TEMP/mothr"
           cp "$RUNNER_TEMP/mothr" "$RUNNER_TEMP/mothr-hubd"
-          apps/desktop/macos/bundle.sh 0.0.0-dev.1 arm64 "$RUNNER_TEMP/mothr" "$RUNNER_TEMP/out"
+          cp "$RUNNER_TEMP/mothr" "$RUNNER_TEMP/mothr-webview"
+          WEBVIEW_BINARY="$RUNNER_TEMP/mothr-webview" apps/desktop/macos/bundle.sh 0.0.0-dev.1 arm64 "$RUNNER_TEMP/mothr" "$RUNNER_TEMP/out"
           hdiutil imageinfo "$RUNNER_TEMP/out/mothr_0.0.0-dev.1_macos_arm64.dmg" >/dev/null
-          tar -tzf "$RUNNER_TEMP/out/mothr_0.0.0-dev.1_macos_arm64.tar.gz"
+          tar -tzf "$RUNNER_TEMP/out/mothr_0.0.0-dev.1_macos_arm64.tar.gz" | tee "$RUNNER_TEMP/tar.list"
+          grep -q 'Mothr.app/Contents/MacOS/mothr-webview$' "$RUNNER_TEMP/tar.list"
 
   # Release and hotfix pull requests into main (prepare-release.yml) build every platform, the
   # same builds the release makes (build.yml): what would ship is known to build before merging.

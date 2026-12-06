@@ -114,7 +114,7 @@ impl DesignsPage {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.designs = found;
+                this.designs = this.with_claude_designs(found, cx);
                 this.scanned = true;
                 this.scanning = false;
                 if std::mem::take(&mut this.open_latest)
@@ -128,6 +128,19 @@ impl DesignsPage {
                 cx.notify();
             });
         });
+    }
+
+    /// Designs made in Claude Design have no files to find: add the ones the chats know of.
+    fn with_claude_designs(&self, mut found: Vec<FoundDesign>, cx: &App) -> Vec<FoundDesign> {
+        let store = self.store.read(cx);
+        let mut known: std::collections::HashSet<PathBuf> = found.iter().map(|d| d.project.clone()).collect();
+        for s in store.sessions.iter().filter(|s| s.meta.kind == SessionKind::Design && s.meta.parent.is_none() && s.meta.design_engine == Some(DesignEngine::ClaudeDesign)) {
+            if known.insert(s.meta.project.clone()) {
+                found.push(FoundDesign { project: s.meta.project.clone(), doc: DesignDoc::default(), modified: Some(std::time::SystemTime::from(s.meta.updated_at)) });
+            }
+        }
+        found.sort_by_key(|d| std::cmp::Reverse(d.modified));
+        found
     }
 
     fn viewer_for(&mut self, project: PathBuf, cx: &mut Context<Self>) -> Entity<DesignViewer> {
@@ -243,7 +256,15 @@ impl DesignsPage {
             format!("{place} · {when}")
         };
         let detail_color = if needs { pal.warning } else if working { pal.brand } else { pal.text_faint };
-        let counts = counts_label(&d.doc);
+        let claude = latest_session(store, &d.project).is_some_and(|s| s.meta.design_engine == Some(DesignEngine::ClaudeDesign));
+        let pages = store
+            .sessions
+            .iter()
+            .filter(|s| s.meta.kind == SessionKind::Design && s.meta.project == d.project)
+            .flat_map(|s| s.entries.iter())
+            .filter(|e| matches!(e, Entry::Artifact { kind: ArtifactKind::Link, .. }))
+            .count();
+        let counts = if claude { format!("Claude Design · {pages} page{}", if pages == 1 { "" } else { "s" }) } else { counts_label(&d.doc) };
         v_flex()
             .id(ElementId::Name(format!("design-card-{index}").into()))
             .flex_1()
@@ -261,7 +282,18 @@ impl DesignsPage {
                 let folder = folder.clone();
                 menu.item(PopupMenuItem::new("Show design files").icon(icon("folder-open")).on_click(move |_, _, cx| cx.reveal_path(&folder)))
             })
-            .child(preview(&d.doc, 176., Corners { top: tokens::radius::LG - 1., bottom: 0. }, cx))
+            .child(if claude {
+                div()
+                    .h(sz(176.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(pal.surface_hover)
+                    .child(icon("palette").size(sz(30.)).text_color(pal.text_faint))
+                    .into_any_element()
+            } else {
+                preview(&d.doc, 176., Corners { top: tokens::radius::LG - 1., bottom: 0. }, cx).into_any_element()
+            })
             .child(
                 v_flex()
                     .px(sz(14.))

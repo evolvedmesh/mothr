@@ -649,9 +649,9 @@ fn demo_sessions() -> Vec<SessionState> {
         Entry::Assistant { id: "a1".into(), text: "I'll fix the type error. See [axum docs](https://docs.rs/axum) and `Router::new()`.\n\n| step | state |\n|---|---|\n| build | ok |".into(), streaming: false },
         Entry::Image { id: "img1".into(), path: images_dir().join(DEMO_IMAGE), mime: Some("image/png".into()) },
         Entry::Assistant { id: "a2".into(), text: "I wrote the write-up and a short deck about it; they're open in the panel.".into(), streaming: false },
-        Entry::Artifact { id: DEMO_ARTIFACTS[0].0.into(), title: DEMO_TITLES[0].into(), kind: DEMO_ARTIFACTS[0].3, path: artifacts_dir().join("demo").join(DEMO_ARTIFACTS[0].1), versions: vec![], at: Utc::now() },
-        Entry::Artifact { id: DEMO_ARTIFACTS[1].0.into(), title: DEMO_TITLES[1].into(), kind: DEMO_ARTIFACTS[1].3, path: artifacts_dir().join("demo").join(DEMO_ARTIFACTS[1].1), versions: vec![], at: Utc::now() },
-        Entry::Artifact { id: DEMO_ARTIFACTS[2].0.into(), title: DEMO_TITLES[2].into(), kind: DEMO_ARTIFACTS[2].3, path: artifacts_dir().join("demo").join(DEMO_ARTIFACTS[2].1), versions: vec![], at: Utc::now() },
+        Entry::Artifact { id: DEMO_ARTIFACTS[0].0.into(), title: DEMO_TITLES[0].into(), kind: DEMO_ARTIFACTS[0].3, path: artifacts_dir().join("demo").join(DEMO_ARTIFACTS[0].1), versions: vec![], at: Utc::now(), url: None },
+        Entry::Artifact { id: DEMO_ARTIFACTS[1].0.into(), title: DEMO_TITLES[1].into(), kind: DEMO_ARTIFACTS[1].3, path: artifacts_dir().join("demo").join(DEMO_ARTIFACTS[1].1), versions: vec![], at: Utc::now(), url: None },
+        Entry::Artifact { id: DEMO_ARTIFACTS[2].0.into(), title: DEMO_TITLES[2].into(), kind: DEMO_ARTIFACTS[2].3, path: artifacts_dir().join("demo").join(DEMO_ARTIFACTS[2].1), versions: vec![], at: Utc::now(), url: None },
         Entry::Notice { id: "n1".into(), level: NoticeLevel::Warning, text: "Context window is 76% full".into() },
         Entry::Permission(PermissionRequest { id: "p1".into(), tool_call_id: None, title: "Run `rm -rf target/`".into(), detail: Some("rm -rf target/".into()), kind: ToolKind::Execute, options: vec![
             PermissionOption { id: "allow".into(), label: "Allow once".into(), kind: PermissionOptionKind::AllowOnce },

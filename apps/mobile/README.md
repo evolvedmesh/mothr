@@ -149,6 +149,12 @@ Then pair the Android emulator with `http://10.0.2.2:7979/?token=devtoken-devtok
   other platforms say to open the page on the computer), pictures as they are. The share button
   asks the computer for an export (PDF, Word, PowerPoint…, `MothrClient.artifact`) and hands it
   to the Android share sheet through a `FileProvider`; iOS has no share sheet yet.
+- **Designs:** a design made in Claude Design shows its claude.ai pages as cards that open in the
+  phone's browser (`rememberOpenUrl`; claude.ai needs its own sign-in, so it isn't framed in a
+  `WebView`). A design made as Mothr design files has a "Design preview" card at the top of its
+  chat: the computer's one-page HTML export (`MothrClient.designPage`) in the same `WebView`.
+  The live Storybook runs on the computer and isn't proxied. The design chat is a normal chat, so
+  it stays promptable from the phone.
 - **Fonts:** Geist and Geist Mono, under the SIL OFL (`licenses/OFL-Geist.txt`). The terminal
   screen is set like the desktop's (Geist Mono, same colors), which only has ASCII and Latin-1, so
   box drawing, blocks and arrows come from JetBrains Mono (SIL OFL,

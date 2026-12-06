@@ -50,6 +50,7 @@ import dev.mothr.mobile.resources.ic_file
 import dev.mothr.mobile.resources.ic_file_text
 import dev.mothr.mobile.resources.ic_globe
 import dev.mothr.mobile.resources.ic_image
+import dev.mothr.mobile.resources.ic_palette
 import dev.mothr.mobile.resources.ic_presentation
 import dev.mothr.mobile.resources.ic_share_2
 import dev.mothr.mobile.resources.ic_x
@@ -62,6 +63,7 @@ private fun kindIcon(kind: String): DrawableResource = when (kind) {
     "slides" -> Res.drawable.ic_presentation
     "html" -> Res.drawable.ic_globe
     "image" -> Res.drawable.ic_image
+    "link" -> Res.drawable.ic_palette
     else -> Res.drawable.ic_file
 }
 
@@ -70,6 +72,7 @@ private fun kindLabel(kind: String): String = when (kind) {
     "slides" -> "Slides"
     "html" -> "Web page"
     "image" -> "Image"
+    "link" -> "On claude.ai"
     else -> "File"
 }
 
@@ -77,9 +80,10 @@ private fun kindLabel(kind: String): String = when (kind) {
 @Composable
 fun ArtifactCard(chatId: String, e: EntryView.Artifact, model: AppModel) {
     var open by remember { mutableStateOf(false) }
+    val openUrl = rememberOpenUrl()
     Row(
         Modifier.fillMaxWidth().clip(Radius.lg).border(1.dp, pal.border, Radius.lg).background(pal.surface)
-            .tap(shape = Radius.lg) { open = true }.padding(12.dp),
+            .tap(shape = Radius.lg) { if (e.url != null) openUrl(e.url!!) else open = true }.padding(12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -89,7 +93,7 @@ fun ArtifactCard(chatId: String, e: EntryView.Artifact, model: AppModel) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(e.title, style = type.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                kindLabel(e.kind) + if (e.versions > 1u) " · ${e.versions} versions" else "",
+                if (e.url != null) "Opens in the browser · sign in to Claude there" else kindLabel(e.kind) + if (e.versions > 1u) " · ${e.versions} versions" else "",
                 style = type.caption.copy(color = pal.textMuted),
             )
         }
@@ -211,6 +215,41 @@ private fun Slides(text: String) {
                     Modifier.clip(Radius.md).border(1.dp, if (i == at) pal.brand else pal.border, Radius.md).tap(shape = Radius.md) { at = i }
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                 ) { Text("${i + 1}  $title", style = type.caption.copy(color = if (i == at) pal.text else pal.textMuted), maxLines = 1) }
+            }
+        }
+    }
+}
+
+/** A design made as Mothr design files, as the computer's one-page export in a web view. */
+@Composable
+fun DesignPreviewCard(chatId: String, model: AppModel) {
+    var open by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().clip(Radius.lg).border(1.dp, pal.border, Radius.lg).background(pal.surface)
+            .tap(shape = Radius.lg) { open = true }.padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(36.dp).clip(Radius.md).background(pal.brandSoft), contentAlignment = Alignment.Center) {
+            Ico(Res.drawable.ic_palette, tint = pal.brand, size = 18.dp)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text("Design preview", style = type.label, maxLines = 1)
+            Text("Tokens, components and screens on one page", style = type.caption.copy(color = pal.textMuted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Ico(Res.drawable.ic_chevron_right, tint = pal.textFaint, size = 16.dp)
+    }
+    if (open) Dialog(onDismissRequest = { open = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val html by produceState<String?>(null, chatId) { value = model.designPage(chatId)?.bytes?.decodeToString() ?: "" }
+        Column(Modifier.fillMaxSize().background(pal.bg).statusBarsPadding().navigationBarsPadding()) {
+            Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconBtn(Res.drawable.ic_x) { open = false }
+                Text("Design preview", style = type.heading, modifier = Modifier.padding(start = 6.dp))
+            }
+            when (val h = html) {
+                null -> Text("Loading…", style = type.body.copy(color = pal.textMuted), modifier = Modifier.padding(20.dp))
+                "" -> Text("The design has no content yet.", style = type.body.copy(color = pal.textMuted), modifier = Modifier.padding(20.dp))
+                else -> ArtifactWebView(h, Modifier.fillMaxSize())
             }
         }
     }

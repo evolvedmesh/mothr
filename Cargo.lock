@@ -4751,6 +4751,7 @@ dependencies = [
  "gethostname",
  "mothr-artifacts",
  "mothr-core",
+ "mothr-design",
  "mothr-projects",
  "mothr-terminal",
  "qrcode",

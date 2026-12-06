@@ -1167,6 +1167,34 @@ impl Workspace {
                     chat.update(cx, |c, cx| c.set_agents_open(true, window, cx));
                 }
             }
+            // MOTHR_OPEN=design-demo:<claude|files>:<project>: a design chat on that folder (made in
+            // Claude Design with two shared pages, or as Mothr design files), open in its view (for
+            // screenshots; MOTHR_DESIGN_LIVE=1 opens the Live view).
+            Some(o) if o.starts_with("design-demo:") => {
+                let mut parts = o.splitn(3, ':').skip(1);
+                let claude = parts.next() == Some("claude");
+                let project = std::path::PathBuf::from(parts.next().unwrap_or("."));
+                let mut meta = SessionMeta::new(AgentKind::ClaudeCode, SessionKind::Design, project.clone(), PermissionMode::Ask);
+                meta.title = "A login card".into();
+                meta.status = SessionStatus::Idle;
+                meta.design_engine = Some(if claude { DesignEngine::ClaudeDesign } else { DesignEngine::MothrFiles });
+                let id = meta.id;
+                let mut state = SessionState::new(meta);
+                state.entries.push(Entry::User { id: "u1".into(), text: "/design a login card with one button".into(), attachments: vec![], at: chrono::Utc::now(), agent_ref: None, prev_ref: None });
+                state.entries.push(Entry::Assistant { id: "a1".into(), text: "The login card is ready. Tell me what to change.".into(), streaming: false });
+                if claude {
+                    for (n, title) in [("R6HcejchRDsbqQR4ZSXiWd", "Login Card"), ("QKN21svewxgyPb6SYRqWnd", "Login Card, dark")] {
+                        let link = mothr_core::ClaudeLink { url: format!("https://claude.ai/artifact/{n}"), title: Some(title.into()) };
+                        state.entries.push(mothr_core::link_entry(&link));
+                    }
+                }
+                this.store.update(cx, |s, cx| {
+                    s.sessions.push(state);
+                    cx.notify();
+                });
+                this.navigate(Route::Designs, window, cx);
+                this.designs.update(cx, |d, cx| d.open_project(project, Some(id), window, cx));
+            }
             // MOTHR_OPEN=artifact:<document|slides|html|image>:<path>: a chat whose agent made that
             // file, with the panel open on it (for screenshots).
             Some(o) if o.starts_with("artifact:") => {
@@ -1188,7 +1216,7 @@ impl Workspace {
                         ArtifactVersion { at: chrono::Utc::now() - chrono::Duration::minutes(10 * n as i64), file: copy }
                     })
                     .collect();
-                state.entries.push(Entry::Artifact { id: entry.clone(), title: "Demo artifact".into(), kind, path, versions, at: chrono::Utc::now() });
+                state.entries.push(Entry::Artifact { id: entry.clone(), title: "Demo artifact".into(), kind, path, versions, at: chrono::Utc::now(), url: None });
                 this.store.update(cx, |s, cx| {
                     s.sessions.push(state);
                     cx.notify();

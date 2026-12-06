@@ -7,6 +7,10 @@ import androidx.compose.ui.Modifier
 @Composable
 expect fun rememberShareFile(): (name: String, mime: String, bytes: ByteArray) -> Unit
 
+/** Opens an address in the phone's browser (claude.ai pages need their own sign-in). */
+@Composable
+expect fun rememberOpenUrl(): (url: String) -> Unit
+
 /** A web page the agent made, shown in the platform's web view (scripts run, nothing else is reachable). */
 @Composable
 expect fun ArtifactWebView(html: String, modifier: Modifier)

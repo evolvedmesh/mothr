@@ -322,6 +322,10 @@ pub struct SessionMeta {
     /// The pull request the chat opened (or that Mothr found for its branch).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr: Option<crate::pr::PullRequest>,
+    /// What a design chat makes the design in; unset on chats and on designs from before Claude
+    /// Design (those are Mothr design files).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design_engine: Option<crate::DesignEngine>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -397,6 +401,7 @@ impl SessionMeta {
             extra_projects: Vec::new(),
             worktree: None,
             pr: None,
+            design_engine: None,
         }
     }
 
@@ -684,10 +689,15 @@ pub enum Entry {
         id: EntryId,
         title: String,
         kind: crate::ArtifactKind,
+        /// The file; empty for a link.
+        #[serde(default)]
         path: PathBuf,
         #[serde(default)]
         versions: Vec<crate::ArtifactVersion>,
         at: DateTime<Utc>,
+        /// A page on the web (kind `link`): a Claude artifact or design the agent published.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
     },
     Plan {
         id: EntryId,
@@ -1601,6 +1611,7 @@ mod tests {
             path: "/tmp/deck.md".into(),
             versions: (0..versions).map(|i| crate::ArtifactVersion { at: Utc::now(), file: format!("/tmp/{i}.md").into() }).collect(),
             at: Utc::now(),
+            url: None,
         };
         assert!(s.apply(&SessionEvent::Upsert { entry: art("Deck", 1) }));
         s.apply(&SessionEvent::Upsert { entry: art("Deck v2", 2) });

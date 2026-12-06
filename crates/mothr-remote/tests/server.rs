@@ -666,7 +666,7 @@ async fn serves_artifacts_of_a_chat_and_exports_them() {
     let hub = FakeHub::new();
     let id = hub.first_id();
     hub.sessions.lock().unwrap()[0].apply(&SessionEvent::Upsert {
-        entry: Entry::Artifact { id: "art-1".into(), title: "Notes".into(), kind: ArtifactKind::Document, path: doc, versions: vec![], at: chrono::Utc::now() },
+        entry: Entry::Artifact { id: "art-1".into(), title: "Notes".into(), kind: ArtifactKind::Document, path: doc, versions: vec![], at: chrono::Utc::now(), url: None },
     });
     let (server, base, token) = start(hub, 0).await;
     let http = client();
@@ -692,6 +692,40 @@ async fn serves_artifacts_of_a_chat_and_exports_them() {
     let other = http.get(format!("{base}api/sessions/{id}/artifacts/u1")).bearer_auth(&token).send().await.unwrap();
     assert_eq!(other.status(), StatusCode::NOT_FOUND);
     let none = http.get(format!("{base}api/sessions/{}/artifacts/art-1", SessionId::new_v4())).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(none.status(), StatusCode::NOT_FOUND);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn serves_a_design_made_as_files_as_one_page() {
+    let dir = std::env::temp_dir().join(format!("mothr-design-page-test-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("mothr-design")).unwrap();
+    std::fs::write(
+        dir.join("mothr-design/system.json"),
+        r##"{"name":"Acme","tokens":{"colors":{"primary":"#6366F1"}},"components":[{"name":"Button","node":{"type":"button","text":"Go","style":{"bg":"$primary"}}}]}"##,
+    )
+    .unwrap();
+    let hub = FakeHub::new();
+    let id = hub.first_id();
+    {
+        let mut sessions = hub.sessions.lock().unwrap();
+        sessions[0].meta.kind = SessionKind::Design;
+        sessions[0].meta.project = dir.clone();
+    }
+    let (server, base, token) = start(hub, 0).await;
+    let http = client();
+    let url = format!("{base}api/sessions/{id}/design");
+
+    assert_eq!(http.get(&url).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    let res = http.get(&url).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers()["content-type"].to_str().unwrap().starts_with("text/html"));
+    assert!(res.headers()["content-security-policy"].to_str().unwrap().starts_with("sandbox"));
+    let html = res.text().await.unwrap();
+    assert!(html.contains("<title>Acme</title>") && html.contains("#6366f1"), "{html}");
+    // Not a design, or no such chat: nothing.
+    let none = http.get(format!("{base}api/sessions/{}/design", SessionId::new_v4())).bearer_auth(&token).send().await.unwrap();
     assert_eq!(none.status(), StatusCode::NOT_FOUND);
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);

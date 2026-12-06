@@ -55,6 +55,7 @@ pub fn router(state: AppState, extra: Router<AppState>) -> Router {
         .route("/api/projects/find", get(project_find))
         .route("/api/images/{name}", get(image))
         .route("/api/sessions/{id}/artifacts/{entry}", get(artifact))
+        .route("/api/sessions/{id}/design", get(design_page))
         .route("/api/command", post(command))
         .route("/api/ws", get(ws_upgrade))
         .merge(extra)
@@ -347,6 +348,35 @@ async fn artifact(State(st): State<AppState>, Path((id, entry)): Path<(SessionId
         }
         Ok(Err(e)) if mothr_artifacts::is_missing(&e) => not_found("the file is gone from the computer"),
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": format!("{e:#}") }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+/// A design made as Mothr design files, as one self-contained page (the same HTML export the
+/// desktop makes, without its fonts and icons): for the web client and the phone, which can't
+/// reach the desktop's live Storybook. A design made in Claude Design has claude.ai pages instead.
+async fn design_page(State(st): State<AppState>, Path(id): Path<SessionId>) -> Response {
+    let not_found = |why: &str| (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": why }))).into_response();
+    let Some(session) = st.hub.session(id) else { return not_found("no such session") };
+    if session.meta.kind != mothr_core::SessionKind::Design || session.meta.design_engine == Some(mothr_core::DesignEngine::ClaudeDesign) {
+        return not_found("this chat has no design files");
+    }
+    let (project, name) = (session.meta.project.clone(), session.meta.project_name());
+    let page = tokio::task::spawn_blocking(move || {
+        let doc = mothr_design::load(&project);
+        (!doc.is_empty()).then(|| mothr_design::export::export_html(&doc, &name, &mothr_design::export::ExportAssets::default()))
+    })
+    .await;
+    match page {
+        Ok(Some(html)) => {
+            let mut res = ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response();
+            let h = res.headers_mut();
+            h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox allow-scripts allow-popups"));
+            h.insert("x-frame-options", HeaderValue::from_static("SAMEORIGIN"));
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+            res
+        }
+        Ok(None) => not_found("the design has no content yet"),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
     }
 }

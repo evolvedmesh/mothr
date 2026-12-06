@@ -3,6 +3,7 @@
 
 pub mod export;
 pub mod model;
+pub mod studio;
 
 pub use model::*;
 
@@ -318,6 +319,36 @@ text_align, opacity, overflow ("hidden").
 1. Ask the user clarifying questions when the brief is vague (product, audience, mood, platforms).
 2. Establish tokens and core components in system.json first, then build screens from components.
 3. Keep JSON valid. After each change, briefly tell the user what changed and what to look at.
+
+## A consistent system
+Mothr turns these files into a live Storybook (a tokens page, a story for every component
+variant, a story for every screen) and shows it in a window beside this chat, updating as you
+save. The user fine-tunes by prompting, so the files are the only source of truth:
+- Define every color, type style, spacing step, radius and shadow as a token. Screens and
+  components use `$token` references, never raw hex or pixel values the system already names.
+- Build each screen from components with `ref`. When a pattern appears twice, make it a
+  component with a variant per state (Default, Hover, Disabled, ...).
+- Name things the way a developer would (`Button / Primary`, `Card / Product`), so the Storybook
+  reads like a component library.
+- Make small edits: a changed token or variant updates the whole design and the Storybook at once.
+- Don't edit anything Mothr generates (the Storybook project and exports live outside the repo).
+"##;
+
+/// Guide given to Claude Code at the start of a design made in Claude Design.
+pub const CLAUDE_DESIGN_INSTRUCTIONS: &str = r##"# Mothr Design mode, with Claude Design
+
+You are working inside Mothr's Design mode, and this design is made in Claude Design: the
+user's first message starts with `/design`, which publishes the design as an artifact on
+claude.ai. Mothr shows that page in its own window beside this chat, so the user can watch it
+and ask for changes while they look.
+
+- Follow `/design` to make the design. Don't write `mothr-design/` JSON, and don't add files to
+  the project unless the user asks for them.
+- For every later request ("make the header taller", "try a darker theme"), change the same
+  artifact by its link instead of making a new one. Make a new artifact only when asked.
+- Finish each reply with the claude.ai link of the page you changed, as `[title](link)`, and one
+  or two plain sentences on what changed. Mothr turns links into cards.
+- Ask one short question when the brief is too vague to start (product, audience, mood).
 "##;
 
 #[cfg(test)]

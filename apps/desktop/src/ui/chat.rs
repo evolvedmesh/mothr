@@ -177,8 +177,11 @@ impl ChatView {
                     if let SessionEvent::Upsert { entry: Entry::Artifact { id, .. } } = e
                         && this.artifacts_seen.insert(id.clone())
                     {
-                        // A new artifact opens the panel once; closing it keeps it closed.
-                        this.open_artifact(id.clone(), window, cx);
+                        // A new artifact opens the panel once; closing it keeps it closed. In a
+                        // design chat the design's own pane shows the pages it links.
+                        if this.store.read(cx).session(this.id).is_some_and(|s| s.meta.kind != SessionKind::Design) {
+                            this.open_artifact(id.clone(), window, cx);
+                        }
                     }
                     if let SessionEvent::Status { status } = e {
                         match status {
@@ -1254,9 +1257,17 @@ impl ChatView {
                 let Some(shown) = artifact::find(self.store.read(cx), self.id, id) else { return div().into_any_element() };
                 let target = artifact::Target { store: self.store.clone(), session: self.id, entry: id.clone(), version: None };
                 let (me, entry) = (cx.entity().downgrade(), id.clone());
+                // A design's pages open in the design's own window, in step with its pane.
+                let design = self.store.read(cx).session(self.id).filter(|s| s.meta.kind == SessionKind::Design).map(|s| format!("design:{}", s.meta.project.display()));
+                let page = shown.url.clone().zip(design).map(|(url, key)| (url, key, shown.title.clone()));
                 v_flex()
                     .w_full()
                     .child(artifact::card(&shown, target, move |_, window, cx| {
+                        if let Some((url, key, title)) = &page {
+                            let place = crate::webview::place_for(window, cx);
+                            crate::webview::show(cx, key, url, title, place);
+                            return;
+                        }
                         me.update(cx, |this, cx| this.open_artifact(entry.clone(), window, cx)).ok();
                     }, &pal))
                     .into_any_element()
