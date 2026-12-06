@@ -6,7 +6,7 @@ use super::commit_ref::{self, CommitRef};
 use super::git_graph::{GitGraph, GitGraphEvent};
 use super::terminal::{TerminalEvent, TerminalView, docked};
 use super::diff::{InlineDiffs, stat_label};
-use super::home::mode_menu;
+use super::home::{mode_menu, mode_tip};
 use super::kit::*;
 use super::options::{Pick, RunSettings, run_settings, settings_for};
 use super::tokens;
@@ -2033,7 +2033,7 @@ impl ChatView {
                                     .tooltip("Attach files or images (drop or paste them too)")
                                     .on_click(cx.listener(|this, _, window, cx| this.attach(window, cx))),
                             )
-                            .child(mode_menu("chat-mode", modes, mode, Some(format!("{} — {}", mode.label(), mode.description())), weak, |this: &mut ChatView, m, window, cx| {
+                            .child(mode_menu("chat-mode", agent, modes, mode, Some(mode_tip(agent, mode)), weak, |this: &mut ChatView, m, window, cx| {
                                 this.dispatch(SessionCommand::SetMode { mode: m }, window, cx);
                             }))
                             .child(

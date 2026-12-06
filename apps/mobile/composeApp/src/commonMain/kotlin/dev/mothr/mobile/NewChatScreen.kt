@@ -114,13 +114,13 @@ fun NewChatScreen(model: AppModel) {
     val effort = settings?.efforts?.firstOrNull { it.id == (effortChoice ?: Choice(agentKey?.let(model::lastEffort))).id }
     val context = settings?.contexts?.firstOrNull { it.id == (contextChoice ?: Choice(agentKey?.let(model::lastContext))).id }
 
-    // The mode list depends on the agent and the model (Default: the agent's "default" entry);
+    // The mode list is the agent's own and depends on the model (Default: the agent's "default" entry);
     // fall back to its closest supported mode.
-    var modeId by remember { mutableStateOf<String?>(null) }
+    var modeId by remember(agentKey) { mutableStateOf<String?>(null) }
     val unsupported = (modelOption ?: agent?.models?.firstOrNull { it.id == "default" })?.unsupportedModes.orEmpty()
     val modes = agent?.modes.orEmpty().filter { it.id !in unsupported }
-    val wantedMode = modeId ?: model.lastMode ?: "ask"
-    val mode = modes.firstOrNull { it.id == wantedMode } ?: modes.firstOrNull()
+    val wantedMode = modeId ?: agent?.defaultMode
+    val mode = modes.firstOrNull { it.id == wantedMode } ?: modes.firstOrNull { it.id == "ask" } ?: modes.firstOrNull()
 
     var picked by remember {
         mutableStateOf(model.takeNewChatProject()?.let { ProjectPick(it) } ?: loaded?.projectPath?.let { path -> draftProject(model, path) })

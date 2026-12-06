@@ -65,6 +65,8 @@ pub struct Store {
     pub recent_projects: Vec<ProjectRef>,
     /// Models each agent offers, so a new chat can pick one before any session exists.
     pub agent_models: std::collections::BTreeMap<AgentKind, Vec<ModelInfo>>,
+    /// The permission mode a new chat starts in, per agent.
+    pub new_chat_modes: std::collections::BTreeMap<AgentKind, PermissionMode>,
     pub toasts: Vec<Toast>,
     /// True once the first snapshot arrived.
     pub loaded: bool,
@@ -100,6 +102,7 @@ impl Store {
         self.pinned_projects = snap.pinned_projects;
         self.recent_projects = snap.recent_projects;
         self.agent_models = snap.agent_models;
+        self.new_chat_modes = snap.new_chat_modes;
         self.terminals = snap.terminals.into_iter().map(|t| (t.id, t)).collect();
         self.drafts = snap.drafts;
         self.loaded = true;
@@ -257,6 +260,10 @@ impl Store {
             | HubEvent::GithubStatus { .. }
             | HubEvent::Github { .. }
             | HubEvent::GithubAuth { .. } => None,
+            HubEvent::NewChatModes { modes } => {
+                self.new_chat_modes = modes;
+                None
+            }
             HubEvent::Draft { draft } => {
                 self.drafts.retain(|d| d.id != draft.id);
                 self.drafts.insert(0, draft);
@@ -506,9 +513,9 @@ impl Store {
         let steps = transcript.map(|t| steps_views(&t.entries, &entries)).unwrap_or_default();
         Some(ChatDetail {
             summary: self.summary(s),
-            mode: mode_option(m.permission_mode),
+            mode: mode_option(m.agent, m.permission_mode),
             // Only what the chat's model can run (Claude's auto mode needs a model with it).
-            modes: permission_modes(m.agent, models, m.model.as_deref()).into_iter().map(mode_option).collect(),
+            modes: permission_modes(m.agent, models, m.model.as_deref()).into_iter().map(|p| mode_option(m.agent, p)).collect(),
             model: m.model.clone(),
             model_name: m.model.as_deref().map(|id| mothr_core::model_name(models, id)),
             models: model_options(models),
@@ -561,7 +568,8 @@ impl Store {
                     available: install.is_some_and(|a| a.available()),
                     version: install.and_then(|a| a.version.clone()),
                     note: install.and_then(|a| a.note.clone()),
-                    modes: k.supported_modes().iter().map(|&p| mode_option(p)).collect(),
+                    modes: k.supported_modes().into_iter().map(|p| mode_option(k, p)).collect(),
+                    default_mode: self.new_chat_modes.get(&k).copied().unwrap_or_default().for_agent(k).id().to_string(),
                     models: self.agent_models.get(&k).map(|m| model_options(m)).unwrap_or_default(),
                 }
             })
@@ -682,8 +690,10 @@ fn draft_view(d: &mothr_core::Draft, now: DateTime<Utc>) -> DraftView {
     }
 }
 
-pub fn mode_option(p: PermissionMode) -> ModeOption {
-    ModeOption { id: p.id().into(), label: p.label().into(), description: p.description().into(), dangerous: p.is_dangerous() }
+/// `mode` as `agent` presents it: its own name and description.
+pub fn mode_option(agent: AgentKind, mode: PermissionMode) -> ModeOption {
+    let spec = agent.mode_spec(mode);
+    ModeOption { id: spec.mode.id().into(), label: spec.label.into(), description: spec.description.into(), dangerous: spec.mode.is_dangerous() }
 }
 
 fn project_view(p: &ProjectRef) -> ProjectView {
@@ -1076,6 +1086,28 @@ mod tests {
         assert_eq!(stored_image(Path::new("/x/images/.hidden.png")), None);
         let e = entry_view(&Entry::Image { id: "i".into(), path: "/home/u/project/plot.png".into(), mime: None });
         assert_eq!(e, EntryView::Image { id: "i".into(), name: None, label: "Image: plot.png".into() });
+    }
+
+    #[test]
+    fn each_agent_lists_its_own_modes_and_where_a_new_chat_starts() {
+        let mut st = store(vec![]);
+        let agents = st.agents();
+        let modes = |st: &Store, k: AgentKind| {
+            let a = st.agents().into_iter().find(|a| a.agent.id == k.id()).unwrap();
+            (a.modes.iter().map(|m| m.label.clone()).collect::<Vec<_>>(), a.default_mode)
+        };
+        assert_eq!(agents.len(), AgentKind::ALL.len());
+        assert_eq!(modes(&st, AgentKind::ClaudeCode).0, ["Manual", "Accept edits", "Plan", "Auto", "Bypass Permissions"]);
+        assert_eq!(modes(&st, AgentKind::Copilot).0, ["Agent", "Plan", "Assisted", "Allow All", "Autopilot"]);
+        assert_eq!(modes(&st, AgentKind::Copilot).1, "ask");
+        // The desktop says where each agent's next chat starts; a mode the agent lacks maps to its nearest.
+        st.apply_event(HubEvent::NewChatModes {
+            modes: [(AgentKind::Copilot, PermissionMode::Plan), (AgentKind::OpenCode, PermissionMode::AllowAll)].into(),
+        });
+        assert_eq!(modes(&st, AgentKind::Copilot).1, "plan");
+        assert_eq!(modes(&st, AgentKind::OpenCode).1, "ask");
+        let danger: Vec<_> = st.agents().into_iter().flat_map(|a| a.modes).filter(|m| m.dangerous).map(|m| m.label).collect();
+        assert!(danger.contains(&"Bypass Permissions".to_string()) && danger.contains(&"Autopilot".to_string()));
     }
 
     fn session(title: &str, status: SessionStatus) -> SessionState {

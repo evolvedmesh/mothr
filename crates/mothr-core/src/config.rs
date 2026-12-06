@@ -171,6 +171,9 @@ pub struct AgentOverride {
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     pub default_model: Option<String>,
+    /// The permission mode new chats with this agent start in (one the agent has).
+    #[serde(default)]
+    pub default_mode: Option<PermissionMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -372,7 +375,13 @@ pub struct Settings {
     pub project_roots: Vec<PathBuf>,
     pub scan_depth: usize,
     pub default_agent: Option<AgentKind>,
+    /// The mode new chats start in for an agent that has no `default_mode` of its own (the
+    /// nearest mode it has). Older versions kept one for every agent.
     pub default_mode: PermissionMode,
+    /// New chats start in the permission mode you last chose for their agent.
+    pub remember_permission_mode: bool,
+    /// Last permission mode chosen per agent.
+    pub last_modes: BTreeMap<AgentKind, PermissionMode>,
     pub agents: BTreeMap<AgentKind, AgentOverride>,
     pub remote: RemoteSettings,
     /// Seconds between account-limit refreshes.
@@ -437,6 +446,8 @@ impl Default for Settings {
             scan_depth: 4,
             default_agent: None,
             default_mode: PermissionMode::Ask,
+            remember_permission_mode: false,
+            last_modes: BTreeMap::new(),
             agents: BTreeMap::new(),
             remote: RemoteSettings::default(),
             usage_poll_secs: 120,
@@ -469,6 +480,33 @@ impl Settings {
         } else {
             self.default_agent
         }
+    }
+
+    /// The permission mode a new chat with `agent` starts in: the one chosen last when
+    /// remembering is on, else the agent's configured default. Always a mode the agent has.
+    pub fn new_chat_mode(&self, agent: AgentKind) -> PermissionMode {
+        let fixed = self.agents.get(&agent).and_then(|o| o.default_mode).unwrap_or(self.default_mode).for_agent(agent);
+        if self.remember_permission_mode {
+            self.last_modes.get(&agent).map_or(fixed, |m| m.for_agent(agent))
+        } else {
+            fixed
+        }
+    }
+
+    /// [`Self::new_chat_mode`] for every agent.
+    pub fn new_chat_modes(&self) -> BTreeMap<AgentKind, PermissionMode> {
+        AgentKind::ALL.into_iter().map(|a| (a, self.new_chat_mode(a))).collect()
+    }
+
+    /// Record the permission mode chosen for `agent` (no-op unless remembering is enabled, and for
+    /// modes that approve everything, which never become the start of every new chat). Returns
+    /// whether it changed.
+    pub fn record_mode(&mut self, agent: AgentKind, mode: PermissionMode) -> bool {
+        let mode = mode.for_agent(agent);
+        if !self.remember_permission_mode || mode.is_dangerous() {
+            return false;
+        }
+        self.last_modes.insert(agent, mode) != Some(mode)
     }
 
     /// Model new chats with `agent` should start with (None = the agent's own default).
@@ -661,9 +699,43 @@ mod tests {
     #[test]
     fn default_mode_falls_back_per_agent() {
         assert_eq!(PermissionMode::Auto.for_agent(AgentKind::ClaudeCode), PermissionMode::Auto);
-        assert_eq!(PermissionMode::Auto.for_agent(AgentKind::Hermes), PermissionMode::Ask);
-        assert_eq!(PermissionMode::Plan.for_agent(AgentKind::Codex), PermissionMode::Ask);
+        assert_eq!(PermissionMode::Auto.for_agent(AgentKind::Hermes), PermissionMode::AcceptEdits);
+        assert_eq!(PermissionMode::Plan.for_agent(AgentKind::Codex), PermissionMode::ReadOnly);
         assert_eq!(PermissionMode::AcceptEdits.for_agent(AgentKind::Copilot), PermissionMode::Ask);
-        assert_eq!(PermissionMode::AllowAll.for_agent(AgentKind::OpenCode), PermissionMode::AllowAll);
+        assert_eq!(PermissionMode::AllowAll.for_agent(AgentKind::OpenCode), PermissionMode::Ask);
+    }
+
+    #[test]
+    fn new_chats_start_in_the_remembered_mode() {
+        let mut s = Settings::default();
+        // Off by default: older settings files behave as before.
+        let old: Settings = toml::from_str("default_mode = \"plan\"").unwrap();
+        assert!(!old.remember_permission_mode && old.last_modes.is_empty());
+        assert_eq!(old.new_chat_mode(AgentKind::ClaudeCode), PermissionMode::Plan);
+        assert_eq!(old.new_chat_mode(AgentKind::Hermes), PermissionMode::Ask);
+
+        assert!(!s.record_mode(AgentKind::Copilot, PermissionMode::Plan), "not remembering yet");
+        assert_eq!(s.new_chat_mode(AgentKind::Copilot), PermissionMode::Ask);
+
+        s.remember_permission_mode = true;
+        assert!(s.record_mode(AgentKind::Copilot, PermissionMode::Plan));
+        assert!(!s.record_mode(AgentKind::Copilot, PermissionMode::Plan), "unchanged");
+        assert!(s.record_mode(AgentKind::ClaudeCode, PermissionMode::AcceptEdits));
+        // Each agent keeps its own.
+        assert_eq!(s.new_chat_mode(AgentKind::Copilot), PermissionMode::Plan);
+        assert_eq!(s.new_chat_mode(AgentKind::ClaudeCode), PermissionMode::AcceptEdits);
+        assert_eq!(s.new_chat_mode(AgentKind::Hermes), PermissionMode::Ask);
+        // Modes that approve everything aren't carried into the next chat.
+        assert!(!s.record_mode(AgentKind::ClaudeCode, PermissionMode::AllowAll));
+        assert_eq!(s.new_chat_mode(AgentKind::ClaudeCode), PermissionMode::AcceptEdits);
+        // A stored mode its agent no longer has maps to the nearest one.
+        s.last_modes.insert(AgentKind::OpenCode, PermissionMode::AllowAll);
+        assert_eq!(s.new_chat_mode(AgentKind::OpenCode), PermissionMode::Ask);
+        // Switched off, the agent's own default applies again.
+        s.remember_permission_mode = false;
+        s.agents.entry(AgentKind::Copilot).or_default().default_mode = Some(PermissionMode::Auto);
+        assert_eq!(s.new_chat_mode(AgentKind::Copilot), PermissionMode::Auto);
+        let back: Settings = toml::from_str(&toml::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.last_modes.get(&AgentKind::Copilot), Some(&PermissionMode::Plan));
     }
 }

@@ -113,7 +113,7 @@ impl ModelInfo {
 pub fn permission_modes(agent: AgentKind, models: &[ModelInfo], model: Option<&str>) -> Vec<PermissionMode> {
     let info = model.and_then(|m| models.iter().find(|x| x.id == m)).or_else(|| models.iter().find(|x| x.id == "default"));
     let unsupported = info.map(|i| i.unsupported_modes.as_slice()).unwrap_or_default();
-    agent.supported_modes().iter().copied().filter(|m| !unsupported.contains(m)).collect()
+    agent.supported_modes().into_iter().filter(|m| !unsupported.contains(m)).collect()
 }
 
 /// The reasoning levels and context sizes a chat on `model` (`None`: the agent's default) can
@@ -1275,7 +1275,7 @@ mod tests {
         let mut haiku = ModelInfo::new("claude-haiku-4-5", "Haiku 4.5", None);
         haiku.unsupported_modes = vec![PermissionMode::Auto];
         let models = vec![ModelInfo::new("default", "Default", None), haiku];
-        let all = AgentKind::ClaudeCode.supported_modes().to_vec();
+        let all = AgentKind::ClaudeCode.supported_modes();
         assert_eq!(permission_modes(AgentKind::ClaudeCode, &models, None), all);
         assert_eq!(permission_modes(AgentKind::ClaudeCode, &models, Some("claude-opus-5-5")), all);
         let modes = permission_modes(AgentKind::ClaudeCode, &models, Some("claude-haiku-4-5"));

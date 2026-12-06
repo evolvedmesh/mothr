@@ -19,6 +19,8 @@ fn claude_mode(m: PermissionMode) -> &'static str {
         PermissionMode::Auto => "auto",
         PermissionMode::Plan => "plan",
         PermissionMode::AllowAll => "bypassPermissions",
+        // Modes of other agents; the hub only hands Claude Code its own.
+        PermissionMode::Autopilot | PermissionMode::DontAsk | PermissionMode::ReadOnly => "default",
     }
 }
 
@@ -31,7 +33,7 @@ fn mode_from_claude(m: &str) -> Option<PermissionMode> {
     Some(match m {
         "default" | "manual" => PermissionMode::Ask,
         "acceptEdits" => PermissionMode::AcceptEdits,
-        "auto" | "dontAsk" => PermissionMode::Auto,
+        "auto" => PermissionMode::Auto,
         "plan" => PermissionMode::Plan,
         "bypassPermissions" => PermissionMode::AllowAll,
         _ => return None,
@@ -587,7 +589,7 @@ impl Driver {
                 if ok {
                     self.mode_changed(m);
                 } else {
-                    self.em.notice(NoticeLevel::Warning, format!("Couldn't switch to {}: {}", m.label(), err.unwrap_or_default()));
+                    self.em.notice(NoticeLevel::Warning, format!("Couldn't switch to {}: {}", AgentKind::ClaudeCode.mode_label(m), err.unwrap_or_default()));
                 }
             }
             Some(Pending::ContextUsage) => {
