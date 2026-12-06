@@ -164,15 +164,32 @@ impl DemoHub {
                     entry: Entry::Tool(tool),
                 },
             );
+            // "slow" in the prompt: keep working for a while, to try what the composer offers while busy.
+            if prompt.to_lowercase().contains("slow") {
+                pause(20_000);
+            }
             // "permission" / "question" in the prompt: stop and wait for the user, like a real
             // agent would ("later" waits a few seconds first, to test phone notifications).
             let lower = prompt.to_lowercase();
             if lower.contains("permission") || lower.contains("question") {
                 pause(if lower.contains("later") { 8_000 } else { 300 });
                 let entry = if lower.contains("permission") {
+                    // The tool call the permission is for, waiting like a real agent's.
+                    let waiting = ToolCall {
+                        id: new_entry_id(),
+                        name: "Bash".into(),
+                        title: "cargo publish -p mothr-core".into(),
+                        kind: ToolKind::Execute,
+                        status: ToolStatus::Pending,
+                        input: Some("cargo publish -p mothr-core".into()),
+                        output: None,
+                        diffs: vec![],
+                        locations: vec![],
+                    };
+                    hub.emit(id, SessionEvent::Upsert { entry: Entry::Tool(waiting.clone()) });
                     Entry::Permission(PermissionRequest {
                         id: new_entry_id(),
-                        tool_call_id: None,
+                        tool_call_id: Some(waiting.id),
                         title: "Run `cargo publish`".into(),
                         detail: Some("cargo publish -p mothr-core".into()),
                         kind: ToolKind::Execute,
@@ -250,6 +267,15 @@ impl DemoHub {
                     status: SessionStatus::Idle,
                 },
             );
+            // What was queued while it worked goes next, like the hub does.
+            let next = {
+                let mut list = hub.sessions.lock().unwrap();
+                list.iter_mut().find(|s| s.meta.id == id).and_then(|s| (!s.meta.queue.is_empty()).then(|| s.meta.queue.remove(0)))
+            };
+            if let Some(q) = next {
+                hub.with_meta(id, |_| {});
+                hub.fake_turn(id, q.text);
+            }
         });
     }
 }
@@ -364,7 +390,15 @@ impl HubApi for DemoHub {
             }
             AppCommand::Session { id, command } => {
                 match command {
-                    SessionCommand::Prompt { text, .. } => this.fake_turn(id, text),
+                    SessionCommand::Prompt { text, attachments, delivery } => {
+                        let busy = this.session(id).is_some_and(|s| matches!(s.meta.status, SessionStatus::Working | SessionStatus::NeedsInput));
+                        if busy && delivery == Delivery::Normal {
+                            let q = QueuedPrompt { id: new_entry_id(), text, attachments };
+                            this.with_meta(id, |m| m.queue.push(q));
+                        } else {
+                            this.fake_turn(id, text);
+                        }
+                    }
                     SessionCommand::Cancel => this.emit(
                         id,
                         SessionEvent::Status {
@@ -410,6 +444,10 @@ impl HubApi for DemoHub {
                 }
                 Ok(None)
             }
+            AppCommand::Dequeue { id, queue_id } => Ok({
+                this.with_meta(id, |m| m.queue.retain(|q| q.id != queue_id));
+                None
+            }),
             AppCommand::SaveDraft { draft } => {
                 let mut drafts = self.drafts.lock().unwrap();
                 drafts.retain(|d| d.id != draft.id);

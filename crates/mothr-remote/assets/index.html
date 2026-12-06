@@ -59,6 +59,7 @@ body.in-session #session-pane{transform:none}
 .pill.warn{border-color:color-mix(in srgb,var(--warn) 50%,var(--line));color:var(--warn)}
 .pill.crit{border-color:color-mix(in srgb,var(--crit) 55%,var(--line));color:var(--crit)}
 .pill.warn b,.pill.crit b{color:inherit}
+@media (max-width:520px){.pill .nm{display:none}}
 /* ---------- session list ---------- */
 #list{flex:1;overflow-y:auto;padding:6px 0 96px;-webkit-overflow-scrolling:touch}
 .group h3{margin:14px 16px 4px;font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);display:flex;align-items:center;gap:8px}
@@ -155,8 +156,8 @@ details>summary::-webkit-details-marker{display:none}
 .chev{transition:transform .2s var(--ease);color:var(--dim)}
 details[open]>summary .chev{transform:rotate(90deg)}
 .think{color:var(--mut);font-size:14px}
-.think>summary{display:inline-flex;align-items:center;gap:6px;padding:4px 10px 4px 6px;border-radius:999px;background:var(--card);border:1px solid var(--line);font-size:13px}
-.think>summary .pv{max-width:52vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dim)}
+.think>summary{display:inline-flex;max-width:100%;box-sizing:border-box;align-items:center;gap:6px;padding:4px 10px 4px 6px;border-radius:999px;background:var(--card);border:1px solid var(--line);font-size:13px}
+.think>summary .pv{min-width:0;max-width:52vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dim)}
 .think .md{margin:8px 0 0 10px;padding-left:12px;border-left:2px solid var(--line)}
 .steps{display:flex}
 .steps>button{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:4px 10px 4px 6px;border-radius:999px;background:var(--card);border:1px solid var(--line);color:var(--mut);font-size:13px;text-align:left}
@@ -174,7 +175,8 @@ details[open]>summary .chev{transform:rotate(90deg)}
 .tstat.failed{color:var(--crit)}.tstat.completed{color:var(--ok)}
 .spin{width:12px;height:12px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:spin .8s linear infinite}
 .tool-in{padding:0 12px 9px 47px;color:var(--mut);white-space:pre-wrap;word-break:break-all;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
-.sub{border-top:1px solid var(--line)}
+details.sub{border-top:1px solid var(--line)}
+.entry.covered{display:none}
 .sub>summary{display:flex;align-items:center;gap:6px;padding:7px 12px;font-size:12.5px;color:var(--mut)}
 .sub>summary .p{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono)}
 .sub pre.box{max-height:360px;overflow:auto;border-top:1px solid var(--line);color:var(--mut);white-space:pre-wrap;word-break:break-all}
@@ -247,13 +249,23 @@ details[open]>summary .chev{transform:rotate(90deg)}
 #prompt:focus{border-color:color-mix(in srgb,var(--acc) 70%,var(--line))}
 .composer.full{position:fixed;inset:0;z-index:15;display:flex;flex-direction:column;border-top:0;padding:calc(8px + env(safe-area-inset-top)) 12px calc(10px + env(safe-area-inset-bottom))}
 .composer.full .comp-in{flex:1;min-height:0;width:100%;display:flex;flex-direction:column}
-.composer.full .comp-row{flex:1;min-height:0}
+.composer.full .comp-row{flex:1;min-height:0;display:grid;grid-template-columns:1fr auto auto;grid-template-rows:minmax(0,1fr) auto;gap:8px}
+.composer.full #prompt{grid-column:1/-1}
+.composer.full #stop{grid-column:2}.composer.full #send{grid-column:3}
 .composer.full #prompt{align-self:stretch;max-height:none;height:auto!important;font-size:16px;line-height:1.55}
 .round{flex:none;width:44px;height:44px;border-radius:14px;display:grid;place-items:center;transition:transform .12s,opacity .2s}
 .round:active{transform:scale(.94)}
 #send{background:var(--acc);color:var(--acc-fg)}
 #stop{background:var(--card2);border:1px solid var(--line);color:var(--crit);display:none}
 #stop.show{display:grid}
+.deliver{display:flex;align-items:center;gap:8px;margin-bottom:7px}
+.deliver[hidden]{display:none}
+.deliver .hint{flex:1;min-width:0;font-size:12px;color:var(--dim)}
+.deliver .btn{padding:6px 12px;font-size:13px}
+.qrow{display:flex;align-items:center;gap:8px;margin-bottom:6px;padding:3px 4px 3px 12px;border-radius:11px;background:var(--card2);font-size:13.5px}
+.qrow .i{flex:none;color:var(--dim)}
+.qrow .qt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.qrow .btn{flex:none;padding:5px 10px;font-size:12.5px}
 .banner{display:flex;align-items:center;gap:10px;justify-content:space-between;padding:8px 12px;margin-bottom:8px;border-radius:11px;background:var(--card);border:1px solid var(--line);font-size:13px;color:var(--mut)}
 /* ---------- sheets & toasts ---------- */
 .sheet-wrap{position:fixed;inset:0;z-index:20;display:flex;align-items:flex-end;justify-content:center;background:rgba(0,0,0,.45);opacity:0;pointer-events:none;transition:opacity .25s}
@@ -352,6 +364,7 @@ body.art-open #art{display:flex}
 .art-h{display:flex;align-items:center;gap:8px;padding:calc(10px + env(safe-area-inset-top)) 12px 10px;border-bottom:1px solid var(--line)}
 .art-h .ti{min-width:0;flex:1;display:flex;align-items:baseline;gap:8px}.art-h .ti b{font-size:15px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.art-h .ti span{font-size:12px;color:var(--dim);flex:none}
 .art-h .sel{max-width:150px}
+@media (max-width:520px){.art-h .ti>span{display:none}.art-h .sel{max-width:96px}}
 .art-b{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column}
 .art-doc{max-width:720px;width:100%;margin:0 auto;padding:22px 20px 60px}
 .art-frame{flex:1;min-height:0;width:100%;border:0;background:#fff}
@@ -396,7 +409,9 @@ body.art-open #art{display:flex}
       <div class="qdock" id="qdock"></div>
       <div class="comp-in">
         <div id="banner"></div>
+        <div id="queue"></div>
         <div class="comp-meta"><select class="sel" id="mode" aria-label="Permission mode"></select><div class="ctx" id="ctx" data-act="usage" title="Usage &amp; limits"></div><button class="iconbtn" id="expand" data-act="expand" aria-label="Full-screen editor" title="Full-screen editor (Ctrl+Shift+E)"></button></div>
+        <div class="deliver" id="deliver" hidden></div>
         <div class="comp-row">
           <textarea id="prompt" rows="1" placeholder="Message…" enterkeyhint="send"></textarea>
           <button class="round" id="stop" data-act="stop" title="Stop"><svg class="i" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg></button>
@@ -437,27 +452,28 @@ body.art-open #art{display:flex}
 /* ======================= constants & helpers ======================= */
 /* An agent's own permission mode (mirrors `AgentKind::modes` in agent.rs: keep them identical). */
 const modeInfo = (id, label, desc) => ({ id, label, desc });
+/* `steer` mirrors AgentKind::supports_steering: the agent can take a message into the turn it is running. */
 const AGENTS = {
-  claude_code: { name: 'Claude Code', short: 'Claude', mono: 'C', color: '#D97757', modes: [
+  claude_code: { steer: true, name: 'Claude Code', short: 'Claude', mono: 'C', color: '#D97757', modes: [
     modeInfo('ask', 'Manual', 'Ask before editing files or running commands'),
     modeInfo('accept_edits', 'Accept edits', 'Edit files without asking; ask before commands'),
     modeInfo('plan', 'Plan', 'Research and plan; no changes until you approve'),
     modeInfo('auto', 'Auto', 'A classifier approves safe actions and asks when unsure'),
     modeInfo('allow_all', 'Bypass Permissions', 'Skip every permission check')] },
-  codex: { name: 'Codex', short: 'Codex', mono: 'X', color: '#10A37F', modes: [
+  codex: { steer: true, name: 'Codex', short: 'Codex', mono: 'X', color: '#10A37F', modes: [
     modeInfo('read_only', 'Read Only', 'Read files; ask before editing or using the internet'),
     modeInfo('ask', 'Default', 'Edit files and run commands in the workspace; ask for the rest'),
     modeInfo('allow_all', 'Full Access', 'Edit anywhere and use the internet without asking')] },
-  copilot: { name: 'GitHub Copilot', short: 'Copilot', mono: 'G', color: '#8B5CF6', modes: [
+  copilot: { steer: true, name: 'GitHub Copilot', short: 'Copilot', mono: 'G', color: '#8B5CF6', modes: [
     modeInfo('ask', 'Agent', 'Ask before using tools, paths and URLs'),
     modeInfo('plan', 'Plan', 'Plan multi-step work before changing anything'),
     modeInfo('auto', 'Assisted', 'Copilot approves what it judges safe and asks otherwise'),
     modeInfo('allow_all', 'Allow All', 'Approve every tool, path and URL request'),
     modeInfo('autopilot', 'Autopilot', 'Works until the task is done without asking (experimental)')] },
-  open_code: { name: 'OpenCode', short: 'OpenCode', mono: 'O', color: '#3B82F6', modes: [
+  open_code: { steer: true, name: 'OpenCode', short: 'OpenCode', mono: 'O', color: '#3B82F6', modes: [
     modeInfo('ask', 'Build', 'The default agent; tools follow your OpenCode permissions'),
     modeInfo('plan', 'Plan', 'Read-only agent that plans before building')] },
-  hermes: { name: 'Hermes', short: 'Hermes', mono: 'H', color: '#F59E0B', modes: [
+  hermes: { steer: true, name: 'Hermes', short: 'Hermes', mono: 'H', color: '#F59E0B', modes: [
     modeInfo('ask', 'Default', 'Ask before edits'),
     modeInfo('accept_edits', 'Accept Edits', 'Allow workspace edits; ask for sensitive paths'),
     modeInfo('dont_ask', "Don't Ask", 'Allow file edits for the session except sensitive paths')] },
@@ -492,6 +508,7 @@ const P = {
   diff: '<path d="M6 3h8l4 4v14H6zM14 3v4h4M9 13h6M12 10v6"/>',
   pr: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="19" r="2"/><path d="M6 7v10M18 17V10a3 3 0 0 0-3-3h-4M13 4l-3 3 3 3"/>',
   branch: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-6 3-12 7"/>',
+  queue: '<path d="M5 5v6a3 3 0 0 0 3 3h11M15 10l4 4-4 4"/>',
   expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>', shrink: '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
   doc: '<path d="M6 2h8l5 5v15H6z"/><path d="M14 2v5h5M9 12h7M9 16h7"/>', slides: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M12 16v4M8 20h8"/>',
@@ -614,7 +631,8 @@ function applyEvent(st, ev) {
         st.entries.push(e);
       }
       if (isPending(e)) m.status = { state: 'needs_input' };
-      return [e.id];
+      // A permission hides the tool call it is for while it waits (see `awaitingPermission`).
+      return e.type === 'permission' && e.tool_call_id ? [e.id, e.tool_call_id] : [e.id];
     }
     case 'append_text': {
       const i = findPos(st, ev.entry_id), e = i >= 0 ? st.entries[i] : null;
@@ -655,7 +673,7 @@ function applyEvent(st, ev) {
       if (e && e.type === 'permission') e.resolved = ev.choice != null ? ev.choice : 'dismissed';
       else if (e && e.type === 'question') e.answers = ev.answers != null ? ev.answers : [];
       if (m.status.state === 'needs_input' && !hasPending(st)) m.status = { state: 'working' };
-      return i >= 0 ? [ev.entry_id] : [];
+      return i < 0 ? [] : e.type === 'permission' && e.tool_call_id ? [ev.entry_id, e.tool_call_id] : [ev.entry_id];
     }
     default: return [];
   }
@@ -899,7 +917,7 @@ function renderUsage() {
   $('#pills').innerHTML = S.usage.map((u) => {
     const w = worstWindow(u), a = agentOf(PROVIDER_AGENT[u.provider]);
     if (!w) return '';
-    return `<button class="pill ${level(w.used_fraction)}" data-act="usage" title="${esc(a.short)} ${esc(w.label)}"><span class="dot" style="background:${a.color}"></span>${esc(a.short)} <b>${pct(w.used_fraction)}%</b></button>`;
+    return `<button class="pill ${level(w.used_fraction)}" data-act="usage" title="${esc(a.short)} ${esc(w.label)}"><span class="dot" style="background:${a.color}"></span><span class="nm">${esc(a.short)} </span><b>${pct(w.used_fraction)}%</b></button>`;
   }).join('');
 }
 /** Like mothr_core::format_credits: "6.2 AIC", "0.04 AIC", "212 AIC". */
@@ -1106,11 +1124,26 @@ function renderChrome() {
   $('#ctx').innerHTML = (c.window_tokens ? `<div class="meter ${level(f)}" title="Context window"><i style="width:${Math.min(100, pct(f))}%"></i></div><span>${fmtTok(c.used_tokens)} / ${fmtTok(c.window_tokens)}</span>` : c.used_tokens ? `<span>${fmtTok(c.used_tokens)} tokens</span>` : '')
     + (c.cost_usd != null ? `<span>$${c.cost_usd.toFixed(2)}</span>` : '')
     + (c.credits != null ? `<span title="GitHub Copilot AI credits this chat has used">${fmtCredits(c.credits)}</span>` : '');
-  const busy = st === 'working' || st === 'needs_input' || st === 'starting';
+  const busy = isBusy(m);
   $('#stop').classList.toggle('show', busy);
   $('#banner').innerHTML = st === 'ended' || st === 'error'
     ? `<div class="banner"><span>${st === 'ended' ? 'This session has ended.' : esc(statusTxt)}</span><button class="btn" data-act="m-resume" data-sid="${m.id}">${ic('play', 'sm')} Resume</button></div>` : '';
-  $('#prompt').placeholder = `Message ${a.short}…`;
+  $('#queue').innerHTML = queueHTML(m);
+  $('#prompt').placeholder = busy ? 'Queue a message, or steer…' : `Message ${a.short}…`;
+  renderDeliver();
+}
+/** Messages sent while the agent works wait here until its turn ends (SessionMeta::queue). */
+function queueHTML(m) {
+  return (m.queue || []).map((q) => `<div class="qrow">${ic('queue', 'sm')}<span class="qt">${esc(q.text)}</span><button class="btn" data-act="q-now" data-sid="${m.id}" data-q="${esc(q.id)}">Send now</button><button class="iconbtn" data-act="q-del" data-sid="${m.id}" data-q="${esc(q.id)}" aria-label="Remove from the queue" title="Remove from the queue">${ic('x', 'sm')}</button></div>`).join('');
+}
+/** While the agent works and there is a draft, Send queues it; these two deliver it sooner. */
+function renderDeliver() {
+  const s = cur(), box = $('#deliver');
+  const on = !!s && isBusy(s.meta) && $('#prompt').value.trim() !== '';
+  box.hidden = !on;
+  if (!on) return;
+  const steer = agentOf(s.meta.agent).steer;
+  box.innerHTML = `<span class="hint">${steer ? 'Send queues it · Steer adds it to this turn · Send now stops and sends' : 'Send queues it · Send now stops and sends'}</span>${steer ? '<button class="btn" data-act="send-steer">Steer</button>' : ''}<button class="btn" data-act="send-now">Send now</button>`;
 }
 /* ===== Compact chats: JS port of mothr_core::fold_steps (steps.rs; keep identical semantics) ===== */
 const foldsTool = (e) => e.type === 'tool' && e.status === 'completed' && e.kind !== 'task';
@@ -1260,7 +1293,7 @@ function entryHTML(e, s) {
       const pv = (e.text || '').trim().split('\n').pop().replace(/[*_`#>]+/g, '').slice(0, 120);
       return wrap(`<details class="think" data-k="${esc(e.id)}:t"${openAttr(e.id + ':t', false)}><summary>${ic('chev', 'sm chev')}${ic('think', 'sm')} ${e.streaming ? 'Thinking…' : 'Thought'} <span class="pv">${esc(pv)}</span></summary><div class="md">${md(e.text)}</div></details>`);
     }
-    case 'tool': return wrap(toolHTML(e));
+    case 'tool': return wrap(toolHTML(e), awaitingPermission(s, e.id) ? 'covered' : '');
     case 'plan':
       return wrap(`<div class="card plan"><h4>${ic('list', 'sm')} Plan</h4><ul>${(e.items || []).map((it) => `<li class="${it.status}"><span class="box">${it.status === 'completed' ? ic('check', 'sm') : ''}</span><span>${esc(it.content)}</span></li>`).join('')}</ul></div>`);
     case 'permission': return wrap(permissionHTML(e));
@@ -1278,19 +1311,30 @@ function entryHTML(e, s) {
     default: return wrap('');
   }
 }
+/** The permission card says what the tool call would do, so the call waits out of sight until it is answered. */
+function awaitingPermission(s, toolId) {
+  for (let i = s.entries.length - 1; i >= 0; i--) {
+    const e = s.entries[i];
+    if (e.type === 'permission' && e.resolved == null && e.tool_call_id === toolId) return true;
+  }
+  return false;
+}
+function diffsHTML(id, diffs) {
+  return (diffs || []).map((d, i) => {
+    const rows = lineDiff(d.old_text == null ? [] : d.old_text.split('\n'), d.new_text.split('\n'));
+    const add = rows.filter((r) => r[0] === 'a').length, del = rows.filter((r) => r[0] === 'd').length;
+    const key = `${id}:d${i}`;
+    return `<details class="sub" data-k="${esc(key)}"${openAttr(key, rows.length <= 40)}><summary>${ic('chev', 'sm chev')}<span class="p">${esc(d.path)}</span><span class="plus">+${add}</span><span class="minus">−${del}</span></summary>
+      <div class="diff">${rows.map(([k, l]) => `<div class="${k}">${k === 'g' ? '⋯' : (k === 'a' ? '+ ' : k === 'd' ? '- ' : '  ') + esc(l)}</div>`).join('')}</div></details>`;
+  }).join('');
+}
 function toolHTML(t) {
   const st = t.status;
   const stat = st === 'running' || st === 'pending' ? `<span class="spin"></span>${st === 'pending' ? 'Pending' : ''}` : st === 'failed' ? `${ic('x', 'sm')} Failed` : ic('check', 'sm');
   const title = t.title || t.name;
   let html = `<div class="card tool"><div class="tool-h"><span class="kind">${ic(t.kind, 'sm')}</span><span class="ttl" title="${esc(t.name)}">${esc(title)}</span><span class="tstat ${st}">${stat}</span></div>`;
   if (t.input && t.input.trim() !== String(title).trim()) html += `<div class="tool-in mono">${esc(t.input)}</div>`;
-  (t.diffs || []).forEach((d, i) => {
-    const rows = lineDiff(d.old_text == null ? [] : d.old_text.split('\n'), d.new_text.split('\n'));
-    const add = rows.filter((r) => r[0] === 'a').length, del = rows.filter((r) => r[0] === 'd').length;
-    const key = `${t.id}:d${i}`;
-    html += `<details class="sub" data-k="${esc(key)}"${openAttr(key, rows.length <= 40)}><summary>${ic('chev', 'sm chev')}<span class="p">${esc(d.path)}</span><span class="plus">+${add}</span><span class="minus">−${del}</span></summary>
-      <div class="diff">${rows.map(([k, l]) => `<div class="${k}">${k === 'g' ? '⋯' : (k === 'a' ? '+ ' : k === 'd' ? '- ' : '  ') + esc(l)}</div>`).join('')}</div></details>`;
-  });
+  html += diffsHTML(t.id, t.diffs);
   if (!(t.diffs || []).length && (t.locations || []).length) html += `<div class="tool-in mono">${t.locations.map(esc).join('\n')}</div>`;
   if (t.output) {
     const out = t.output.length > 30000 ? t.output.slice(0, 30000) + '\n… (truncated)' : t.output;
@@ -1338,7 +1382,7 @@ function permissionHTML(p) {
   const done = p.resolved != null;
   const chosen = done ? (p.options.find((o) => o.id === p.resolved) || { label: p.resolved === 'dismissed' ? 'Dismissed' : p.resolved }).label : '';
   return `<div class="card ask${done ? ' done' : ''}"><div class="ask-h">${ic(p.kind, 'sm')} ${done ? 'Permission' : 'Permission needed'}</div>
-    <div class="ask-t">${esc(p.title)}</div>${p.detail ? `<pre class="box">${esc(p.detail)}</pre>` : ''}
+    <div class="ask-t">${esc(p.title)}</div>${p.detail ? `<pre class="box">${esc(p.detail)}</pre>` : ''}${done ? '' : diffsHTML(p.id, p.diffs)}
     <div class="opts">${p.options.map((o) => `<button class="btn ${esc(o.kind)}${p.resolved === o.id ? ' chosen' : ''}" data-act="perm" data-eid="${esc(p.id)}" data-opt="${esc(o.id)}"${done ? ' disabled' : ''}>${esc(o.label)}</button>`).join('')}</div>
     ${done ? `<div class="resolved">${ic('check', 'sm')} ${esc(chosen)}</div>` : ''}</div>`;
 }
@@ -1476,7 +1520,8 @@ function openNewChat() {
   const avail = availableAgents();
   if (!avail.some((a) => a.kind === NC.agent)) NC.agent = avail.length ? avail[0].kind : null;
   if (!NC.agent) { toast('No agents are available on this machine', 'warning'); return; }
-  NC.q = ''; NC.hits = null; NC.mode = null;
+  // Design is chosen per chat: a sheet opens as a plain chat.
+  NC.q = ''; NC.hits = null; NC.mode = null; NC.kind = 'chat';
   if (!NC.project && S.current) { const s = cur(); if (s) NC.project = { path: s.meta.project, name: projectName(s.meta.project) }; }
   NC.worktree = NC.project ? wtWanted(NC.project.path) : false;
   openSheet(`<h2>New chat</h2>
@@ -1810,16 +1855,17 @@ function setFull(on) {
   if (on) ta.focus(); else autosize(ta);
 }
 $('#expand').innerHTML = ic('expand');
-async function sendPrompt() {
+/** `delivery`: normal (queued while the agent works), steer (into the running turn) or interrupt (stop, then send). */
+async function sendPrompt(delivery = 'normal') {
   const ta = $('#prompt'), text = ta.value.trim(), id = S.current;
   if (!text || !id) return;
   setFull(false);
-  ta.value = ''; S.drafts.delete(id); autosize(ta);
-  const r = await sessionCmd(id, { command: 'prompt', text, attachments: [] });
+  ta.value = ''; S.drafts.delete(id); autosize(ta); renderDeliver();
+  const r = await sessionCmd(id, { command: 'prompt', text, attachments: [], delivery });
   if (!r.ok && !ta.value && S.current === id) { ta.value = text; autosize(ta); }
   else { const sc = $('#scroller'); sc.scrollTop = sc.scrollHeight; }
 }
-$('#prompt').addEventListener('input', (e) => { autosize(e.target); saveDraft(); });
+$('#prompt').addEventListener('input', (e) => { autosize(e.target); saveDraft(); renderDeliver(); });
 $('#prompt').addEventListener('keydown', (e) => {
   const full = $('#composer').classList.contains('full');
   // Full screen, Enter is a newline and Ctrl/Cmd+Enter sends; Esc goes back.
@@ -2144,6 +2190,15 @@ const ACTIONS = {
   'refresh-usage': () => { send({ type: 'refresh_usage' }); toast('Refreshing usage…'); closeSheet(); },
   'toggle-archived': () => { S.showArchived = !S.showArchived; mark({ list: true }); },
   send: () => sendPrompt(),
+  'send-steer': () => sendPrompt('steer'),
+  'send-now': () => sendPrompt('interrupt'),
+  'q-del': (d) => send({ type: 'dequeue', id: d.sid, queue_id: d.q }),
+  'q-now': async (d) => {
+    const s = S.sessions.get(d.sid), q = s && (s.meta.queue || []).find((x) => x.id === d.q);
+    if (!q) return;
+    const r = await send({ type: 'dequeue', id: d.sid, queue_id: d.q });
+    if (r.ok) sessionCmd(d.sid, { command: 'prompt', text: q.text, attachments: q.attachments || [], delivery: 'interrupt' });
+  },
   expand: () => { const on = !$('#composer').classList.contains('full'); setFull(on); },
   stop: () => S.current && sessionCmd(S.current, { command: 'cancel' }),
   jump: () => {
@@ -2276,8 +2331,8 @@ Object.assign(ACTIONS, {
     PRUI.form = null; renderPrSheet();
   },
   'pr-pick': (d, el) => { const d2 = prDetails(); if (!d2) return; const set = prPicked(PRUI.id, d2); if (set.has(d.t)) set.delete(d.t); else set.add(d.t); PRUI.picks.set(PRUI.id, set); renderPrSheet(); },
-  'pr-fix': () => send({ type: 'pr_fix_checks', id: PRUI.id }),
-  'pr-send': () => { const d = prDetails(); if (d) send({ type: 'pr_send_comments', id: PRUI.id, threads: [...prPicked(PRUI.id, d)] }); },
+  'pr-fix': () => send({ type: 'pr_fix_checks', id: PRUI.id }).then((r) => { if (r.ok) closeSheet(); }),
+  'pr-send': () => { const d = prDetails(); if (d) send({ type: 'pr_send_comments', id: PRUI.id, threads: [...prPicked(PRUI.id, d)] }).then((r) => { if (r.ok) closeSheet(); }); },
   'pr-merge': () => {
     const d = prDetails(), method = $('#pr-method') ? $('#pr-method').value : 'squash';
     if (!d || !window.confirm(`Merge #${d.number} into ${d.base} (${METHOD_WORD[method] || method})? Mothr can't undo it.`)) return;
