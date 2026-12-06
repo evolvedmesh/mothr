@@ -1027,8 +1027,9 @@ impl Hub {
 
     fn spawn_driver_at(&self, meta: &SessionMeta, resume: bool, resume_at: Option<String>) -> anyhow::Result<CommandTx> {
         let transport = self.transport_for(meta.agent)?;
-        let system_prompt = (meta.kind == SessionKind::Design).then(|| mothr_design::INSTRUCTIONS.to_string());
-        if meta.kind == SessionKind::Design {
+        let claude_design = meta.kind == SessionKind::Design && meta.design_engine == Some(DesignEngine::ClaudeDesign);
+        let system_prompt = (meta.kind == SessionKind::Design).then(|| if claude_design { mothr_design::CLAUDE_DESIGN_INSTRUCTIONS } else { mothr_design::INSTRUCTIONS }.to_string());
+        if meta.kind == SessionKind::Design && !claude_design {
             mothr_design::ensure_scaffold(&meta.project, &meta.project_name())?;
         }
         if let Some(w) = &meta.worktree {
@@ -1101,6 +1102,26 @@ impl Hub {
         meta.effort = effort.filter(|e| !e.is_empty());
         meta.context_limit = context.filter(|c| !c.is_empty());
         meta.general = general;
+        // A design is made in Claude Design when the agent has it and the user hasn't chosen
+        // otherwise; a Claude Code without `/design` (older, or not signed in to claude.ai) makes
+        // Mothr's design files instead, and says so.
+        let mut design_fallback = false;
+        if kind == SessionKind::Design {
+            let mut engine = self.settings.read().design_engine(agent);
+            if engine == DesignEngine::ClaudeDesign {
+                // The commands are learned when the agent first starts; until then, try it.
+                let missing = self.state.read().commands.get(&agent).is_some_and(|c| !c.iter().any(|c| c.name == "design"));
+                if missing {
+                    engine = DesignEngine::MothrFiles;
+                    design_fallback = true;
+                }
+            }
+            meta.design_engine = Some(engine);
+        }
+        let prompt = match (meta.design_engine, prompt) {
+            (Some(DesignEngine::ClaudeDesign), Some(p)) if !p.trim().is_empty() => Some(claude_design_prompt(&p)),
+            (_, p) => p,
+        };
         if kind == SessionKind::Chat && !general {
             meta.extra_projects = normalize_extra_projects(&project, extra_projects);
         }
@@ -1136,6 +1157,14 @@ impl Hub {
             st.dirty.insert(id);
         }
         self.broadcast(HubEvent::SessionCreated { state: Box::new(state) });
+        if design_fallback {
+            self.on_session_event(
+                id,
+                SessionEvent::Upsert {
+                    entry: Entry::Notice { id: new_entry_id(), level: NoticeLevel::Warning, text: "This Claude Code has no /design (it needs a recent version signed in to claude.ai), so the design is made as Mothr design files.".into() },
+                },
+            );
+        }
         if !general {
             for p in extra.iter().rev().chain(std::iter::once(&project)) {
                 self.projects.touch_recent(p);

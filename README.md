@@ -53,7 +53,10 @@ bash install.sh
 **Requirements.** Linux: a glibc 2.39+ distribution (Ubuntu 24.04+, Debian 13+, Fedora 40+,
 Arch and other rolling releases), a Wayland or X11 desktop, and a working Vulkan driver (Mesa
 or NVIDIA); the installer tells you which packages to add if a library is missing. macOS: 11
-Big Sur or later.
+Big Sur or later. For the Design studio's own window (`mothr-webview`, shipped next to `mothr`
+in every download), Linux also wants WebKitGTK 4.1 (Debian/Ubuntu `libwebkit2gtk-4.1-0`, Fedora
+`webkit2gtk4.1`, Arch `webkit2gtk-4.1`) and Windows the WebView2 runtime (part of Windows 11 and
+kept current on Windows 10 through Edge). It's optional: without it, pages open in your browser.
 
 **Options.** Pass them after `bash -s --`, e.g.
 `curl -fsSL …/install.sh | bash -s -- --version 0.2.0`:
@@ -437,9 +440,25 @@ background so they're ready to install.
     **Accept all edits** switches Claude Code to Accept edits for the rest of the chat.
   - In modes that write without asking (such as Claude Code's **Accept edits**, **Auto** and
     **Bypass Permissions**), changes are shown as already applied.
-- **Design.** A page of its own in the sidebar, holding every design system your agents have
-  made. Agents write a design system and mockup screens as JSON in `mothr-design/`, and Mothr
-  renders them natively and live. Open one to browse it like a storybook:
+- **Design.** A page of its own in the sidebar, holding every design your agents have made. A
+  design is made in one of two ways:
+  - **Claude Design** (Claude Code's default, from its `/design` command): Claude publishes the
+    design as an artifact on claude.ai. Mothr captures the claude.ai links from the chat, lists
+    them in the design's pane and shows them in its web window beside the chat, so you ask for
+    changes while you look. Sign in to Claude once in that window; it keeps you signed in. A Claude
+    Code without `/design` falls back to Mothr design files, with a notice. Claude pages that
+    show up in any Claude chat are cards that open the same way.
+  - **Mothr design files** (every other agent, and Claude if you choose it in Settings → Defaults →
+    Design with Claude, or with the chip in the Design prompt box): the agent writes a design
+    system and mockup screens as JSON in `mothr-design/`, and Mothr renders them natively and
+    live. **Live** (next to Canvas) runs a Storybook generated from those files, which updates as
+    the agent saves, in the web window, plus a one-page live preview that needs no Node. The first
+    run installs Storybook once (about a minute, needs npm or Bun and a network). A repo that
+    already has a `.storybook/` also offers **Project Storybook**. The JSON stays the source of
+    truth so tokens, components and screens can't drift apart; the Storybook, HTML export and
+    canvas are all rendered from it.
+
+  Open a Mothr-files design to browse it like a storybook:
   - an overview, then color, type, spacing, radius and shadow tokens
   - each component with its variants, preview backgrounds and JSON source
   - device screens that fit the window, with zoom
@@ -560,13 +579,20 @@ Linux needs Rust (stable) and GPUI's system libraries. On Ubuntu/Debian:
 
 ```sh
 sudo apt install clang pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-  libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libvulkan-dev
+  libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libvulkan-dev \
+  libgtk-3-dev libwebkit2gtk-4.1-dev
 ```
+
+The last two are for `mothr-webview`, the helper that shows a page in a window of its own
+(WebKitGTK on Linux, WebView2 on Windows, WKWebView on macOS). It is built apart from the app:
+`cargo build --release -p mothr-webview --features window`, and Mothr looks for it next to its
+own executable (or at `MOTHR_WEBVIEW`). Every release ships it that way; without it Mothr opens
+pages in the system browser, so skip it if you don't need the window.
 
 Windows builds natively with the stable MSVC toolchain (Visual Studio Build Tools with the
 Windows SDK, whose `fxc.exe` compiles GPUI's shaders in release builds):
 `cargo build --release -p mothr-app`. `.cargo/config.toml` links the C runtime statically.
-From Linux, `cargo xwin build --target x86_64-pc-windows-msvc -p mothr-app`
+The helper needs the WebView2 runtime when it runs. From Linux, `cargo xwin build --target x86_64-pc-windows-msvc -p mothr-app`
 ([cargo-xwin](https://github.com/rust-cross/cargo-xwin)) cross-compiles a debug build, which is
 enough to type-check and to try under Wine; release builds need a Windows host for the shaders.
 The installer is built from `apps/desktop/windows/mothr.iss` with Inno Setup:
@@ -576,7 +602,7 @@ The `release` agent skill has the Wine recipe and its gaps.
 macOS builds with Xcode (its `metal` tool compiles GPUI's shaders) and stable Rust:
 `cargo build --release -p mothr-app`. Releases are built for Apple silicon only; an Intel build
 (`--target x86_64-apple-darwin`) still compiles from source. `apps/desktop/macos/bundle.sh <x.y.z> <arm64|x64> <binary>` wraps the binary
-into `Mothr.app`, the release tarball and the disk image.
+into `Mothr.app`, the release tarball and the disk image; set `WEBVIEW_BINARY=<mothr-webview binary>` to put the helper in the bundle too.
 
 ### Releases
 
@@ -663,8 +689,14 @@ The workflows' headers list the secrets they need; the `release` skill has the d
   reads yet.
 - The ACP driver doesn't offer client-side terminals (`terminal: false`). Agents run commands
   themselves.
-- Design mode renders a JSON DSL rather than HTML/React. Exports are HTML and Storybook (static
-  mocks); export to framework code (React, SwiftUI…) is not implemented yet.
+- Design mode's Mothr-files engine renders a JSON DSL rather than HTML/React. Exports and the live
+  Storybook are static mocks; export to framework code (React, SwiftUI…) is not implemented yet.
+- The web window is a window of its own beside Mothr, not inside it (see `apps/desktop/src/webview.rs`
+  for why). Mothr places it next to its own window on X11, Windows and macOS; on Wayland the
+  compositor decides. Signing in to Claude with Google may be refused by the platform's web view;
+  use the email link.
+- The phone and web client open claude.ai pages in the browser (they need their own sign-in) and show
+  a Mothr-files design as the desktop's one-page HTML export, not the live Storybook.
 
 ## License
 

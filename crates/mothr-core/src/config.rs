@@ -174,6 +174,10 @@ pub struct AgentOverride {
     /// The permission mode new chats with this agent start in (one the agent has).
     #[serde(default)]
     pub default_mode: Option<PermissionMode>,
+    /// What a new design with this agent is made in, where the agent has both (see
+    /// [`AgentKind::supports_claude_design`]). Unset: Claude Design.
+    #[serde(default)]
+    pub design_engine: Option<crate::DesignEngine>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -500,6 +504,15 @@ impl Settings {
         } else {
             fixed
         }
+    }
+
+    /// What a new design with `agent` is made in: the engine chosen for it where it has both,
+    /// else Mothr's own design files.
+    pub fn design_engine(&self, agent: AgentKind) -> crate::DesignEngine {
+        if !agent.supports_claude_design() {
+            return crate::DesignEngine::MothrFiles;
+        }
+        self.agents.get(&agent).and_then(|o| o.design_engine).unwrap_or_default()
     }
 
     /// [`Self::new_chat_mode`] for every agent.

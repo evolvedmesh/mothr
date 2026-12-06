@@ -242,6 +242,7 @@ install_linux() {
     fi
 
     check_libraries "$root/current/mothr"
+    check_webview "$root/current/mothr-webview"
     PREVIOUS="$previous"
 }
 
@@ -362,6 +363,28 @@ hint_packages() {
         say "  sudo pacman -S vulkan-icd-loader libxkbcommon-x11 wayland fontconfig  (plus vulkan-radeon / vulkan-intel / nvidia-utils)"
     else
         say "  Install your distribution's Vulkan loader and driver, xkbcommon-x11, wayland-client and fontconfig."
+    fi
+}
+
+# The Design studio and other web pages open in mothr-webview (next to mothr), a window on
+# WebKitGTK. Mothr works without it and opens the browser instead, so a missing library is a note.
+check_webview() {
+    [ -e "$1" ] || return 0
+    command -v ldd >/dev/null || return 0
+    local missing
+    missing="$(ldd "$1" 2>/dev/null | awk '/not found/ {print $1}' | tr '\n' ' ')" || true
+    [ -n "$missing" ] || return 0
+    say ""
+    say "The Design studio window needs libraries this system doesn't have: $missing"
+    say "Mothr works without it and opens pages in your browser. To get the window, install WebKitGTK 4.1:"
+    if command -v apt-get >/dev/null; then
+        say "  sudo apt install libwebkit2gtk-4.1-0"
+    elif command -v dnf >/dev/null; then
+        say "  sudo dnf install webkit2gtk4.1"
+    elif command -v pacman >/dev/null; then
+        say "  sudo pacman -S webkit2gtk-4.1"
+    else
+        say "  Install your distribution's WebKitGTK 4.1 runtime (libwebkit2gtk-4.1)."
     fi
 }
 

@@ -28,6 +28,7 @@ pub mod split;
 pub mod terminal;
 pub mod theme;
 pub mod tokens;
+pub mod web_pane;
 pub mod usage;
 pub mod workspace;
 pub mod workspaces;

@@ -810,7 +810,7 @@ function onHubEvent(ev) {
       if (!st) return;
       const unloaded = S.shown.get(ev.id);
       let touched = unloaded ? applyPartial(st, ev.event, unloaded) : applyEvent(st, ev.event);
-      const art = ev.event.event === 'upsert' && ev.event.entry.type === 'artifact' ? ev.event.entry.id : null;
+      const art = ev.event.event === 'upsert' && ev.event.entry.type === 'artifact' && ev.event.entry.kind !== 'link' ? ev.event.entry.id : null;
       if (art && S.current === ev.id && !ART.seen.has(ev.id + ':' + art)) { ART.seen.add(ev.id + ':' + art); mark({ all: true }); requestAnimationFrame(() => openArtifact(art)); }
       else if (art && ART.sid === ev.id && ART.eid === art) requestAnimationFrame(() => artRender(true));
       if (!touched) {
@@ -1004,6 +1004,7 @@ function sessionMenu(id) {
       ${!live ? `<button data-act="m-resume" data-sid="${id}">${ic('play')} Resume</button>` : ''}
       ${m.remote_control && m.remote_control.url ? `<a class="btn" style="display:block;margin:8px 0" href="${esc(m.remote_control.url)}" target="_blank" rel="noopener noreferrer">Open agent remote-control link</a>` : ''}
       ${!m.parent && m.kind !== 'design' && !m.general ? `<button data-act="pr-open" data-sid="${id}">${ic('pr')} ${m.pr ? 'Pull request #' + m.pr.number : 'Commit, push and open a pull request'}</button>` : ''}
+      ${m.kind === 'design' && m.design_engine !== 'claude_design' && !m.parent ? `<a class="btn" style="display:block;margin:8px 0" href="/api/sessions/${esc(id)}/design" target="_blank" rel="noopener noreferrer">Open the design as a page</a>` : ''}
       <button data-act="m-detail">${ic('list')} ${S.compact ? 'Show every tool call' : 'Fold finished tool calls'}</button>
       ${wtLive(m) && !m.parent ? `<button data-act="m-wt-copy" data-sid="${id}">${ic('branch')} Copy worktree path</button><button data-act="m-wt-remove" data-sid="${id}">${ic('x')} Remove worktree…</button>` : ''}
       <button data-act="m-archive" data-sid="${id}">${ic('archive')} ${m.archived ? 'Unarchive' : 'Archive'}</button>
@@ -2338,7 +2339,7 @@ const ART_FORMATS = {
   image: [['source', 'Original file']],
   other: [['source', 'Original file']],
 };
-const ART_KIND = { document: ['doc', 'Document'], slides: ['slides', 'Slides'], html: ['fetch', 'Web page'], image: ['image', 'Image'], other: ['read', 'File'] };
+const ART_KIND = { document: ['doc', 'Document'], slides: ['slides', 'Slides'], html: ['fetch', 'Web page'], image: ['image', 'Image'], link: ['fetch', 'On claude.ai'], other: ['read', 'File'] };
 const ART = { sid: null, eid: null, version: null, slide: 0, text: null, error: null, timer: 0, seen: new Set(), want: 0 };
 const artEntry = () => { const s = ART.sid && S.sessions.get(ART.sid); const i = s ? findPos(s, ART.eid) : -1; return i >= 0 && s.entries[i].type === 'artifact' ? s.entries[i] : null; };
 function artUrl(e, extra = '') {
@@ -2349,6 +2350,11 @@ function artUrl(e, extra = '') {
 }
 function artCard(e) {
   const [icon, label] = ART_KIND[e.kind] || ART_KIND.other, n = (e.versions || []).length;
+  // A page on claude.ai (a design or an artifact the agent published): claude.ai can't be framed here
+  // and needs its own sign-in, so it opens in a tab of its own.
+  if (e.kind === 'link' && /^https:\/\//.test(e.url || '')) {
+    return `<a class="art-card" href="${esc(e.url)}" target="_blank" rel="noopener noreferrer"><span class="ai">${ic(icon)}</span><span class="at"><b>${esc(e.title)}</b><span>Opens claude.ai in a new tab</span></span>${ic('chev', 'sm')}</a>`;
+  }
   const on = ART.eid === e.id && S.current === ART.sid;
   return `<button class="art-card${on ? ' on' : ''}" data-act="art-open" data-eid="${esc(e.id)}"><span class="ai">${ic(icon)}</span><span class="at"><b>${esc(e.title)}</b><span>${esc(label)} · ${esc(projectName(e.path))}${n > 1 ? ` · ${n} versions` : ''}</span></span>${ic('chev', 'sm')}</button>`;
 }

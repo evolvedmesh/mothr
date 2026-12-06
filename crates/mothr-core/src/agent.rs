@@ -171,6 +171,12 @@ impl AgentKind {
         matches!(self, AgentKind::ClaudeCode)
     }
 
+    /// The agent can make designs in Claude Design (Claude Code's `/design`), besides Mothr's
+    /// design files that every agent can write.
+    pub fn supports_claude_design(self) -> bool {
+        matches!(self, AgentKind::ClaudeCode)
+    }
+
     /// Whether the agent supports Anthropic-style Remote Control of a session.
     pub fn supports_remote_control(self) -> bool {
         matches!(self, AgentKind::ClaudeCode)

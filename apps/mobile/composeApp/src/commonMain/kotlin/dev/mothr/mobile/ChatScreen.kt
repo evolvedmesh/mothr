@@ -355,6 +355,7 @@ private fun Transcript(model: AppModel, chat: ChatDetail) {
                     }
                 }
                 // Last in a reversed list: above the oldest message here.
+                if (chat.summary.designFiles && !chat.hasEarlier) item(key = "design-preview") { DesignPreviewCard(chat.summary.id, model) }
                 if (chat.hasEarlier) item(key = "earlier") {
                     Text("Loading earlier messages…", style = type.caption.copy(color = pal.textFaint), modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
                 }

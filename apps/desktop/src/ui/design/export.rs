@@ -170,7 +170,7 @@ impl DesignViewer {
 }
 
 /// Fonts and icons that exports embed: the app's bundled Geist families and the Lucide catalog.
-fn export_assets() -> ExportAssets {
+pub(super) fn export_assets() -> ExportAssets {
     ExportAssets {
         fonts: crate::ui::theme::FONTS
             .iter()

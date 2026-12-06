@@ -63,6 +63,19 @@ impl DesignComposer {
         }
     }
 
+    /// Switch what Claude designs in (Claude Design or Mothr's files); remembered in settings.
+    fn toggle_engine(&mut self, agent: AgentKind, cx: &mut Context<Self>) {
+        let hub = self.store.read(cx).hub.clone();
+        let mut s = hub.settings();
+        let next = match s.design_engine(agent) {
+            DesignEngine::ClaudeDesign => DesignEngine::MothrFiles,
+            DesignEngine::MothrFiles => DesignEngine::ClaudeDesign,
+        };
+        s.agents.entry(agent).or_default().design_engine = Some(next);
+        hub.update_settings(s);
+        cx.notify();
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |i, cx| i.focus(window, cx));
     }
@@ -176,6 +189,18 @@ impl Render for DesignComposer {
                                 .label(project_label)
                                 .tooltip("Keep this design in a repo")
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::PickProject))),
+                        )
+                    })
+                    .when(self.agent.is_some_and(|a| a.supports_claude_design()), |d| {
+                        let agent = self.agent.unwrap_or(AgentKind::ClaudeCode);
+                        let engine = self.store.read(cx).hub.settings().design_engine(agent);
+                        d.child(
+                            Button::new("design-engine")
+                                .ghost()
+                                .icon(icon(if engine == DesignEngine::ClaudeDesign { "palette" } else { "braces" }))
+                                .label(engine.label())
+                                .tooltip(format!("{} Click to switch.", engine.detail()))
+                                .on_click(cx.listener(move |this, _, _, cx| this.toggle_engine(agent, cx))),
                         )
                     })
                     .child(

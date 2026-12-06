@@ -3,7 +3,9 @@
 
 use super::composer::{ComposerEvent, DesignComposer};
 use super::export::ExportKind;
+use super::studio::LiveStudio;
 use super::*;
+use crate::ui::web_pane::WebPane;
 use crate::ui::chat::{ChatEvent, ChatView};
 use crate::ui::kit::*;
 use crate::ui::tokens::{self, sz};
@@ -70,6 +72,12 @@ pub struct DesignViewer {
     /// Developer hook `MOTHR_DESIGN_EXPORT=html|storybook`: export once the view is up.
     dev_export: Option<ExportKind>,
     chat_open: bool,
+    /// The chat opened by itself once, for a design made in Claude Design.
+    claude_chat_opened: bool,
+    /// Showing the live view (Storybook and preview) instead of the canvas.
+    pub(super) live: bool,
+    pub(super) pane: Option<Entity<WebPane>>,
+    pub(super) studio: Option<LiveStudio>,
     chat: Option<(SessionId, Entity<ChatView>)>,
     composer: Option<Entity<DesignComposer>>,
     _watcher: Option<notify::RecommendedWatcher>,
@@ -132,6 +140,10 @@ impl DesignViewer {
                 _ => None,
             },
             chat_open: false,
+            claude_chat_opened: false,
+            live: false,
+            pane: None,
+            studio: None,
             chat: None,
             composer: None,
             _watcher: watcher,
@@ -139,13 +151,30 @@ impl DesignViewer {
             _subs: subs,
         };
         this.clamp_page();
+        // Developer hook for screenshots: MOTHR_DESIGN_LIVE=1 opens the Live view.
+        if std::env::var_os("MOTHR_DESIGN_LIVE").is_some() {
+            this.start_live(cx);
+        }
         this
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.doc = load(&self.project);
         self.clamp_page();
+        // The Live view was open before the agent made anything: start it now.
+        if self.live && self.studio.is_none() {
+            self.start_live(cx);
+        }
+        self.refresh_live(cx);
         cx.notify();
+    }
+
+    /// Leave the design: stop what runs for its live view.
+    pub fn leave(&mut self, cx: &mut Context<Self>) {
+        self.stop_live(cx);
+        if let Some(p) = &self.pane {
+            p.update(cx, |p, cx| p.close(cx));
+        }
     }
 
     /// Files can disappear while their page is open.
@@ -338,7 +367,12 @@ impl DesignViewer {
         let pal = tokens::p(cx);
         let name = self.name(cx);
         let can_export = !self.doc.is_empty();
+        let claude = self.is_claude(cx);
         let chat_open = self.chat_open;
+        let studio_view = !claude && self.doc.has_content();
+        let in_live = self.live;
+        let repo_storybook = in_live && self.has_repo_storybook();
+        let repo_started = self.repo_storybook_started();
         let live = session.map(|m| m.status.clone()).filter(|s| matches!(s, SessionStatus::Working | SessionStatus::Starting | SessionStatus::NeedsInput));
         h_flex()
             .flex_none()
@@ -361,7 +395,10 @@ impl DesignViewer {
                     .text_color(pal.text_muted)
                     .cursor_pointer()
                     .hover(|d| d.bg(pal.surface_hover).text_color(pal.text))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ViewerEvent::Back)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.leave(cx);
+                        cx.emit(ViewerEvent::Back);
+                    }))
                     .child(icon("arrow-left").size(sz(15.)))
                     .child("Design"),
             )
@@ -392,6 +429,32 @@ impl DesignViewer {
                 )
             })
             .child(div().flex_1())
+            .when(claude, |d| d.child(div().px(sz(8.)).text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child("Claude Design")))
+            .when(studio_view, |d| {
+                d.child(
+                    segment_track(&pal)
+                        .child(segment("view-canvas", "Canvas", !in_live, &pal).on_click(cx.listener(|this, _, _, cx| {
+                            this.stop_live(cx);
+                            cx.notify();
+                        })))
+                        .child(segment("view-live", "Live", in_live, &pal).on_click(cx.listener(|this, _, _, cx| {
+                            this.start_live(cx);
+                            cx.notify();
+                        }))),
+                )
+            })
+            .when(repo_storybook, |d| {
+                d.child(
+                    Button::new("design-repo-storybook")
+                        .ghost()
+                        .small()
+                        .icon(icon("book-open"))
+                        .label("Project Storybook")
+                        .disabled(repo_started)
+                        .tooltip("Run the Storybook this repo already has")
+                        .on_click(cx.listener(|this, _, _, cx| this.start_repo_storybook(cx))),
+                )
+            })
             .child(
                 Button::new("design-chat")
                     .ghost()
@@ -401,7 +464,7 @@ impl DesignViewer {
                     .selected(chat_open)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_chat(window, cx))),
             )
-            .child(
+            .when(!claude, |d| d.child(
                 Button::new("design-export")
                     .outline()
                     .small()
@@ -414,7 +477,7 @@ impl DesignViewer {
                         this.export_open = !this.export_open;
                         cx.notify();
                     })),
-            )
+            ))
     }
 
     fn render_export_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -517,13 +580,23 @@ impl Render for DesignViewer {
             });
         }
         let session = latest_session(self.store.read(cx), &self.project).map(|s| s.meta.clone());
+        let claude = self.is_claude(cx);
+        // A design made in Claude Design has its chat beside it from the start.
+        if claude && !std::mem::replace(&mut self.claude_chat_opened, true) {
+            self.chat_open = true;
+        }
+        self.sync_pane(window, cx);
         let top = self.render_top_bar(session.as_ref(), cx);
+        let web = (claude || self.live).then(|| self.pane.clone()).flatten();
         // Beside an open chat a narrow window keeps the canvas and gives up the page list.
-        let show_nav = self.doc.has_content() && (!self.chat_open || window.viewport_size().width > sz(1240.));
+        let show_nav = web.is_none() && self.doc.has_content() && (!self.chat_open || window.viewport_size().width > sz(1240.));
         let nav = show_nav.then(|| self.render_nav(window, cx));
         let chat = self.chat_open.then(|| self.render_chat_panel(window, cx));
         let errors = self.doc.errors.clone();
-        let body = self.render_page(cx);
+        let body = match web {
+            Some(pane) => pane.into_any_element(),
+            None => self.render_page(cx).into_any_element(),
+        };
         let export_menu = self.export_open.then(|| self.render_export_menu(cx));
         v_flex()
             .relative()

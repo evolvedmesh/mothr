@@ -7,7 +7,7 @@
 //!   install.json                 marker: this copy was installed by the installer and updates itself
 //!   current -> versions/0.2.0    what `~/.local/bin/mothr` and the menu entry start
 //!   versions/0.1.0/  versions/0.2.0/
-//!     mothr  dev.mothr.Mothr.desktop  dev.mothr.Mothr.svg  licenses/
+//!     mothr  mothr-webview  dev.mothr.Mothr.desktop  dev.mothr.Mothr.svg  licenses/
 //! ```
 //!
 //! An update unpacks next to the running version and then swaps `current` in one rename, so
@@ -22,6 +22,7 @@
 //! %LOCALAPPDATA%\Programs\Mothr\   the install root (the setup's {app})
 //!   install.json                   marker, and the version installed: {"installer":"setup","version":"0.2.0"}
 //!   mothr.exe                      what the Start menu entry starts
+//!   mothr-webview.exe              the window for the Design studio and other web pages
 //!   LICENSE.txt  licenses\  unins000.exe  unins000.dat
 //! ```
 //!
@@ -33,6 +34,8 @@
 //! running exe be overwritten either: it moves aside the same way, the running hub carries on
 //! from its old file, and the app replaces that hub with the new one when it starts and finds it
 //! idle, or when the user restarts it.
+//! `mothr-webview.exe` is replaced the same way: it may be running (a studio window is open) while
+//! Mothr updates.
 //!
 //! **macOS** ([`Layout::Bundle`], made by `install.sh` or by dragging `Mothr.app` from the disk
 //! image to Applications):
@@ -41,6 +44,7 @@
 //! ~/Applications/Mothr.app/        the install root (install.sh's --dir; any folder the user can write)
 //!   Contents/Info.plist            CFBundleShortVersionString: the version installed
 //!   Contents/MacOS/mothr           what Launchpad, the Dock and `~/.local/bin/mothr` start
+//!   Contents/MacOS/mothr-webview   the window for the Design studio and other web pages
 //!   Contents/Resources/            icon, licenses
 //! ~/Applications/.mothr-update/    while updating: the download, the new bundle, the one it replaced
 //! ```
@@ -61,6 +65,10 @@ pub const MARKER: &str = "install.json";
 pub const BINARY: &str = "mothr";
 /// The binary in a Windows install.
 pub const WINDOWS_BINARY: &str = "mothr.exe";
+/// The web view helper that ships next to the main binary on every platform (`mothr-webview`).
+pub const HELPER_BINARY: &str = "mothr-webview";
+/// The helper in a Windows install.
+pub const WINDOWS_HELPER: &str = "mothr-webview.exe";
 /// The binary inside a macOS app bundle.
 pub const MACOS_BINARY: &str = "Contents/MacOS/mothr";
 /// The background hub's program, which sits next to the app's in every layout. It keeps running
@@ -68,6 +76,8 @@ pub const MACOS_BINARY: &str = "Contents/MacOS/mothr";
 pub const HUB_BINARY: &str = "mothr-hubd";
 pub const WINDOWS_HUB_BINARY: &str = "mothr-hubd.exe";
 pub const MACOS_HUB_BINARY: &str = "Contents/MacOS/mothr-hubd";
+/// The web view helper inside a macOS app bundle.
+pub const MACOS_HELPER: &str = "Contents/MacOS/mothr-webview";
 /// Next to a macOS bundle while it updates (see the module docs).
 pub const MACOS_WORK_DIR: &str = ".mothr-update";
 /// Linux: a release's menu entry. install.sh copies it into `$XDG_DATA_HOME/applications`
@@ -296,6 +306,11 @@ impl Install {
         if unpacked.join(HUB_BINARY).is_file() {
             set_executable(&unpacked.join(HUB_BINARY))?;
         }
+        // The helper is optional: an older release has none.
+        let helper = unpacked.join(HELPER_BINARY);
+        if helper.is_file() {
+            set_executable(&helper)?;
+        }
         let dest = versions.join(version);
         let _ = tokio::fs::remove_dir_all(&dest).await;
         tokio::fs::rename(&unpacked, &dest).await?;
@@ -357,7 +372,8 @@ impl Install {
         }
         // The hub's program first (it's optional: an older release has none), then the app's.
         let mut swapped: Vec<(PathBuf, Option<PathBuf>)> = vec![];
-        for name in [WINDOWS_HUB_BINARY, WINDOWS_BINARY] {
+        // The hub and the window helper may be running too; each one moves aside the same way.
+        for name in [WINDOWS_HUB_BINARY, WINDOWS_HELPER, WINDOWS_BINARY] {
             let new_file = unpacked.join(name);
             if !new_file.is_file() {
                 continue;
@@ -389,7 +405,7 @@ impl Install {
             }
             swapped.push((dest, aside));
         }
-        // Licenses and the like; the binary already moved.
+        // Licenses, the helper and the like; the binary already moved.
         copy_over(&unpacked, &self.root)?;
         self.record_version(version)
     }
@@ -439,6 +455,10 @@ impl Install {
         set_executable(&binary)?;
         if new_bundle.join(MACOS_HUB_BINARY).is_file() {
             set_executable(&new_bundle.join(MACOS_HUB_BINARY))?;
+        }
+        let helper = new_bundle.join(MACOS_HELPER);
+        if helper.is_file() {
+            set_executable(&helper)?;
         }
         let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
         let aside = self.work_dir().join(format!("replaced-{nonce}"));
@@ -609,6 +629,7 @@ mod tests {
         let src = dir.join("src").join(format!("mothr_{version}_linux_x64"));
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(src.join(BINARY), format!("#!/bin/sh\necho {version}\n")).unwrap();
+        std::fs::write(src.join(HELPER_BINARY), format!("helper {version}")).unwrap();
         let out = dir.join(format!("mothr_{version}_linux_x64.tar.gz"));
         let ok = std::process::Command::new("tar")
             .arg("-czf")
@@ -653,6 +674,12 @@ mod tests {
         install.prune("0.2.0");
         assert_eq!(install.current_version().as_deref(), Some("0.2.0"));
         assert!(install.current_binary().is_file());
+        let helper = root.join("current").join(HELPER_BINARY);
+        assert_eq!(std::fs::read_to_string(&helper).unwrap(), "helper 0.2.0", "the helper comes with the version");
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_ne!(std::fs::metadata(&helper).unwrap().permissions().mode() & 0o111, 0, "and can run");
+        }
         assert!(root.join("versions/0.1.0").is_dir(), "the running version stays");
         assert!(!root.join("versions/0.0.9").exists(), "older ones go");
         assert!(install.switch_to("9.9.9").is_err());
@@ -738,6 +765,8 @@ mod in_place_tests {
         zip.write_all(format!("mothr {version}").as_bytes()).unwrap();
         zip.start_file(format!("{top}/{WINDOWS_HUB_BINARY}"), opts).unwrap();
         zip.write_all(format!("hub {version}").as_bytes()).unwrap();
+        zip.start_file(format!("{top}/{WINDOWS_HELPER}"), opts).unwrap();
+        zip.write_all(format!("helper {version}").as_bytes()).unwrap();
         zip.start_file(format!("{top}/licenses/NOTICE.md"), opts).unwrap();
         zip.write_all(version.as_bytes()).unwrap();
         zip.finish().unwrap();
@@ -748,6 +777,7 @@ mod in_place_tests {
         let root = scratch(name);
         std::fs::write(root.join(WINDOWS_BINARY), "mothr 0.1.0").unwrap();
         std::fs::write(root.join(WINDOWS_HUB_BINARY), "hub 0.1.0").unwrap();
+        std::fs::write(root.join(WINDOWS_HELPER), "helper 0.1.0").unwrap();
         std::fs::write(root.join(MARKER), r#"{"installer":"setup","version":"0.1.0"}"#).unwrap();
         Install::in_place_for_binary(&root.join(WINDOWS_BINARY)).expect("the setup's folder is an install")
     }
@@ -775,6 +805,7 @@ mod in_place_tests {
         // The background hub may be running from its file: it moved aside like the app's.
         assert_eq!(std::fs::read_to_string(root.join(WINDOWS_HUB_BINARY)).unwrap(), "hub 0.2.0");
         assert_eq!(std::fs::read_to_string(root.join("licenses/NOTICE.md")).unwrap(), "0.2.0");
+        assert_eq!(std::fs::read_to_string(root.join(WINDOWS_HELPER)).unwrap(), "helper 0.2.0", "the window helper is updated too");
         assert_eq!(install.current_version().as_deref(), Some("0.2.0"));
         let marker: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join(MARKER)).unwrap()).unwrap();
         assert_eq!(marker["installer"], "setup", "the rest of the marker stays");
@@ -783,7 +814,7 @@ mod in_place_tests {
         install.swap_in(&release_zip(&root, "0.3.0"), "0.3.0").unwrap();
         assert_eq!(std::fs::read_to_string(install.current_binary()).unwrap(), "mothr 0.3.0");
         let old = |r: &Path| std::fs::read_dir(r).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".old")).count();
-        assert_eq!(old(&root), 4, "the replaced binaries (and hubs) wait for the next start");
+        assert_eq!(old(&root), 6, "the replaced binaries, hubs and window helpers wait for the next start");
 
         install.clean_up();
         assert_eq!(old(&root), 0);
@@ -827,6 +858,7 @@ mod bundle_tests {
         std::fs::create_dir_all(at.join("Contents/MacOS")).unwrap();
         std::fs::create_dir_all(at.join("Contents/Resources")).unwrap();
         std::fs::write(at.join(MACOS_BINARY), format!("mothr {version}")).unwrap();
+        std::fs::write(at.join(MACOS_HELPER), format!("helper {version}")).unwrap();
         std::fs::write(
             at.join("Contents/Info.plist"),
             format!("<plist version=\"1.0\">\n<dict>\n\t<key>CFBundleIdentifier</key>\n\t<string>dev.mothr.Mothr</string>\n\t<key>CFBundleShortVersionString</key>\n\t<string>{version}</string>\n</dict>\n</plist>\n"),
@@ -880,6 +912,7 @@ mod bundle_tests {
         install.swap_bundle(&tarball(&dir, "0.2.0"), "0.2.0").unwrap();
         assert_eq!(install.current_version().as_deref(), Some("0.2.0"));
         assert_eq!(std::fs::read_to_string(install.current_binary()).unwrap(), "mothr 0.2.0");
+        assert_eq!(std::fs::read_to_string(install.root.join(MACOS_HELPER)).unwrap(), "helper 0.2.0");
         let work = dir.join("Applications").join(MACOS_WORK_DIR);
         let replaced: Vec<_> = std::fs::read_dir(&work).unwrap().flatten().map(|e| e.path()).collect();
         assert_eq!(replaced.len(), 1, "only the replaced bundle is left: {replaced:?}");

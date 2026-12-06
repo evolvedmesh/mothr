@@ -966,6 +966,19 @@ class AppModel(private val scope: CoroutineScope) {
         }
     }
 
+    /** A design made as Mothr design files, as one web page. Null, with a message in [toast], when the computer can't give it. */
+    suspend fun designPage(chatId: String): dev.mothr.client.ArtifactFile? {
+        val c = client ?: return null
+        return try {
+            withContext(Dispatchers.IO) { c.designPage(chatId) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            toast = e.friendly()
+            null
+        }
+    }
+
     /** Reasoning levels and context sizes a new chat with [agentId] on [modelId] can pick. */
     fun modelSettings(agentId: String, modelId: String?): ModelSettings =
         client?.modelSettings(agentId, modelId) ?: ModelSettings(emptyList(), emptyList())

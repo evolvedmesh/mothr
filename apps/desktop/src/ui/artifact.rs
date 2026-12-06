@@ -4,6 +4,7 @@
 
 use super::kit::*;
 use super::tokens::{self, sz};
+use super::web_pane::{Target as WebTarget, WebPane};
 use crate::store::Store;
 use gpui_kit::component::{
     Disableable as _, Sizable as _, WindowExt as _,
@@ -36,12 +37,14 @@ pub struct Shown {
     pub kind: ArtifactKind,
     pub path: PathBuf,
     pub versions: Vec<ArtifactVersion>,
+    /// The page, for a link.
+    pub url: Option<String>,
 }
 
 /// The artifact `entry` of chat `session`.
 pub fn find(store: &Store, session: SessionId, entry: &str) -> Option<Shown> {
     store.session(session)?.entries.iter().find_map(|e| match e {
-        Entry::Artifact { id, title, kind, path, versions, .. } if id == entry => Some(Shown { title: title.clone(), kind: *kind, path: path.clone(), versions: versions.clone() }),
+        Entry::Artifact { id, title, kind, path, versions, url, .. } if id == entry => Some(Shown { title: title.clone(), kind: *kind, path: path.clone(), versions: versions.clone(), url: url.clone() }),
         _ => None,
     })
 }
@@ -52,6 +55,7 @@ fn kind_icon(kind: ArtifactKind) -> &'static str {
         ArtifactKind::Slides => "presentation",
         ArtifactKind::Html => "globe",
         ArtifactKind::Image => "image",
+        ArtifactKind::Link => "palette",
         ArtifactKind::Other => "file",
     }
 }
@@ -147,9 +151,10 @@ pub fn save_as(t: &Target, format: Format, window: &mut Window, cx: &mut App) {
 pub fn card(shown: &Shown, target: Target, on_open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, pal: &tokens::Palette) -> impl IntoElement {
     let pal = *pal;
     let kind = shown.kind;
-    let meta = match shown.versions.len() {
-        0 | 1 => format!("{} · {}", kind.label(), file_label(&shown.path)),
-        n => format!("{} · {} · {n} versions", kind.label(), file_label(&shown.path)),
+    let meta = match (shown.versions.len(), &shown.url) {
+        (_, Some(url)) => format!("Opens in the Mothr window · {}", url.trim_start_matches("https://").split(['#', '?']).next().unwrap_or_default()),
+        (0 | 1, None) => format!("{} · {}", kind.label(), file_label(&shown.path)),
+        (n, None) => format!("{} · {} · {n} versions", kind.label(), file_label(&shown.path)),
     };
     let id = SharedString::from(format!("artifact-card-{}", target.entry));
     h_flex()
@@ -186,14 +191,16 @@ pub fn card(shown: &Shown, target: Target, on_open: impl Fn(&ClickEvent, &mut Wi
                 .child(div().truncate().text_size(sz(tokens::text::BASE)).font_weight(FontWeight::MEDIUM).child(shown.title.clone()))
                 .child(div().truncate().text_size(sz(tokens::text::SM)).text_color(pal.text_muted).child(meta)),
         )
-        .child(
-            Button::new(SharedString::from(format!("artifact-export-{}", target.entry)))
-                .ghost()
-                .small()
-                .icon(icon("download"))
-                .tooltip("Export")
-                .dropdown_menu(move |menu, _, _| export_items(menu, kind, target.clone())),
-        )
+        .when(kind != ArtifactKind::Link, |d| {
+            d.child(
+                Button::new(SharedString::from(format!("artifact-export-{}", target.entry)))
+                    .ghost()
+                    .small()
+                    .icon(icon("download"))
+                    .tooltip("Export")
+                    .dropdown_menu(move |menu, _, _| export_items(menu, kind, target.clone())),
+            )
+        })
 }
 
 // ------------------------------------------------------------------ panel
@@ -224,6 +231,8 @@ pub struct ArtifactPanel {
     room: Rc<Cell<(f32, f32)>>,
     used_room: (f32, f32),
     focus: FocusHandle,
+    /// The pane that shows a link's page in the Mothr window.
+    web: Option<Entity<WebPane>>,
     _load: Task<()>,
     _watch: Task<()>,
     _subs: Vec<Subscription>,
@@ -254,6 +263,7 @@ impl ArtifactPanel {
             room: Rc::new(Cell::new((0., 0.))),
             used_room: (0., 0.),
             focus: cx.focus_handle(),
+            web: None,
             _load: Task::ready(()),
             _watch: watch,
             _subs: subs,
@@ -290,7 +300,13 @@ impl ArtifactPanel {
             return;
         };
         let changed_entry = self.shown.as_ref().is_none_or(|s| s.path != shown.path || s.kind != shown.kind || s.title != shown.title || s.versions.len() != shown.versions.len());
+        let is_link = shown.kind == ArtifactKind::Link;
         self.shown = Some(shown);
+        if is_link {
+            // Nothing to read: the page is in the web window.
+            cx.notify();
+            return;
+        }
         if self.version.is_some_and(|v| v > self.shown.as_ref().map_or(0, |s| s.versions.len())) {
             self.version = None;
         }
@@ -315,6 +331,9 @@ impl ArtifactPanel {
     fn load(&mut self, cx: &mut Context<Self>) {
         let (Some(shown), Some(file)) = (self.shown.clone(), self.file()) else { return };
         let kind = shown.kind;
+        if kind == ArtifactKind::Link {
+            return;
+        }
         let (room_w, room_h) = self.room.get();
         self.used_room = (room_w, room_h);
         self._load = cx.spawn(async move |this, cx| {
@@ -325,7 +344,7 @@ impl ArtifactPanel {
                         ArtifactKind::Document | ArtifactKind::Slides => std::fs::read_to_string(&file).map(Loaded::Text).map_err(|_| ()),
                         ArtifactKind::Html => Ok(Loaded::Page(snapshot_of(&file, room_w, room_h))),
                         ArtifactKind::Image => file.is_file().then_some(Loaded::Image).ok_or(()),
-                        ArtifactKind::Other => file.is_file().then_some(Loaded::Other).ok_or(()),
+                        ArtifactKind::Other | ArtifactKind::Link => file.is_file().then_some(Loaded::Other).ok_or(()),
                     }
                 })
                 .await;
@@ -601,11 +620,37 @@ fn snapshot_of(file: &Path, width: f32, height: f32) -> Option<PathBuf> {
 }
 
 impl Render for ArtifactPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = tokens::p(cx);
         let Some(shown) = self.shown.clone() else {
             return v_flex().size_full().bg(pal.bg).child(empty_state("file-question", "Nothing to show", "This artifact is no longer in the chat.", cx)).into_any_element();
         };
+        if let (ArtifactKind::Link, Some(url)) = (shown.kind, shown.url.clone()) {
+            let pane = self.web.get_or_insert_with(|| cx.new(|cx| WebPane::new("claude".into(), "Claude · Mothr".into(), false, cx))).clone();
+            let target = WebTarget { label: shown.title.clone(), detail: url.trim_start_matches("https://").to_string(), url, icon: "palette" };
+            pane.update(cx, |p, cx| p.set_targets(vec![target], window, cx));
+            return v_flex()
+                .id("artifact-panel")
+                .size_full()
+                .bg(pal.bg)
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .h(sz(48.))
+                        .pl(sz(16.))
+                        .pr(sz(8.))
+                        .gap(sz(8.))
+                        .items_center()
+                        .border_b_1()
+                        .border_color(pal.border)
+                        .child(div().min_w_0().truncate().text_size(sz(tokens::text::LG)).font_weight(FontWeight::SEMIBOLD).child(shown.title.clone()))
+                        .child(div().flex_none().text_size(sz(tokens::text::SM)).text_color(pal.text_faint).child("On claude.ai"))
+                        .child(div().flex_1())
+                        .child(Button::new("artifact-close").ghost().small().icon(icon("x")).tooltip("Close").on_click(cx.listener(|_, _, _, cx| cx.emit(ArtifactEvent::Close)))),
+                )
+                .child(div().flex_1().min_h_0().child(pane))
+                .into_any_element();
+        }
         v_flex()
             .id("artifact-panel")
             .size_full()

@@ -891,6 +891,21 @@ impl Render for SettingsView {
                                         ))
                                 })),
                         )
+                        .children(available.iter().copied().filter(|k| k.supports_claude_design()).map(|k| {
+                            let engine = s.design_engine(k);
+                            let mut track = segment_track(&tokens::p(cx));
+                            for e in DesignEngine::ALL {
+                                track = track.child(
+                                    segment(ElementId::Name(format!("design-engine-{}-{}", k.id(), e.id()).into()), e.label(), engine == e, &tokens::p(cx))
+                                        .on_click(cx.listener(move |this, _, _, cx| this.update(cx, |s| s.agents.entry(k).or_default().design_engine = Some(e)))),
+                                );
+                            }
+                            v_flex()
+                                .gap_1()
+                                .child(div().text_sm().child(format!("Design with {}", k.short_name())))
+                                .child(div().text_xs().text_color(theme.muted_foreground).child(engine.detail()))
+                                .child(h_flex().child(track))
+                        }))
                         .child(
                             h_flex()
                                 .gap_3()

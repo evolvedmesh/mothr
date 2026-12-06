@@ -104,6 +104,11 @@ struct Driver {
     /// The title Claude Code gave the chat, as last reported, and when to look for it next.
     title: Option<String>,
     title_due: Option<tokio::time::Instant>,
+    /// The claude.ai pages shown as cards so far, by page, with the title each was given, so
+    /// that a later mention without one doesn't rename the card.
+    pages: HashMap<String, String>,
+    /// Calls of the built-in `Artifact` tool that publish (it also reads and lists pages).
+    publishing: HashSet<String>,
 }
 
 pub async fn run(program: PathBuf, spec: SessionSpec, mut commands: mpsc::UnboundedReceiver<SessionCommand>, out: OutputTx) {
@@ -233,6 +238,8 @@ pub async fn run(program: PathBuf, spec: SessionSpec, mut commands: mpsc::Unboun
         session_id: None,
         title: None,
         title_due: None,
+        pages: HashMap::new(),
+        publishing: HashSet::new(),
     };
     d.control(json!({"subtype": "initialize", "hooks": null}), Pending::Init);
 
@@ -907,16 +914,32 @@ impl Driver {
                     if text.is_empty() {
                         continue; // redacted / summarized-away thinking
                     }
+                    let pages;
                     let entry = if kind == BlockKind::Text {
+                        pages = if target.is_none() { mothr_core::claude_links(&text) } else { vec![] };
                         Entry::Assistant { id, text, streaming: false }
                     } else {
+                        pages = vec![];
                         Entry::Thinking { id, text, streaming: false }
                     };
                     self.out(&target, SessionEvent::Upsert { entry });
+                    self.show_pages(pages);
                 }
                 "tool_use" => self.on_tool_use(block, target.clone()),
                 _ => {}
             }
+        }
+    }
+
+    /// Show the claude.ai pages the chat made or mentioned as cards (see [`crate::links`]).
+    fn show_pages(&mut self, links: Vec<mothr_core::ClaudeLink>) {
+        for mut link in links {
+            let known = self.pages.entry(link.page().to_string()).or_default();
+            if let Some(t) = link.title.take().filter(|t| !t.is_empty()) {
+                *known = t;
+            }
+            link.title = Some(known.clone()).filter(|t| !t.is_empty());
+            self.em.emit(SessionEvent::Upsert { entry: mothr_core::link_entry(&link) });
         }
     }
 
@@ -952,6 +975,9 @@ impl Driver {
                 return;
             }
             _ => {}
+        }
+        if name == "Artifact" && matches!(input["action"].as_str(), None | Some("publish")) {
+            self.publishing.insert(id.clone());
         }
         let (title, detail) = summarize_input(&name, input);
         let diffs = edits::edit_diffs(input);
@@ -1005,6 +1031,8 @@ impl Driver {
             };
             call.status = if block["is_error"].as_bool().unwrap_or(false) { ToolStatus::Failed } else { ToolStatus::Completed };
             call.output = Some(truncate(&text, 20_000));
+            let publishing = self.publishing.remove(id) || call.name != "Artifact";
+            let published = if target.is_none() && publishing && call.status == ToolStatus::Completed { crate::links::published_page(&call.name, &text) } else { None };
             // The CLI reports exactly what changed; prefer that over our preview.
             if call.status == ToolStatus::Completed
                 && !call.diffs.is_empty()
@@ -1014,6 +1042,7 @@ impl Driver {
                 call.diffs = diffs;
             }
             self.out(&target, SessionEvent::Upsert { entry: Entry::Tool(call) });
+            self.show_pages(published.into_iter().collect());
             // Images a tool returned (screenshots, a Read of a picture, MCP image results).
             if let Value::Array(parts) = &block["content"] {
                 for (i, part) in parts.iter().enumerate() {

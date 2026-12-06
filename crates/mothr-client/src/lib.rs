@@ -384,6 +384,25 @@ impl MothrClient {
         })
     }
 
+    /// A design made as Mothr design files, as one self-contained web page to show in a web view.
+    pub fn design_page(&self, session_id: String) -> Result<ArtifactFile, ClientError> {
+        let mut url = reqwest::Url::parse(&self.pairing.base).map_err(|e| invalid(e.to_string()))?;
+        url.path_segments_mut().map_err(|_| invalid("Bad server address"))?.pop_if_empty().extend(["api", "sessions", &session_id, "design"]);
+        self.rt.block_on(async {
+            let res = self.http.get(url).bearer_auth(&self.pairing.token).send().await.map_err(net)?;
+            match res.status() {
+                reqwest::StatusCode::UNAUTHORIZED => return Err(ClientError::Unauthorized),
+                reqwest::StatusCode::NOT_FOUND => {
+                    let reason = res.json::<serde_json::Value>().await.ok().and_then(|v| v["error"].as_str().map(str::to_string)).unwrap_or_else(|| "The design isn't available".into());
+                    return Err(ClientError::Rejected { reason });
+                }
+                _ => {}
+            }
+            let res = res.error_for_status().map_err(net)?;
+            Ok(ArtifactFile { name: "design.html".into(), mime: "text/html".into(), bytes: res.bytes().await.map_err(net)?.to_vec() })
+        })
+    }
+
     /// Fuzzy-find files of a project by name or path.
     pub fn find_files(&self, project_path: String, query: String) -> Result<Vec<FileHitView>, ClientError> {
         if query.trim().is_empty() {

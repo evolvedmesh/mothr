@@ -27,6 +27,9 @@ pub enum ArtifactKind {
     Html,
     /// A picture: PNG, JPEG, GIF, WebP or SVG.
     Image,
+    /// A page on the web that the agent published (a Claude artifact or design): opened in
+    /// Mothr's web window, never copied to disk.
+    Link,
     /// Anything else (a PDF, a spreadsheet): offered as a file.
     #[serde(other)]
     Other,
@@ -39,6 +42,7 @@ impl ArtifactKind {
             "slides" | "presentation" | "deck" => Self::Slides,
             "html" | "page" | "web" | "webpage" => Self::Html,
             "image" | "picture" | "svg" | "diagram" => Self::Image,
+            "link" | "url" => Self::Link,
             "other" | "file" => Self::Other,
             _ => return None,
         })
@@ -51,6 +55,7 @@ impl ArtifactKind {
             Self::Slides => "Slides",
             Self::Html => "Web page",
             Self::Image => "Image",
+            Self::Link => "Link",
             Self::Other => "File",
         }
     }
@@ -79,6 +84,7 @@ impl ArtifactKind {
             Self::Slides => &[Pdf, Pptx, Html, Source],
             Self::Html => &[Source, Pdf],
             Self::Image | Self::Other => &[Source],
+            Self::Link => &[],
         }
     }
 
@@ -88,7 +94,7 @@ impl ArtifactKind {
             Self::Document | Self::Slides => "md",
             Self::Html => "html",
             Self::Image => "svg",
-            Self::Other => "txt",
+            Self::Link | Self::Other => "txt",
         }
     }
 }
@@ -199,6 +205,79 @@ fn front_matter_flag(head: &str) -> bool {
     })
 }
 
+/// A page on claude.ai that an agent published, found in what it said or in a tool's result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaudeLink {
+    /// The address, with its `#fragment` (an artboard) when it had one.
+    pub url: String,
+    /// What the agent called it, when it linked it as `[title](address)`.
+    pub title: Option<String>,
+}
+
+impl ClaudeLink {
+    /// What the page is: a design project made in Claude Design, or an artifact.
+    pub fn is_design_project(&self) -> bool {
+        self.url.contains("claude.ai/design/p/")
+    }
+
+    /// The same page whatever its fragment or query.
+    pub fn page(&self) -> &str {
+        self.url.split(['#', '?']).next().unwrap_or(&self.url)
+    }
+}
+
+/// The claude.ai artifacts and designs `text` links to, each page once, in the order they
+/// appear: `https://claude.ai/artifact/<id>`, `https://claude.ai/code/artifact/<id>` and
+/// `https://claude.ai/design/p/<id>`. Other claude.ai addresses (a gallery, a doc) are skipped.
+pub fn claude_links(text: &str) -> Vec<ClaudeLink> {
+    const HOST: &str = "https://claude.ai/";
+    let mut out: Vec<ClaudeLink> = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find(HOST) {
+        let start = from + at;
+        let tail = &text[start + HOST.len()..];
+        let end = tail.find(|c: char| !(c.is_ascii_alphanumeric() || "/_-.#?=&%".contains(c))).unwrap_or(tail.len());
+        from = start + HOST.len() + end.max(1);
+        let path = tail[..end].trim_end_matches(['.', '?', '&', '=']);
+        let route = path.split(['#', '?']).next().unwrap_or(path);
+        let id_of = |prefix: &str| route.strip_prefix(prefix).filter(|id| !id.is_empty() && !id.contains('/'));
+        if id_of("artifact/").or_else(|| id_of("code/artifact/")).or_else(|| id_of("design/p/")).is_none() {
+            continue;
+        }
+        let url = format!("{HOST}{path}");
+        // `[title](address)`: the text in the brackets right before.
+        let title = text[..start]
+            .strip_suffix('(')
+            .and_then(|b| b.strip_suffix("]"))
+            .and_then(|b| b.rfind('[').map(|i| b[i + 1..].trim().to_string()))
+            .filter(|t| !t.is_empty());
+        let link = ClaudeLink { url, title };
+        match out.iter_mut().find(|l| l.page() == link.page()) {
+            Some(known) => {
+                known.title = known.title.take().or(link.title);
+                // The address with an artboard in it opens that board.
+                if link.url.contains('#') && !known.url.contains('#') {
+                    known.url = link.url;
+                }
+            }
+            None => out.push(link),
+        }
+    }
+    out
+}
+
+/// The card for a Claude page: the same address gives the same entry, so a page the agent
+/// mentions again updates its card instead of adding one.
+pub fn link_entry(link: &ClaudeLink) -> Entry {
+    let title = link.title.clone().unwrap_or_else(|| if link.is_design_project() { "Claude design".into() } else { "Claude artifact".into() });
+    Entry::Artifact { id: link_id(link.page()), title, kind: ArtifactKind::Link, path: PathBuf::new(), versions: vec![], at: Utc::now(), url: Some(link.url.clone()) }
+}
+
+/// The id of the entry for the page at `page` (see [`artifact_id`]).
+pub fn link_id(page: &str) -> String {
+    artifact_id(Path::new(page)).replacen("art-", "link-", 1)
+}
+
 /// What the agent passed to the `present_artifact` tool.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ArtifactRequest {
@@ -248,7 +327,7 @@ pub fn present(session: SessionId, cwd: &Path, req: &ArtifactRequest) -> anyhow:
         .unwrap_or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into()));
     let id = artifact_id(&path);
     let versions = if kind == ArtifactKind::Image { vec![] } else { snapshot(session, &id, &path, meta.len()) };
-    Ok(Entry::Artifact { id, title, kind, path, versions, at: Utc::now() })
+    Ok(Entry::Artifact { id, title, kind, path, versions, at: Utc::now(), url: None })
 }
 
 /// The id of the entry for the artifact at `path`: stable, so that showing the file again updates
@@ -365,6 +444,25 @@ mod tests {
         assert_eq!(ArtifactKind::infer(Path::new("a.pdf"), ""), ArtifactKind::Other);
         assert_eq!(ArtifactKind::parse("Presentation"), Some(ArtifactKind::Slides));
         assert_eq!(ArtifactKind::parse("nope"), None);
+    }
+
+    #[test]
+    fn claude_links_are_found_once_and_keep_their_titles() {
+        let text = "Done: [Login Card](https://claude.ai/artifact/R6Hcej_ch-RDs#artboard-Main).\n\
+            Also https://claude.ai/code/artifact/bcd2878f-a88d, the gallery https://claude.ai/code/artifacts,\n\
+            the project https://claude.ai/design/p/abc123? and again https://claude.ai/artifact/R6Hcej_ch-RDs.";
+        let links = claude_links(text);
+        let urls: Vec<&str> = links.iter().map(|l| l.url.as_str()).collect();
+        assert_eq!(urls, ["https://claude.ai/artifact/R6Hcej_ch-RDs#artboard-Main", "https://claude.ai/code/artifact/bcd2878f-a88d", "https://claude.ai/design/p/abc123"]);
+        assert_eq!(links[0].title.as_deref(), Some("Login Card"));
+        assert!(links[2].is_design_project() && !links[0].is_design_project());
+        assert!(claude_links("https://claude.ai/ and https://claude.ai/code/artifacts and https://example.com/artifact/x").is_empty());
+        // The same page gives the same entry.
+        let (a, b) = (link_entry(&links[0]), link_entry(&claude_links("https://claude.ai/artifact/R6Hcej_ch-RDs")[0]));
+        assert_eq!(a.id(), b.id());
+        assert!(a.id().starts_with("link-"));
+        assert!(matches!(&a, Entry::Artifact { kind: ArtifactKind::Link, url: Some(u), title, .. } if u.ends_with("#artboard-Main") && title == "Login Card"));
+        assert!(matches!(&b, Entry::Artifact { title, .. } if title == "Claude artifact"));
     }
 
     #[test]
