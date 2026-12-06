@@ -141,9 +141,19 @@ pub async fn run(program: PathBuf, spec: SessionSpec, mut commands: mpsc::Unboun
             cmd.args(["--resume-session-at", at, "--fork-session"]);
         }
     }
-    let system_prompt = [spec.system_prompt.as_deref(), spec.skills_note.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+    let artifact_note = crate::ask_mcp::artifact_note(&spec);
+    let system_prompt = [spec.system_prompt.as_deref(), spec.skills_note.as_deref(), artifact_note.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
     if !system_prompt.is_empty() {
         cmd.args(["--append-system-prompt", &system_prompt]);
+    }
+    // Mothr's own tool for showing what the agent makes (Claude Code has its own questions).
+    let mut present_rx = None;
+    if spec.artifacts
+        && let Some(srv) = crate::ask_mcp::start(std::time::Duration::from_secs(30), crate::ask_mcp::Tools { ask: false, present: Some((spec.id, spec.cwd.clone())) }).await
+    {
+        let config = json!({"mcpServers": {"mothr": {"type": "http", "url": srv.config["url"]}}});
+        cmd.args(["--mcp-config", &config.to_string(), "--allowedTools", &format!("mcp__mothr__{}", crate::ask_mcp::PRESENT)]);
+        present_rx = Some(srv.requests);
     }
     // The chat's other projects: Claude Code may read and edit files in them too.
     for dir in &spec.extra_dirs {
@@ -227,9 +237,15 @@ pub async fn run(program: PathBuf, spec: SessionSpec, mut commands: mpsc::Unboun
     d.control(json!({"subtype": "initialize", "hooks": null}), Pending::Init);
 
     let mut lines = BufReader::new(stdout).lines();
+    let mut present_rx = present_rx.unwrap_or_else(|| mpsc::unbounded_channel().1);
     loop {
         let title_due = d.title_due;
         tokio::select! {
+            Some(req) = present_rx.recv() => {
+                if let crate::ask_mcp::Request::Present(entry) = req {
+                    d.em.emit(SessionEvent::Upsert { entry: *entry });
+                }
+            }
             _ = async {
                 match title_due {
                     Some(t) => tokio::time::sleep_until(t).await,
@@ -910,6 +926,8 @@ impl Driver {
         let input = &block["input"];
         match name.as_str() {
             "AskUserQuestion" | "ExitPlanMode" => return,
+            // Mothr's own tool: the artifact card says it.
+            n if crate::ask_mcp::is_own_tool(n) => return,
             "TodoWrite" => {
                 let items = input["todos"]
                     .as_array()

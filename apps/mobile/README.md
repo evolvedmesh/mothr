@@ -137,6 +137,12 @@ Then pair the Android emulator with `http://10.0.2.2:7979/?token=devtoken-devtok
 
 ## Assets
 
+- **Artifacts:** what the agent makes shows as a card in the chat (`Artifacts.kt`). Tapping it
+  opens a full-screen viewer: documents as Markdown, slides one at a time (swipe or arrows, a
+  strip of slide numbers), web pages in an Android `WebView` (scripts on, no file access;
+  other platforms say to open the page on the computer), pictures as they are. The share button
+  asks the computer for an export (PDF, Word, PowerPoint…, `MothrClient.artifact`) and hands it
+  to the Android share sheet through a `FileProvider`; iOS has no share sheet yet.
 - **Fonts:** Geist and Geist Mono, under the SIL OFL (`licenses/OFL-Geist.txt`). The terminal
   screen is set like the desktop's (Geist Mono, same colors), which only has ASCII and Latin-1, so
   box drawing, blocks and arrows come from JetBrains Mono (SIL OFL,

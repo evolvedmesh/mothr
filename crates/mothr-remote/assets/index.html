@@ -334,6 +334,34 @@ textarea.field{resize:vertical;min-height:84px}
   .term-h{padding-top:6px}
   .term-grid{font-size:13px;line-height:17px}
 }
+/* ---------- artifacts: what the agent made ---------- */
+.art-card{display:flex;align-items:center;gap:12px;width:100%;max-width:520px;text-align:left;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--card);transition:background .15s,border-color .15s}
+.art-card:hover{background:var(--card2)}.art-card.on{border-color:color-mix(in srgb,var(--acc) 55%,var(--line))}
+.art-card .ai{width:36px;height:36px;border-radius:9px;display:grid;place-items:center;background:color-mix(in srgb,var(--acc) 16%,transparent);color:var(--acc);flex:none}
+.art-card .at{min-width:0;flex:1}.art-card .at b{display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.art-card .at span{display:block;font-size:12.5px;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#art{display:none;flex-direction:column;min-width:0;min-height:0;background:var(--bg);position:fixed;inset:0;z-index:30}
+body.art-open #art{display:flex}
+@media (min-width:1200px){body.art-open #app{grid-template-columns:minmax(300px,340px) minmax(0,1fr) minmax(400px,46%)}#art{position:relative;inset:auto;z-index:auto;border-left:1px solid var(--line)}}
+.art-h{display:flex;align-items:center;gap:8px;padding:calc(10px + env(safe-area-inset-top)) 12px 10px;border-bottom:1px solid var(--line)}
+.art-h .ti{min-width:0;flex:1;display:flex;align-items:baseline;gap:8px}.art-h .ti b{font-size:15px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.art-h .ti span{font-size:12px;color:var(--dim);flex:none}
+.art-h .sel{max-width:150px}
+.art-b{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column}
+.art-doc{max-width:720px;width:100%;margin:0 auto;padding:22px 20px 60px}
+.art-frame{flex:1;min-height:0;width:100%;border:0;background:#fff}
+.art-img{max-width:100%;max-height:100%;margin:auto;padding:16px;object-fit:contain}
+.art-slides{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;gap:10px;padding:16px 16px 0;overflow:hidden}
+.stage{width:min(100%,calc((100dvh - 250px)*16/9));container-type:inline-size;border:1px solid var(--line);border-radius:10px;overflow:hidden;flex:none}
+.slide{aspect-ratio:16/9;background:var(--card);padding:5.5cqw 7cqw;font-size:3.2cqw;line-height:1.4;overflow:hidden;display:flex;flex-direction:column;gap:1.2cqw}
+.slide>*{margin:0}.slide h1{font-size:5.8cqw;line-height:1.1}.slide h2{font-size:4.6cqw;line-height:1.15}.slide h3{font-size:3.8cqw}
+.slide ul,.slide ol{padding-left:1.4em}.slide li{margin:.2em 0}.slide pre{padding:1.2cqw 1.6cqw;border-radius:.6cqw;font-size:2.4cqw;overflow:hidden}
+.slide.cover{justify-content:center;align-items:center;text-align:center}.slide.cover h1{font-size:7.6cqw}.slide.cover p{color:var(--mut);font-size:3.6cqw}
+.slide .md{line-height:inherit;display:contents}
+.slide-ctl{display:flex;align-items:center;gap:8px;color:var(--mut);font-size:13px;flex:none}
+.slide-notes{flex:none;max-height:64px;overflow:hidden;font-size:12.5px;color:var(--mut);padding:0 20px;align-self:stretch}
+.strip{display:flex;gap:8px;padding:10px 12px;border-top:1px solid var(--line);overflow-x:auto;flex:none;align-self:stretch}
+.thumb{flex:none;width:112px;container-type:inline-size;border:2px solid var(--line);border-radius:6px;overflow:hidden;cursor:pointer;padding:0;background:none}
+.thumb.on{border-color:var(--acc)}.thumb .slide{pointer-events:none}.thumb .code-h{display:none}.thumb pre,.thumb table{overflow:hidden}.thumb *{scrollbar-width:none}
+.art-miss{margin:auto;color:var(--dim);text-align:center;padding:24px}
 @keyframes termin{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
 @keyframes blink{50%{opacity:0}}
@@ -393,6 +421,7 @@ textarea.field{resize:vertical;min-height:84px}
       </div>
     </section>
   </main>
+  <aside id="art" aria-label="Artifact"></aside>
 </div>
 <div class="sheet-wrap" id="sheet-wrap"><div class="sheet" id="sheet"></div></div>
 <div id="toasts"></div>
@@ -457,6 +486,8 @@ const P = {
   branch: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-6 3-12 7"/>',
   expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>', shrink: '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
+  doc: '<path d="M6 2h8l5 5v15H6z"/><path d="M14 2v5h5M9 12h7M9 16h7"/>', slides: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M12 16v4M8 20h8"/>',
+  image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M21 16l-5-5-8 8"/>',
 };
 const ic = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24">${P[n] || P.other}</svg>`;
 const $ = (s, el = document) => el.querySelector(s);
@@ -771,6 +802,9 @@ function onHubEvent(ev) {
       if (!st) return;
       const unloaded = S.shown.get(ev.id);
       let touched = unloaded ? applyPartial(st, ev.event, unloaded) : applyEvent(st, ev.event);
+      const art = ev.event.event === 'upsert' && ev.event.entry.type === 'artifact' ? ev.event.entry.id : null;
+      if (art && S.current === ev.id && !ART.seen.has(ev.id + ':' + art)) { ART.seen.add(ev.id + ':' + art); mark({ all: true }); requestAnimationFrame(() => openArtifact(art)); }
+      else if (art && ART.sid === ev.id && ART.eid === art) requestAnimationFrame(() => artRender(true));
       if (!touched) {
         forgetTranscript(ev.id);
         mark({ all: S.current === ev.id });
@@ -979,6 +1013,7 @@ function route() {
   saveDraft();
   setFull(false);
   termFlush();
+  closeArtifact();
   S.current = id;
   mark({ term: true });
   document.body.classList.toggle('in-session', !!id);
@@ -1145,6 +1180,7 @@ function renderTranscript() {
   S.els.clear();
   if (!s) { box.innerHTML = ''; return; }
   if (isLoading(s.meta.id)) { box.innerHTML = `<div class="empty">Loading chat…</div>`; return; }
+  for (const e of s.entries) if (e.type === 'artifact') ART.seen.add(s.meta.id + ':' + e.id);
   box.innerHTML = s.entries.map((e) => entryHTML(e, s)).join('') || `<div class="empty">No messages yet.</div>`;
   for (const el of box.children) if (el.dataset.eid != null) S.els.set(el.dataset.eid, el);
 }
@@ -1152,6 +1188,7 @@ function showEarlierNote() { $('#earlier').hidden = !S.shown.get(S.current); }
 /** Puts older entries above the ones shown, leaving the reader where they are. */
 function prependEntries(entries) {
   const s = cur(), sc = $('#scroller'), fromEnd = sc.scrollHeight - sc.scrollTop;
+  for (const e of entries) if (e.type === 'artifact') ART.seen.add(s.meta.id + ':' + e.id);
   const nodes = entries.map((e) => frag(entryHTML(e, s)));
   $('#transcript').prepend(...nodes);
   entries.forEach((e, i) => S.els.set(e.id, nodes[i]));
@@ -1220,6 +1257,7 @@ function entryHTML(e, s) {
     case 'question': return wrap(questionHTML(e));
     case 'notice':
       return wrap(`<div class="notice ${esc(e.level)}">${ic(e.level === 'info' ? 'info' : 'warn', 'sm')}<div>${esc(e.text)}</div></div>`);
+    case 'artifact': return wrap(artCard(e));
     case 'turn_end': {
       const parts = [];
       parts.push(e.stop_reason && e.stop_reason !== 'end_turn' ? e.stop_reason.replace(/_/g, ' ') : 'Done');
@@ -2017,6 +2055,9 @@ const ACTIONS = {
     const pending = s && s.entries.find(isPending), el = pending && S.els.get(pending.id);
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' }); else sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' });
   },
+  'art-open': (d) => openArtifact(d.eid),
+  'art-close': () => closeArtifact(),
+  'art-slide': (d) => { ART.slide = d.to != null ? +d.to : ART.slide + +d.d; artRender(); },
   copy: (d, el) => { const code = el.closest('.code').querySelector('code'); copyText(code.textContent, el); },
   'copy-msg': (d, el) => { const e = findEntry(d.eid); if (e) copyText(e.type === 'tool' ? e.output || '' : e.text || '', el); },
   perm: (d, el) => {
@@ -2179,6 +2220,164 @@ document.addEventListener('input', (e) => {
 document.addEventListener('change', (e) => { if (e.target.id === 'nc-mode') NC.mode = e.target.value; });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.id === 'nc-q' && NC.rows && NC.rows.length) { e.preventDefault(); ACTIONS['nc-pick']({ i: 0 }); }
+});
+
+/* ======================= artifacts ======================= */
+/* What the agent made (an `artifact` entry): a card in the chat and a panel beside it. The panel mirrors
+   the desktop's: Markdown documents, paged slides, sandboxed web pages, pictures, and export. */
+// What each kind can be exported as (mirrors `ArtifactKind::formats` in artifact.rs).
+const ART_FORMATS = {
+  document: [['pdf', 'PDF'], ['docx', 'Word (.docx)'], ['html', 'Web page (HTML)'], ['source', 'Markdown']],
+  slides: [['pdf', 'PDF'], ['pptx', 'PowerPoint (.pptx)'], ['html', 'HTML slideshow'], ['source', 'Markdown']],
+  html: [['source', 'HTML file'], ['pdf', 'PDF']],
+  image: [['source', 'Original file']],
+  other: [['source', 'Original file']],
+};
+const ART_KIND = { document: ['doc', 'Document'], slides: ['slides', 'Slides'], html: ['fetch', 'Web page'], image: ['image', 'Image'], other: ['read', 'File'] };
+const ART = { sid: null, eid: null, version: null, slide: 0, text: null, error: null, timer: 0, seen: new Set(), want: 0 };
+const artEntry = () => { const s = ART.sid && S.sessions.get(ART.sid); const i = s ? findPos(s, ART.eid) : -1; return i >= 0 && s.entries[i].type === 'artifact' ? s.entries[i] : null; };
+function artUrl(e, extra = '') {
+  const q = [];
+  if (ART.version) q.push('version=' + ART.version);
+  if (extra) q.push(extra);
+  return `/api/sessions/${encodeURIComponent(ART.sid)}/artifacts/${encodeURIComponent(e.id)}${q.length ? '?' + q.join('&') : ''}`;
+}
+function artCard(e) {
+  const [icon, label] = ART_KIND[e.kind] || ART_KIND.other, n = (e.versions || []).length;
+  const on = ART.eid === e.id && S.current === ART.sid;
+  return `<button class="art-card${on ? ' on' : ''}" data-act="art-open" data-eid="${esc(e.id)}"><span class="ai">${ic(icon)}</span><span class="at"><b>${esc(e.title)}</b><span>${esc(label)} · ${esc(projectName(e.path))}${n > 1 ? ` · ${n} versions` : ''}</span></span>${ic('chev', 'sm')}</button>`;
+}
+function openArtifact(eid) {
+  const s = cur();
+  if (!s) return;
+  if (ART.sid !== s.meta.id || ART.eid !== eid) { ART.version = null; ART.slide = 0; ART.text = null; ART.error = null; }
+  ART.sid = s.meta.id; ART.eid = eid;
+  document.body.classList.add('art-open');
+  artRender(true);
+  artWatch();
+  document.querySelectorAll('.art-card').forEach((c) => c.classList.toggle('on', c.dataset.eid === eid));
+}
+function closeArtifact() {
+  ART.eid = null;
+  document.body.classList.remove('art-open');
+  clearInterval(ART.timer); ART.timer = 0;
+  document.querySelectorAll('.art-card.on').forEach((c) => c.classList.remove('on'));
+}
+/** Slides: a line holding only `---` ends one (JS port of `split_deck` in mothr-core's slides.rs). */
+function splitDeck(text) {
+  let t = String(text).replace(/^﻿/, ''), title = null;
+  const fm = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(t);
+  if (fm && fm[1].trim() && fm[1].split('\n').every((l) => !l.trim() || l.includes(':'))) {
+    const tl = fm[1].split('\n').map((l) => l.trim()).find((l) => l.startsWith('title:'));
+    if (tl) title = tl.slice(6).trim().replace(/^["']|["']$/g, '') || null;
+    t = t.slice(fm[0].length);
+  }
+  const parts = [['']];
+  let fence = null;
+  for (const line of t.split('\n')) {
+    const lt = line.trimStart(), mk = lt.startsWith('```') ? '```' : lt.startsWith('~~~') ? '~~~' : null;
+    if (mk && !fence) fence = mk; else if (mk && fence === mk) fence = null;
+    if (!fence && !mk && line.replace(/\s+$/, '') === '---') { parts.push(['']); continue; }
+    parts[parts.length - 1][0] += line + '\n';
+  }
+  const slides = [];
+  for (const [part] of parts) {
+    let body = '', notes = '', fenced = false, inC = false;
+    for (const line of (part.match(/[^\n]*\n|[^\n]+$/g) || [])) {
+      const lt = line.trimStart();
+      if (!inC && (lt.startsWith('```') || lt.startsWith('~~~'))) fenced = !fenced;
+      if (fenced) { body += line; continue; }
+      let rest = line;
+      while (rest) {
+        if (inC) { const k = rest.indexOf('-->'); if (k < 0) { notes += rest; rest = ''; } else { notes += rest.slice(0, k); rest = rest.slice(k + 3); inC = false; } }
+        else { const k = rest.indexOf('<!--'); if (k < 0) { body += rest; rest = ''; } else { body += rest.slice(0, k); if (notes && !notes.endsWith('\n')) notes += '\n'; rest = rest.slice(k + 4); inC = true; } }
+      }
+    }
+    body = body.trim();
+    if (body) slides.push({ md: body, notes: notes.trim() });
+  }
+  return { title, slides };
+}
+const slideCover = (md) => { const ls = md.split('\n').filter((l) => l.trim()); return /^# /.test(ls[0] || '') && ls.length <= 3 && ls.slice(1).every((l) => !/^\s*([-*+]|\d+[.)]|\||```|>)/.test(l)); };
+const slideHTML = (sl) => `<div class="slide${slideCover(sl.md) ? ' cover' : ''}"><div class="md">${md(sl.md)}</div></div>`;
+function artRender(full) {
+  const e = artEntry(), pane = $('#art');
+  if (!e) { if (ART.eid) closeArtifact(); return; }
+  const [icon, label] = ART_KIND[e.kind] || ART_KIND.other, vs = e.versions || [];
+  const head = `<header class="art-h"><button class="iconbtn" data-act="art-close" aria-label="Close" title="Close">${ic('x')}</button>
+    <div class="ti">${ic(icon, 'sm')}<b>${esc(e.title)}</b><span>${esc(label)}</span></div>
+    ${vs.length > 1 ? `<select class="sel" id="art-ver" aria-label="Version"><option value="">Latest</option>${vs.map((v, i) => `<option value="${i + 1}"${ART.version === i + 1 ? ' selected' : ''}>Version ${i + 1} · ${esc(new Date(v.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }))}</option>`).join('')}</select>` : ''}
+    <select class="sel" id="art-exp" aria-label="Export"><option value="">Export…</option>${(ART_FORMATS[e.kind] || ART_FORMATS.other).map(([id, l]) => `<option value="${id}">${esc(l)}</option>`).join('')}</select>
+    <a class="iconbtn" href="${artUrl(e)}" target="_blank" rel="noopener" aria-label="Open in a tab" title="Open in a tab">${ic('expand')}</a></header>`;
+  let body;
+  if (e.kind === 'html') {
+    // A page of the agent runs in a sandbox: scripts work, but it can't reach this app.
+    body = `<iframe class="art-frame" sandbox="allow-scripts allow-popups allow-forms" src="${artUrl(e)}"></iframe>`;
+  } else if (e.kind === 'image') body = `<img class="art-img" src="${artUrl(e)}" alt="${esc(e.title)}">`;
+  else if (e.kind === 'other') body = `<div class="art-miss">No preview for this file.<br><a href="${artUrl(e, 'download=true')}">Download it</a></div>`;
+  else if (ART.error) body = `<div class="art-miss">${esc(ART.error)}</div>`;
+  else if (ART.text == null) body = `<div class="art-miss">Loading…</div>`;
+  else if (e.kind === 'slides') {
+    const deck = splitDeck(ART.text), n = deck.slides.length;
+    ART.slide = Math.max(0, Math.min(ART.slide, n - 1));
+    const sl = deck.slides[ART.slide];
+    body = !sl ? `<div class="art-miss">No slides yet.</div>` : `<div class="art-slides"><div class="stage">${slideHTML(sl)}</div>
+      <div class="slide-ctl"><button class="iconbtn" data-act="art-slide" data-d="-1" aria-label="Previous"${ART.slide ? '' : ' disabled'}>${ic('back')}</button><span>${ART.slide + 1} / ${n}</span><button class="iconbtn" data-act="art-slide" data-d="1" aria-label="Next"${ART.slide + 1 < n ? '' : ' disabled'}>${ic('chev')}</button></div>
+      ${sl.notes ? `<div class="slide-notes">Notes: ${esc(sl.notes)}</div>` : ''}
+      <div class="strip">${deck.slides.map((s, i) => `<div class="thumb${i === ART.slide ? ' on' : ''}" role="button" tabindex="0" data-act="art-slide" data-to="${i}" aria-label="Slide ${i + 1}">${slideHTML(s)}</div>`).join('')}</div></div>`;
+  } else body = `<div class="art-doc"><div class="md">${md(ART.text)}</div></div>`;
+  const keepScroll = !full && $('.art-b', pane) ? $('.art-b', pane).scrollTop : 0;
+  pane.innerHTML = head + `<div class="art-b">${body}</div>`;
+  if (keepScroll) $('.art-b', pane).scrollTop = keepScroll;
+  if (full || (ART.text == null && !ART.error && (e.kind === 'document' || e.kind === 'slides'))) artFetch();
+}
+/** Read the file (Markdown kinds); the panel redraws when it changed. */
+async function artFetch() {
+  const e = artEntry();
+  if (!e || (e.kind !== 'document' && e.kind !== 'slides')) return;
+  const want = ++ART.want, key = ART.eid + ':' + ART.version;
+  try {
+    const r = await fetch(artUrl(e), { credentials: 'same-origin', cache: 'no-store' });
+    if (want !== ART.want || key !== ART.eid + ':' + ART.version) return;
+    if (!r.ok) { const j = await r.json().catch(() => ({})); const msg = j.error || 'The file is not available'; if (ART.error !== msg) { ART.error = msg; ART.text = null; artRender(); } return; }
+    const text = await r.text();
+    if (text !== ART.text || ART.error) { ART.text = text; ART.error = null; artRender(); }
+  } catch (_) { /* offline: keep what is shown */ }
+}
+/** The agent may rewrite the file while it is open. */
+function artWatch() {
+  clearInterval(ART.timer);
+  ART.timer = setInterval(() => { if (!document.hidden && !ART.version) artFetch(); }, 2500);
+}
+async function artExport(fmt) {
+  const e = artEntry();
+  if (!e || !fmt) return;
+  toast('Making ' + (ART_FORMATS[e.kind].find(([id]) => id === fmt) || [0, fmt])[1] + '…');
+  try {
+    const r = await fetch(artUrl(e, `format=${fmt}&download=true`), { credentials: 'same-origin' });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); toast(j.error || 'Could not export', 'error'); return; }
+    const name = ((r.headers.get('content-disposition') || '').match(/filename="([^"]+)"/) || [])[1] || 'artifact';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(await r.blob());
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  } catch (_) { toast('Could not export', 'error'); }
+}
+document.addEventListener('change', (ev) => {
+  const t = ev.target;
+  if (t.id === 'art-ver') { ART.version = t.value ? +t.value : null; ART.text = null; ART.error = null; artRender(true); }
+  else if (t.id === 'art-exp') { const v = t.value; t.value = ''; artExport(v); }
+});
+document.addEventListener('keydown', (ev) => {
+  if (!ART.eid || /^(INPUT|TEXTAREA|SELECT)$/.test((ev.target.tagName || ''))) return;
+  const e = artEntry();
+  if (!e) return;
+  if (e.kind === 'slides' && ART.text != null && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+    const d = ['ArrowRight', 'ArrowDown', 'PageDown', ' '].includes(ev.key) ? 1 : ['ArrowLeft', 'ArrowUp', 'PageUp'].includes(ev.key) ? -1 : 0;
+    if (d) { ev.preventDefault(); ART.slide += d; artRender(); }
+  }
+  if (ev.key === 'Escape') closeArtifact();
 });
 
 /* ======================= boot ======================= */

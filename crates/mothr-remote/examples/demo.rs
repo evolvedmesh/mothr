@@ -5,7 +5,7 @@
 //! MOTHR_DEMO_TOKEN=devtoken-devtoken-devtoken cargo run -p mothr-remote --example demo
 //! ```
 //!
-//! With `MOTHR_HOME` set (a temp dir), the Claude chat's picture is written there and served.
+//! With `MOTHR_HOME` set (a temp dir), the Claude chat's picture and artifacts are written there and served.
 
 use chrono::Utc;
 use mothr_core::*;
@@ -18,6 +18,13 @@ use tokio::sync::{Notify, broadcast};
 
 /// The picture in the demo's Claude chat, served from the images folder.
 const DEMO_IMAGE: &str = "demo-chart.png";
+/// The files the Claude chat "made" (written under the throwaway profile's artifacts folder).
+const DEMO_ARTIFACTS: [(&str, &str, &str, ArtifactKind); 3] = [
+    ("art-doc", "demo-artifact.md", include_str!("demo-artifact.md"), ArtifactKind::Document),
+    ("art-deck", "demo-deck.md", include_str!("demo-deck.md"), ArtifactKind::Slides),
+    ("art-page", "demo-page.html", include_str!("demo-page.html"), ArtifactKind::Html),
+];
+const DEMO_TITLES: [&str; 3] = ["Mothr artifacts", "Why artifacts", "A web page"];
 
 /// Terminals with a new screen to send, and the wake-up for the task that sends them.
 type Dirty = Arc<(Mutex<HashSet<TerminalId>>, Notify)>;
@@ -630,6 +637,10 @@ fn demo_sessions() -> Vec<SessionState> {
         Entry::Tool(ToolCall { id: "t2".into(), name: "Bash".into(), title: "cargo test".into(), kind: ToolKind::Execute, status: ToolStatus::Failed, input: Some("cargo test -p mothr-remote".into()), output: Some("error[E0308]: mismatched types\n  --> src/lib.rs:2:20".into()), diffs: vec![], locations: vec![] }),
         Entry::Assistant { id: "a1".into(), text: "I'll fix the type error. See [axum docs](https://docs.rs/axum) and `Router::new()`.\n\n| step | state |\n|---|---|\n| build | ok |".into(), streaming: false },
         Entry::Image { id: "img1".into(), path: images_dir().join(DEMO_IMAGE), mime: Some("image/png".into()) },
+        Entry::Assistant { id: "a2".into(), text: "I wrote the write-up and a short deck about it; they're open in the panel.".into(), streaming: false },
+        Entry::Artifact { id: DEMO_ARTIFACTS[0].0.into(), title: DEMO_TITLES[0].into(), kind: DEMO_ARTIFACTS[0].3, path: artifacts_dir().join("demo").join(DEMO_ARTIFACTS[0].1), versions: vec![], at: Utc::now() },
+        Entry::Artifact { id: DEMO_ARTIFACTS[1].0.into(), title: DEMO_TITLES[1].into(), kind: DEMO_ARTIFACTS[1].3, path: artifacts_dir().join("demo").join(DEMO_ARTIFACTS[1].1), versions: vec![], at: Utc::now() },
+        Entry::Artifact { id: DEMO_ARTIFACTS[2].0.into(), title: DEMO_TITLES[2].into(), kind: DEMO_ARTIFACTS[2].3, path: artifacts_dir().join("demo").join(DEMO_ARTIFACTS[2].1), versions: vec![], at: Utc::now() },
         Entry::Notice { id: "n1".into(), level: NoticeLevel::Warning, text: "Context window is 76% full".into() },
         Entry::Permission(PermissionRequest { id: "p1".into(), tool_call_id: None, title: "Run `rm -rf target/`".into(), detail: Some("rm -rf target/".into()), kind: ToolKind::Execute, options: vec![
             PermissionOption { id: "allow".into(), label: "Allow once".into(), kind: PermissionOptionKind::AllowOnce },
@@ -723,6 +734,10 @@ async fn main() -> anyhow::Result<()> {
     if std::env::var_os("MOTHR_HOME").is_some() {
         std::fs::create_dir_all(images_dir())?;
         std::fs::write(images_dir().join(DEMO_IMAGE), include_bytes!("demo-chart.png"))?;
+        std::fs::create_dir_all(artifacts_dir().join("demo"))?;
+        for (_, name, text, _) in DEMO_ARTIFACTS {
+            std::fs::write(artifacts_dir().join("demo").join(name), text)?;
+        }
     }
     tokio::spawn(hub.clone().terminal_loop(dirty));
     let token = std::env::var("MOTHR_DEMO_TOKEN").unwrap_or_else(|_| generate_token());

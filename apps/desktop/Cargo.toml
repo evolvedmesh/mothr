@@ -29,4 +29,5 @@ uuid.workspace = true
 notify.workspace = true
 mothr-terminal.workspace = true
 mothr-update.workspace = true
+mothr-artifacts.workspace = true
 semver = "1"

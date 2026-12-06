@@ -77,6 +77,9 @@ crates/
                     auth, tunnels (Tailscale, Dev Tunnels), QR
   mothr-client      remote-API client exported to Kotlin via UniFFI: model.rs (state +
                     entry_view), views.rs (flat uniffi records), pairing.rs, update.rs
+  mothr-artifacts   what agents make: slide format, Markdown → PDF / DOCX / PPTX / HTML (own PDF
+                    writer, hand-written Office XML), headless-Chromium printing of web pages
+  mothr-webview     one page in a window of its own (wry + tao), behind the `window` feature
   mothr-update      updates: newest GitHub release, SHA256SUMS-checked downloads, the Linux,
                     Windows and macOS install layouts (install.rs); used by the desktop app
                     and mothr-client
@@ -140,6 +143,7 @@ Most features cross layers. Before you call something done, walk its row:
 | New `AppCommand` | `hub.rs` enum; `Hub::dispatch` in `mothr-hub/src/lib.rs`; desktop caller via `Store::dispatch`; web client / `mothr-client` if remote users need it |
 | New `HubEvent` | `hub.rs`; hub broadcast; `apps/desktop/src/store.rs::on_event`; web client handler; `mothr-client/src/model.rs` |
 | New or renamed permission mode of an agent | `agent.rs` (`AgentKind::modes`, and a `PermissionMode` variant only for a policy no existing one covers, with `closest_in`); `policy.rs::wire` for ACP agents (`claude.rs::claude_mode` for Claude Code); the web client's `AGENTS[...].modes`; `home.rs::mode_icon`; a test in `agent.rs` |
+| New artifact kind or export format | `ArtifactKind` / `ArtifactFormat` in `mothr-core/src/artifact.rs`; `mothr-artifacts` (`export`, tests that open the output); desktop panel (`ui/artifact.rs`); the web client's `ART_FORMATS` / `ART_KIND` and renderer in `index.html`; `mothr-client` (`EntryView::Artifact`) and `Artifacts.kt` |
 | New setting | `config.rs` `Settings` with a serde default; `ui/settings.rs`; a `config.rs` test if it has logic |
 | New agent or agent capability | `agent.rs` (`AgentKind`, `ALL`, names, `modes`, `supports_*`); `detect.rs` (binary candidates, `Transport`); logo in `apps/desktop/assets/logos` + `assets.rs` + `NOTICE.md`; the web client's `AGENTS` table in `index.html` (names, color, modes with their labels, mirrors `modes`); `crates/mothr-remote/examples/demo.rs` |
 | Design token / color | `ui/tokens.rs` (+ `theme.rs::tune` for component colors); `DESIGN.md`; `mothr-design/system.json`. The web client (`:root` CSS vars) and the phone (`Theme.kt`) have their own palettes; update them when the change should show there too |

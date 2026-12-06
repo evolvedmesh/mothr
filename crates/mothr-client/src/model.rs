@@ -1040,6 +1040,13 @@ pub fn entry_view(e: &Entry) -> EntryView {
             name: stored_image(path),
             label: format!("Image: {}", file_name(path)),
         },
+        Entry::Artifact { id, title, kind, versions, .. } => EntryView::Artifact {
+            id: id.clone(),
+            title: title.clone(),
+            kind: serde_json::to_value(kind).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "other".into()),
+            versions: versions.len() as u32,
+            formats: kind.formats().iter().map(|f| ArtifactFormatView { id: f.id().into(), label: f.label(*kind).into() }).collect(),
+        },
         Entry::TurnEnd { id, stop_reason, duration_ms, cost_usd } => {
             let mut parts = Vec::new();
             if let Some(ms) = duration_ms {
@@ -1119,6 +1126,10 @@ mod tests {
         assert_eq!(stored_image(Path::new("/home/u/project/out.png")), None);
         assert_eq!(stored_image(Path::new("/x/images/notes.txt")), None);
         assert_eq!(stored_image(Path::new("/x/images/.hidden.png")), None);
+        let art = Entry::Artifact { id: "a".into(), title: "Deck".into(), kind: mothr_core::ArtifactKind::Slides, path: "/p/deck.md".into(), versions: vec![], at: chrono::Utc::now() };
+        let EntryView::Artifact { kind, formats, .. } = entry_view(&art) else { panic!("not an artifact") };
+        assert_eq!(kind, "slides");
+        assert_eq!(formats.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["pdf", "pptx", "html", "source"]);
         let e = entry_view(&Entry::Image { id: "i".into(), path: "/home/u/project/plot.png".into(), mime: None });
         assert_eq!(e, EntryView::Image { id: "i".into(), name: None, label: "Image: plot.png".into() });
     }

@@ -671,6 +671,18 @@ pub enum Entry {
         #[serde(default)]
         mime: Option<String>,
     },
+    /// Something the agent made for the user (a document, slides, a page, a picture): the chat
+    /// shows a card for it and the side panel opens it. Showing the same file again updates the
+    /// entry in place; `versions` lists the copies kept of its earlier states.
+    Artifact {
+        id: EntryId,
+        title: String,
+        kind: crate::ArtifactKind,
+        path: PathBuf,
+        #[serde(default)]
+        versions: Vec<crate::ArtifactVersion>,
+        at: DateTime<Utc>,
+    },
     Plan {
         id: EntryId,
         items: Vec<PlanItem>,
@@ -780,6 +792,7 @@ impl Entry {
             | Entry::Plan { id, .. }
             | Entry::Notice { id, .. }
             | Entry::Image { id, .. }
+            | Entry::Artifact { id, .. }
             | Entry::TurnEnd { id, .. } => id,
             Entry::Tool(t) => &t.id,
             Entry::Permission(p) => &p.id,
@@ -1570,6 +1583,31 @@ mod tests {
         assert_eq!(img.id(), "i1");
         let back: Entry = serde_json::from_str(&serde_json::to_string(&img).unwrap()).unwrap();
         assert_eq!(back, img);
+    }
+
+    #[test]
+    fn artifact_entries_update_in_place_and_roundtrip() {
+        let mut s = state();
+        let art = |title: &str, versions: usize| Entry::Artifact {
+            id: "art-1".into(),
+            title: title.into(),
+            kind: crate::ArtifactKind::Slides,
+            path: "/tmp/deck.md".into(),
+            versions: (0..versions).map(|i| crate::ArtifactVersion { at: Utc::now(), file: format!("/tmp/{i}.md").into() }).collect(),
+            at: Utc::now(),
+        };
+        assert!(s.apply(&SessionEvent::Upsert { entry: art("Deck", 1) }));
+        s.apply(&SessionEvent::Upsert { entry: art("Deck v2", 2) });
+        assert_eq!(s.entries.len(), 1);
+        assert!(matches!(&s.entries[0], Entry::Artifact { title, versions, .. } if title == "Deck v2" && versions.len() == 2));
+        let json = serde_json::to_string(&s.entries[0]).unwrap();
+        assert!(json.contains(r#""type":"artifact""#) && json.contains(r#""kind":"slides""#));
+        assert_eq!(serde_json::from_str::<Entry>(&json).unwrap(), s.entries[0]);
+        // An artifact that was saved without versions still loads.
+        let old = r#"{"type":"artifact","id":"a","title":"T","kind":"document","path":"/x.md","at":"2026-01-01T00:00:00Z"}"#;
+        assert!(matches!(serde_json::from_str::<Entry>(old), Ok(Entry::Artifact { versions, .. }) if versions.is_empty()));
+        // The outline of a long chat keeps it whole.
+        assert_eq!(s.entries[0].outline(), s.entries[0]);
     }
 
     #[test]

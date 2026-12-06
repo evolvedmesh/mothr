@@ -25,7 +25,7 @@ const LOGIN_HTML: &str = include_str!("../assets/login.html");
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// Mothr's app icon (apps/desktop/macos/icon.svg, cropped to its tile): the favicon and the installed app's icon.
 const ICON_SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='18 18 72 72'><rect x='18' y='18' width='72' height='72' rx='16.2' fill='#0B0C0F'/><path d='M38,68 L38,40 L54,58 L70,40 L70,68' fill='none' stroke='#ECECF1' stroke-width='6.5' stroke-linecap='round' stroke-linejoin='round'/><circle cx='54' cy='72' r='3.5' fill='#8B7CF6'/></svg>";
-const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; frame-src 'self'; connect-src 'self' ws: wss:; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
 #[derive(Clone)]
 pub struct AppState {
@@ -47,6 +47,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/projects/file", get(project_file))
         .route("/api/projects/find", get(project_find))
         .route("/api/images/{name}", get(image))
+        .route("/api/sessions/{id}/artifacts/{entry}", get(artifact))
         .route("/api/command", post(command))
         .route("/api/ws", get(ws_upgrade))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
@@ -68,7 +69,8 @@ async fn security_headers(req: Request, next: Next) -> Response {
         HeaderValue::from_static("nosniff"),
     );
     h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
-    h.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    // An artifact's page sets its own (it is shown in a frame of the web client).
+    h.entry("x-frame-options").or_insert(HeaderValue::from_static("DENY"));
     res
 }
 
@@ -248,6 +250,66 @@ async fn image(Path(name): Path<String>) -> Response {
         )
             .into_response(),
         Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ArtifactQuery {
+    /// An earlier state, counting from 1; the file as it is now when missing.
+    version: Option<usize>,
+    /// What to make of it (`pdf`, `docx`, `pptx`, `html`, `source`); the file itself when missing.
+    format: Option<String>,
+    /// Send it as a download.
+    #[serde(default)]
+    download: bool,
+}
+
+/// What the agent made in a chat, by the entry that records it: the file, or an export of it.
+/// Only files registered as artifacts of that chat are reachable; the request names no path.
+async fn artifact(State(st): State<AppState>, Path((id, entry)): Path<(SessionId, String)>, Query(q): Query<ArtifactQuery>) -> Response {
+    let not_found = |why: &str| (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": why }))).into_response();
+    let Some(session) = st.hub.session(id) else { return not_found("no such session") };
+    let found = session.entries.iter().find_map(|e| match e {
+        Entry::Artifact { id, title, kind, path, versions, .. } if *id == entry => Some((title.clone(), *kind, path.clone(), versions.clone())),
+        _ => None,
+    });
+    let Some((title, kind, live, versions)) = found else { return not_found("no such artifact") };
+    let file = match q.version {
+        Some(v) if v >= 1 && v <= versions.len() => versions[v - 1].file.clone(),
+        Some(_) => return not_found("no such version"),
+        None => live.clone(),
+    };
+    let format = match q.format.as_deref() {
+        None => mothr_core::ArtifactFormat::Source,
+        Some(f) => match mothr_core::ArtifactFormat::from_id(f).filter(|f| kind.formats().contains(f)) {
+            Some(f) => f,
+            None => return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": "that format isn't offered for this file" }))).into_response(),
+        },
+    };
+    let base = live.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let name = mothr_artifacts::file_name(&title, format, &live);
+    let mime = format.mime(&file);
+    let made = tokio::task::spawn_blocking(move || mothr_artifacts::export(kind, &file, &base, &title, format)).await;
+    match made {
+        Ok(Ok(bytes)) => {
+            let mut res = ([(header::CONTENT_TYPE, mime)], bytes).into_response();
+            let h = res.headers_mut();
+            // Pages and pictures of an agent run in a sandbox of their own: no scripts reach the
+            // web client, and an HTML artifact may only be framed by it.
+            h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox allow-scripts allow-popups allow-forms"));
+            h.insert("x-frame-options", HeaderValue::from_static("SAMEORIGIN"));
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+            if q.download {
+                let safe: String = name.chars().filter(|c| !matches!(c, '"' | '\\' | '\r' | '\n')).collect();
+                if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{safe}\"")) {
+                    h.insert(header::CONTENT_DISPOSITION, v);
+                }
+            }
+            res
+        }
+        Ok(Err(e)) if mothr_artifacts::is_missing(&e) => not_found("the file is gone from the computer"),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": format!("{e:#}") }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
     }
 }
 
