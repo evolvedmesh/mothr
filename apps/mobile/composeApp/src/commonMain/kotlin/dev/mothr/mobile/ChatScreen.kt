@@ -53,6 +53,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -108,6 +109,7 @@ import dev.mothr.client.Delivery
 import dev.mothr.client.EntryView
 import dev.mothr.client.PrChecksView
 import dev.mothr.client.StepsView
+import dev.mothr.client.WorktreeView
 import dev.mothr.client.ToolState
 import dev.mothr.mobile.resources.Res
 import dev.mothr.mobile.resources.ic_arrow_down
@@ -124,6 +126,9 @@ import dev.mothr.mobile.resources.ic_list_tree
 import dev.mothr.mobile.resources.ic_circle_alert
 import dev.mothr.mobile.resources.ic_copy
 import dev.mothr.mobile.resources.ic_corner_down_right
+import dev.mothr.mobile.resources.ic_ellipsis_vertical
+import dev.mothr.mobile.resources.ic_git_branch
+import dev.mothr.mobile.resources.ic_trash
 import dev.mothr.mobile.resources.ic_file_diff
 import dev.mothr.mobile.resources.ic_git_pull_request
 import dev.mothr.mobile.resources.ic_globe
@@ -171,10 +176,15 @@ fun ChatScreen(model: AppModel) {
     }
 }
 
+/**
+ * The chat's header, in two lines so the title keeps its room: the title with the buttons, then
+ * the status line (state, branch, repo, pull request, model) with the context and credits chip,
+ * which each get the width the other leaves.
+ */
 @Composable
 private fun TopBar(model: AppModel, chat: ChatDetail?) {
     Row(
-        Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 6.dp),
+        Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 4.dp, bottom = if (chat == null) 6.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconBtn(Res.drawable.ic_arrow_left, tint = pal.text) { model.back() }
@@ -182,52 +192,7 @@ private fun TopBar(model: AppModel, chat: ChatDetail?) {
         val s = chat.summary
         AgentAvatar(s.agent, 30.dp)
         Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(s.title, style = type.heading, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                val offline = model.connection?.state.let { it != null && it != ConnectionState.CONNECTED }
-                if (offline) {
-                    // What's on screen may be stale until the link is back.
-                    Ico(Res.drawable.ic_wifi_off, tint = pal.warning, size = 12.dp)
-                    Text("Reconnecting…", style = type.caption.copy(color = pal.warning), maxLines = 1)
-                } else {
-                    StatusDot(s.status, 6.dp)
-                    Text(
-                        listOfNotNull(
-                            s.statusLabel,
-                            s.projectName,
-                            s.pr?.let { "#${it.number} ${it.state.name.lowercase()}" },
-                            s.worktree?.let { if (it.removed) "worktree removed" else it.branch.removePrefix("mothr/") },
-                            chat.modelName ?: s.agent.shortName,
-                        ).joinToString(" · "),
-                        style = type.caption.copy(color = pal.textFaint),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-        // Context and credits in one control; tapping opens this chat's usage and the account limits.
-        if (chat.contextLabel.isNotEmpty() || chat.creditsLabel != null) {
-            Row(
-                Modifier.clip(Radius.full).background(pal.surfaceHover).tap(shape = Radius.full) { model.showUsage = true }
-                    .padding(horizontal = 9.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (chat.contextLabel.isNotEmpty()) {
-                    val f = chat.contextFraction
-                    Ring(f, if (f >= 0.9f) pal.danger else if (f >= 0.75f) pal.warning else pal.textMuted, size = 14.dp, stroke = 2.dp)
-                    Text("${(f * 100).toInt()}%", style = type.caption)
-                }
-                chat.creditsLabel?.let {
-                    if (chat.contextLabel.isNotEmpty()) Box(Modifier.size(width = 1.dp, height = 12.dp).background(pal.borderStrong))
-                    Text(it, style = type.caption)
-                }
-            }
-        } else {
-            IconBtn(Res.drawable.ic_gauge, tint = pal.textMuted) { model.showUsage = true }
-        }
+        Text(s.title, style = type.heading, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         if (s.parentId == null && !s.design && !s.general) {
             IconBtn(Res.drawable.ic_file_diff, tint = pal.textMuted) { model.showChanges(s.id) }
             // A chat with a pull request shows how its checks stand; the sheet has the rest.
@@ -240,8 +205,137 @@ private fun TopBar(model: AppModel, chat: ChatDetail?) {
             IconBtn(Res.drawable.ic_git_pull_request, tint = tint) { model.showPr(s.id) }
         }
         IconBtn(Res.drawable.ic_terminal, tint = pal.textMuted) { model.showTerminal(s.id) }
+        s.worktree?.takeIf { s.parentId == null && !it.removed && !it.creating }?.let { WorktreeMenu(model, chat, it) }
     }
+    if (chat != null) StatusLine(model, chat)
     Box(Modifier.fillMaxWidth().height(1.dp).background(pal.border))
+}
+
+/** Under the title: how the chat is doing and where, then its context and credits. */
+@Composable
+private fun StatusLine(model: AppModel, chat: ChatDetail) {
+    val s = chat.summary
+    Row(
+        // Starts under the title: the back button and the avatar, and the row's own padding.
+        Modifier.fillMaxWidth().padding(start = 84.dp, end = 14.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val offline = model.connection?.state.let { it != null && it != ConnectionState.CONNECTED }
+            if (offline) {
+                // What's on screen may be stale until the link is back.
+                Ico(Res.drawable.ic_wifi_off, tint = pal.warning, size = 12.dp)
+                Text("Reconnecting…", style = type.caption.copy(color = pal.warning), maxLines = 1)
+            } else {
+                StatusDot(s.status, 6.dp)
+                Text(
+                    listOfNotNull(
+                        s.statusLabel,
+                        // The branch comes before the repo: it is what tells chats in one repo apart.
+                        s.worktree?.let { if (it.removed) "worktree removed" else it.branch.removePrefix("mothr/") },
+                        s.projectName,
+                        s.pr?.let { "#${it.number} ${it.state.name.lowercase()}" },
+                        chat.modelName ?: s.agent.shortName,
+                    ).joinToString(" · "),
+                    style = type.caption.copy(color = pal.textFaint),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        // Context and credits in one control; tapping opens this chat's usage and the account limits.
+        if (chat.contextLabel.isNotEmpty() || chat.creditsLabel != null) {
+            Row(
+                Modifier.clip(Radius.full).background(pal.surfaceHover).tap(shape = Radius.full) { model.showUsage = true }
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (chat.contextLabel.isNotEmpty()) {
+                    val f = chat.contextFraction
+                    Ring(f, if (f >= 0.9f) pal.danger else if (f >= 0.75f) pal.warning else pal.textMuted, size = 14.dp, stroke = 2.dp)
+                    Text("${(f * 100).toInt()}%", style = type.caption, maxLines = 1)
+                }
+                chat.creditsLabel?.let {
+                    if (chat.contextLabel.isNotEmpty()) Box(Modifier.size(width = 1.dp, height = 12.dp).background(pal.borderStrong))
+                    Text(it, style = type.caption, maxLines = 1)
+                }
+            }
+        } else {
+            Ico(Res.drawable.ic_gauge, tint = pal.textMuted, size = 18.dp, modifier = Modifier.tap(shape = Radius.full) { model.showUsage = true }.padding(4.dp))
+        }
+    }
+}
+
+/** A chat's own worktree: its branch, where it is on the computer, and taking it away. */
+@Composable
+private fun WorktreeMenu(model: AppModel, chat: ChatDetail, worktree: WorktreeView) {
+    var open by remember { mutableStateOf(false) }
+    var removing by remember { mutableStateOf(false) }
+    val copy = rememberCopier()
+    Box {
+        IconBtn(Res.drawable.ic_ellipsis_vertical, tint = pal.textMuted) { open = true }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = pal.raised) {
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(worktree.branch, style = type.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("From ${worktree.base} · tap to copy", style = type.caption.copy(color = pal.textFaint))
+                    }
+                },
+                leadingIcon = { Ico(Res.drawable.ic_git_branch) },
+                onClick = { open = false; copy(worktree.branch) },
+            )
+            DropdownMenuItem(
+                text = { Text("Copy path", style = type.body) },
+                leadingIcon = { Ico(Res.drawable.ic_copy) },
+                onClick = { open = false; copy(worktree.path) },
+            )
+            DropdownMenuItem(
+                text = { Text("Remove worktree…", style = type.body.copy(color = pal.danger)) },
+                leadingIcon = { Ico(Res.drawable.ic_trash, tint = pal.danger) },
+                onClick = { open = false; removing = true },
+            )
+        }
+    }
+    if (removing) RemoveWorktreeDialog(model, chat, worktree) { removing = false }
+}
+
+/** Asks before the worktree's folder (and, if you say so, its branch) goes, saying what is in it. */
+@Composable
+private fun RemoveWorktreeDialog(model: AppModel, chat: ChatDetail, worktree: WorktreeView, onDismiss: () -> Unit) {
+    val id = chat.summary.id
+    // Empty: nothing would be lost. Null while it is being read.
+    val risk by produceState<String?>(null, id) { value = model.worktreeRisk(id).getOrDefault("") }
+    Dialog(onDismissRequest = onDismiss) {
+        Card(Modifier.fillMaxWidth(), bg = pal.raised, border = pal.borderStrong) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Remove this worktree?", style = type.heading)
+                Text(worktree.path, style = type.mono.copy(color = pal.textMuted))
+                when (val r = risk) {
+                    null -> Text("Looking at what is in it…", style = type.body.copy(color = pal.textMuted))
+                    "" -> Text("The branch ${worktree.branch} stays unless you remove it too.", style = type.body.copy(color = pal.textMuted))
+                    else -> Text(
+                        "It has $r. Removing the folder loses the uncommitted files; removing the branch loses the commits.",
+                        style = type.body.copy(color = pal.warning),
+                    )
+                }
+                val ready = risk != null
+                val force = !risk.isNullOrEmpty()
+                Spacer(Modifier.height(4.dp))
+                Btn("Remove the folder", tone = Tone.Danger, enabled = ready, modifier = Modifier.fillMaxWidth()) {
+                    model.removeWorktree(id, deleteBranch = false, force = force)
+                    onDismiss()
+                }
+                Btn("Remove the folder and the branch", tone = Tone.Danger, enabled = ready, modifier = Modifier.fillMaxWidth()) {
+                    model.removeWorktree(id, deleteBranch = true, force = force)
+                    onDismiss()
+                }
+                Btn("Cancel", tone = Tone.Ghost, modifier = Modifier.fillMaxWidth(), onClick = onDismiss)
+            }
+        }
+    }
 }
 
 @Composable
@@ -456,14 +550,16 @@ private fun EntryItem(model: AppModel, chat: ChatDetail, e: EntryView) {
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             e.images.forEach { ChatImage(model, it, "Attached image", maxWidth = 220.dp) }
-            if (e.text.isNotEmpty() || e.images.isEmpty()) Box(
-                Modifier.clip(Radius.xl).background(pal.surfaceHover).copyOnLongPress(e.text).padding(horizontal = 15.dp, vertical = 11.dp),
-            ) { Text(e.text, style = type.reading) }
+            if (e.text.isNotEmpty() || e.images.isEmpty()) CopyableMessage(e.text) { hold ->
+                Box(Modifier.clip(Radius.xl).background(pal.surfaceHover).then(hold).padding(horizontal = 15.dp, vertical = 11.dp)) {
+                    Text(e.text, style = type.reading)
+                }
+            }
         }
         // Holding a reply copies its Markdown source, which `e.text` is.
-        is EntryView.Assistant -> {
+        is EntryView.Assistant -> CopyableMessage(e.text) { hold ->
             val shown = revealed(e.id, e.text, e.streaming)
-            MarkdownText(remember(shown) { softBreaks(shown) }, Modifier.animateContentSize(tween(200)).copyOnLongPress(e.text))
+            MarkdownText(remember(shown) { softBreaks(shown) }, Modifier.animateContentSize(tween(200)).then(hold))
         }
         is EntryView.Thinking -> Thinking(e)
         is EntryView.Tool -> ToolCard(e)
@@ -630,16 +726,44 @@ private fun rememberCopier(): (String) -> Unit {
     }
 }
 
-/** Holding the element copies [text]. */
+/**
+ * A message of the chat. Holding it copies all of it, with a buzz and a toast; the toast's "Select
+ * text" opens it for picking out a part. The transcript's own selection stays off for messages,
+ * or the same hold would start it too (and, on an agent's reply, only that).
+ */
+@Suppress("DEPRECATION") // LocalClipboardManager: the replacement is suspend-only and platform-typed.
 @Composable
-private fun Modifier.copyOnLongPress(text: String): Modifier {
-    val copy = rememberCopier()
+private fun CopyableMessage(text: String, content: @Composable (hold: Modifier) -> Unit) {
+    var selecting by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
-    return pointerInput(text) {
+    val hold = Modifier.pointerInput(text) {
         detectTapGestures(onLongPress = {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            copy(text)
+            clipboard.setText(AnnotatedString(text))
+            Mothr.model.snack = Snack("Copied", "Select text") {
+                Mothr.model.snack = null
+                selecting = true
+            }
         })
+    }
+    DisableSelection { content(hold) }
+    if (selecting) SelectTextDialog(text) { selecting = false }
+}
+
+/** A message's text to select a part of, since holding the message copies all of it. */
+@Composable
+private fun SelectTextDialog(text: String, onDismiss: () -> Unit) {
+    Dialog(onDismissRequest = onDismiss) {
+        Card(Modifier.fillMaxWidth(), bg = pal.raised, border = pal.borderStrong) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Select text", style = type.heading)
+                Box(Modifier.weight(1f, fill = false).heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    SelectionContainer { Text(text, style = type.reading) }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { Btn("Done", tone = Tone.Primary, onClick = onDismiss) }
+            }
+        }
     }
 }
 
@@ -1058,6 +1182,8 @@ private fun Composer(model: AppModel, chat: ChatDetail) {
                 model.act { send(id, t, how) }
             }
             Dialog(onDismissRequest = { editing = false }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+                // A dialog has its own window: without this its status bar keeps light icons on a light page.
+                DialogSystemBars(lightBackground = !pal.dark)
                 PromptEditor(
                     model = model,
                     field = field,

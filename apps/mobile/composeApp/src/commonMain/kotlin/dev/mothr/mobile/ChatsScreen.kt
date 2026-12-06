@@ -215,7 +215,7 @@ private fun ComputerSwitcher(model: AppModel) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Box(Modifier.size(6.dp).clip(Radius.full).background(color))
             Text(
-                if (state == null) computer.name else "${computer.name} · $state",
+                model.nameOf(computer).let { name -> if (state == null) name else "$name · $state" },
                 style = type.caption.copy(color = pal.textMuted),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -224,7 +224,7 @@ private fun ComputerSwitcher(model: AppModel) {
             Ico(Res.drawable.ic_chevron_down, size = 12.dp)
         }
         if (waiting.isNotEmpty()) {
-            val where = waiting.singleOrNull()?.name ?: "other computers"
+            val where = waiting.singleOrNull()?.let { model.nameOf(it) } ?: "other computers"
             Text(
                 "${waiting.sumOf { it.needsYou }} waiting on $where",
                 style = type.caption.copy(color = pal.warning),

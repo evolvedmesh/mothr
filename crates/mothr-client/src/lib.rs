@@ -717,6 +717,21 @@ impl MothrClient {
         changes.files.into_iter().next().map(patch_view).ok_or_else(|| ClientError::Rejected { reason: "That file has no changes any more".into() })
     }
 
+    /// What removing the chat's worktree would lose, in a sentence ("1 uncommitted file and 2
+    /// commits not merged or pushed"); empty when nothing would be lost.
+    pub fn worktree_risk(&self, chat_id: String) -> Result<String, ClientError> {
+        let id = parse_id(&chat_id)?;
+        let status: mothr_core::WorktreeStatus = self.get(&format!("/api/sessions/{id}/worktree"), &[])?;
+        Ok(status.describe().unwrap_or_default())
+    }
+
+    /// Remove the chat's worktree folder, and its branch with `delete_branch`. `force` goes on
+    /// despite what [`Self::worktree_risk`] says would be lost.
+    pub fn remove_worktree(&self, chat_id: String, delete_branch: bool, force: bool) -> Result<(), ClientError> {
+        let id = parse_id(&chat_id)?;
+        self.command(&AppCommand::RemoveWorktree { id, delete_branch, force }).map(|_| ())
+    }
+
     /// Start a branch from the checkout and switch to it.
     pub fn start_branch(&self, chat_id: String, name: String) -> Result<(), ClientError> {
         let id = parse_id(&chat_id)?;

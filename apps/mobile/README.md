@@ -25,14 +25,20 @@ The Kotlin side has almost no logic of its own. `AppModel` waits on
 
 In a git repo the new-chat screen has a *This checkout* / *New worktree* chip (`newChat(…, worktree)`;
 the choice is remembered per repo on the phone). A chat in its own worktree shows its branch in the
-chat list and header (`ChatSummary.worktree`). Removing a worktree is done from the desktop or the web client.
+chat list and header (`ChatSummary.worktree`). The header's menu (the dots, shown for a chat with a
+worktree) copies its branch or path and removes it, asking first what would be lost
+(`worktreeRisk`, `removeWorktree`).
+
+The header has two lines so the title keeps its room: the title with the buttons, then the status line
+(state, branch, repo, pull request, model) with the context and credits chip. Holding a message copies
+all of it (with a buzz and a toast); the toast's *Select text* opens it for selecting a part.
 
 A chat's pull request shows in its header (`ChatSummary.pr`). The pull request button opens a sheet
 (`PrSheet.kt`) over `prPanel`/`prDraft`: commit, start a branch, push, create the pull request, read
 its checks and review comments, *Fix failing checks*, *Send to the agent* for ticked comments, and
 merge (`commitChanges`, `startBranch`, `pushBranch`, `createPr`, `mergePr`, `fixFailingChecks`,
-`sendReviewComments`, `draftPrText`, `refreshPr`). The desktop does the work. Removing the worktree
-or switching the checkout back after a merge is done on the desktop or the web client.
+`sendReviewComments`, `draftPrText`, `refreshPr`). The desktop does the work. Switching the checkout
+back after a merge is done on the desktop or the web client.
 
 A chat's changes have a button in the header too (`ChangesSheet.kt`): the files git says differ in
 the chat's checkout (what scripts and formatters did too, not only the agent's edit tool), with
@@ -136,7 +142,8 @@ its chats like a desktop's; a Mothr desktop can add the same computer too (Add c
 A phone can pair with any number of computers, such as a home and a work PC. Tap the computer's
 name under "Chats" to switch, rename, unpair or add one. Every paired computer stays connected,
 so any of them can notify you, and a notification's answer goes to the computer that asked.
-Pairing again with the same computer updates its entry instead of adding a second one.
+Pairing again with the same computer updates its entry instead of adding a second one. Two computers
+with the same hostname show their addresses beside the name.
 
 To try the app without a desktop session, run the fake hub:
 
