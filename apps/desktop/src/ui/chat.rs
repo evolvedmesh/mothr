@@ -1353,9 +1353,7 @@ impl ChatView {
             }
             Entry::TurnEnd { duration_ms, cost_usd, stop_reason, .. } => {
                 let mut parts = vec![];
-                if stop_reason != "end_turn" && stop_reason != "success" {
-                    parts.push(stop_reason.replace('_', " "));
-                }
+                parts.extend(mothr_core::session::stop_reason_label(stop_reason));
                 if let Some(ms) = duration_ms {
                     parts.push(if *ms > 60_000 { format!("{}m {}s", ms / 60_000, (ms / 1000) % 60) } else { format!("{:.1}s", *ms as f64 / 1000.0) });
                 }

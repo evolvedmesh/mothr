@@ -115,7 +115,8 @@ curl -fsSL https://raw.githubusercontent.com/evolvedmesh/mothr/main/install.sh |
 running; `--hub --uninstall` removes both. The hub listens on `127.0.0.1` only. Reach it from a
 Mothr desktop with Add computer → Over SSH, or run `mothr-hubd pair` for a pairing link and QR
 code (`--tailscale`, `--devtunnel`, or `--listen HOST:PORT`, which opens the server to that
-network: anyone who reaches it and has the token can run agents there). The phone app pairs with
+network: anyone who reaches it and has the token can run agents there; the port is used as
+given, and a port that stays busy is an error, not a different port). The phone app pairs with
 that link too, with no desktop app involved. `mothr-hubd --help` lists the commands (`start`,
 `status`, `pair`).
 

@@ -95,12 +95,14 @@ async fn serve(idle_timeout: Option<Duration>, listen: Option<String>) -> anyhow
     let hub = Hub::start(handle.clone(), settings);
     let (quit, mut quit_requests) = mpsc::unbounded_channel();
     let started_at = chrono::Utc::now();
-    let remote = RemoteHost::new(handle, hub.clone(), started_at, quit.clone());
+    let remote = RemoteHost::new(handle, hub.clone(), started_at, quit.clone(), listen.is_none());
     if let Some(listen) = listen {
         let (bind, port) = cli::parse_listen(&listen)?;
         let mut settings = hub.settings().remote;
         (settings.enabled, settings.bind, settings.port, settings.tunnel) = (true, bind, port, mothr_core::TunnelKind::None);
         remote.start(settings);
+        // An address asked for on the command line is the one to use: say so if it can't be.
+        remote.started().await.map_err(|e| anyhow::anyhow!("can't listen on {listen}: {e}"))?;
     }
 
     let token = mothr_remote::generate_token();

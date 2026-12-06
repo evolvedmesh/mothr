@@ -47,6 +47,7 @@ fn main() {
                 Ok(exit) => tracing::info!("hub ended: {exit:?}"),
                 Err(e) => {
                     tracing::error!("hub failed: {e:#}");
+                    eprintln!("mothr-hubd: {e:#}");
                     std::process::exit(1);
                 }
             }

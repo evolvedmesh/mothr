@@ -825,6 +825,16 @@ impl Entry {
     }
 }
 
+/// What a turn end says about how the turn ended: nothing for a normal finish, "Stopped" when
+/// the user stopped it, the agent's own reason otherwise.
+pub fn stop_reason_label(stop_reason: &str) -> Option<String> {
+    match stop_reason {
+        "" | "end_turn" | "success" => None,
+        "cancelled" => Some("Stopped".into()),
+        other => Some(other.replace('_', " ")),
+    }
+}
+
 pub fn new_entry_id() -> EntryId {
     Uuid::new_v4().simple().to_string()
 }
@@ -1226,6 +1236,14 @@ pub enum SessionCommand {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stop_reasons_read_plainly() {
+        assert_eq!(stop_reason_label("end_turn"), None);
+        assert_eq!(stop_reason_label("success"), None);
+        assert_eq!(stop_reason_label("cancelled").as_deref(), Some("Stopped"));
+        assert_eq!(stop_reason_label("max_tokens").as_deref(), Some("max tokens"));
+    }
+
     use super::*;
 
     #[test]

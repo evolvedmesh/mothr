@@ -25,7 +25,8 @@ pub(crate) fn is_own_tool(title: &str) -> bool {
     title.contains(TOOL) || title.contains(PRESENT)
 }
 
-/// What the agent is told about `present_artifact`, or `None` for chats that don't offer it.
+/// What the agent is told about `present_artifact`, or `None` for chats that don't offer it. Like
+/// every note Mothr adds to a prompt it starts with `[Mothr]`, so titles skip it.
 pub(crate) fn artifact_note(spec: &crate::SessionSpec) -> Option<String> {
     if !spec.artifacts {
         return None;
@@ -36,7 +37,7 @@ pub(crate) fn artifact_note(spec: &crate::SessionSpec) -> Option<String> {
         "Save new files in the project folder (a docs/ folder is a good place for documents and slides).".to_string()
     };
     Some(format!(
-        "Mothr shows what you make for the user in a side panel next to the chat, with export to PDF, Word and PowerPoint. \
+        "[Mothr] Mothr shows what you make for the user in a side panel next to the chat, with export to PDF, Word and PowerPoint. \
 When the user asks you to write a document, report, README, presentation or slide deck, a web page or a diagram, write it to a file and then call the `{PRESENT}` tool from the `mothr` MCP server with the file's path and a short title. \
 Call it again after you change the file to update the panel. {place} \
 Documents are Markdown. Slides are Markdown with a line holding only `---` between slides, and each slide's first heading is its title. \
@@ -322,6 +323,34 @@ pub(crate) fn answers_message(questions: &[Question], answers: &[Vec<String>]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_artifact_note_is_a_mothr_note() {
+        let spec = crate::SessionSpec {
+            id: SessionId::new_v4(),
+            agent: mothr_core::AgentKind::Copilot,
+            kind: mothr_core::SessionKind::default(),
+            cwd: PathBuf::from("/x"),
+            mode: mothr_core::PermissionMode::Ask,
+            model: None,
+            effort: None,
+            context: None,
+            resume: None,
+            resume_at: None,
+            replay: false,
+            system_prompt: None,
+            extra_dirs: vec![],
+            title: String::new(),
+            skills: vec![],
+            skills_note: None,
+            artifacts: true,
+            general: false,
+        };
+        let note = artifact_note(&spec).unwrap();
+        // Agents title a chat after its first prompt; history and live titles skip `[Mothr]` notes.
+        assert!(note.starts_with("[Mothr]"));
+        assert_eq!(crate::history::clean_title(&format!("{note}\nfix the build")), "fix the build");
+    }
 
     #[tokio::test]
     async fn tool_call_round_trips_through_http() {

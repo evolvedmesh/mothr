@@ -20,8 +20,9 @@ mothr-hubd: Mothr's background hub (chats, agents and terminals in a process of 
 Usage:
   mothr-hubd [run] [--listen HOST:PORT] [--service]
       Run the hub. It listens on 127.0.0.1 only (a desktop reaches it through an SSH forward),
-      unless --listen opens the phone and web server on an address you give. --service keeps
-      it running when nothing is going on (for systemd or launchd).
+      unless --listen opens the phone and web server on an address you give (that exact port:
+      if it stays busy, the hub says so and exits). --service keeps it running when nothing is
+      going on (for systemd or launchd).
   mothr-hubd start
       Start the hub in the background if it isn't running, and print where it listens.
   mothr-hubd status

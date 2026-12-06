@@ -134,7 +134,9 @@ pub(crate) fn chip(p: &PullRequest) -> PrChipView {
             PrState::Merged => PrStateView::Merged,
             PrState::Closed => PrStateView::Closed,
         },
+        // A merged or closed pull request has nothing left to watch: its checks no longer count.
         checks: match p.checks {
+            _ if !p.state.is_live() => PrChecksView::None,
             ChecksState::None => PrChecksView::None,
             ChecksState::Pending => PrChecksView::Pending,
             ChecksState::Passing => PrChecksView::Passing,
@@ -224,6 +226,14 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_merged_chip_shows_no_checks() {
+        let mut p = PullRequest { number: 1, url: "u".into(), state: PrState::Open, checks: ChecksState::Failing, head: String::new(), base: String::new() };
+        assert!(matches!(chip(&p).checks, PrChecksView::Failing));
+        p.state = PrState::Merged;
+        assert!(matches!(chip(&p).checks, PrChecksView::None));
+    }
 
     #[test]
     fn merge_methods_round_trip() {
