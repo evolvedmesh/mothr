@@ -185,6 +185,9 @@ pub enum EntryView {
         removed: u32,
         /// Unified-style changed lines ("+…"/"-…"), capped.
         diff: Option<String>,
+        /// A permission request for this call is waiting and says what it would do: don't show
+        /// the call until it is answered.
+        covered: bool,
     },
     Plan { id: String, items: Vec<PlanItemView> },
     Permission {

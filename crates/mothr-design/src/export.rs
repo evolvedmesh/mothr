@@ -973,8 +973,9 @@ nav .menu{display:none}
 main{flex:1;min-width:0;overflow:auto;background:var(--canvas)}
 .page{display:none}
 .page.on{display:block}
-.bar{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:12px;padding:12px 24px;background:var(--bg);border-bottom:1px solid var(--border)}
-.bar h1{font-size:15px;font-weight:600;margin:0}
+/* Margins, not `gap`: the phone's web view may be too old for flex gaps, and the title ran into its size. */
+.bar{position:sticky;top:0;z-index:2;display:flex;align-items:center;padding:12px 24px;background:var(--bg);border-bottom:1px solid var(--border)}
+.bar h1{font-size:15px;font-weight:600;margin:0 12px 0 0}
 .bar .dim{color:var(--faint);font-size:12.5px}
 .bar .grow{flex:1}
 .zoom{display:flex;gap:2px;padding:3px;border-radius:9px;background:var(--muted)}
@@ -997,7 +998,8 @@ nav .menu{display:block;flex:none;border:1px solid var(--border);background:var(
 nav .navlist{display:none;flex:none;max-height:60vh;overflow-y:auto;padding:4px 10px 12px;border-top:1px solid var(--border)}
 body.menu nav .navlist{display:flex}
 nav .foot{margin-top:0;padding-top:12px}
-.bar{padding:10px 14px;flex-wrap:wrap;gap:8px 12px}
+.bar{padding:6px 14px;flex-wrap:wrap}
+.bar h1,.bar .dim,.bar .zoom{margin-top:4px;margin-bottom:4px}
 .stage{padding:16px}
 .overview{padding:16px;gap:24px}
 .empty{padding:16px}
