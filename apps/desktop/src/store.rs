@@ -132,6 +132,8 @@ impl Store {
 
     fn on_event(&mut self, event: HubEvent, cx: &mut Context<Self>) {
         match event {
+            // The desktop reads the settings from the hub when it draws.
+            HubEvent::NewChatModes { .. } => {}
             HubEvent::SessionCreated { state } => {
                 let id = state.meta.id;
                 self.sessions.retain(|s| s.meta.id != id);

@@ -815,18 +815,41 @@ impl Render for SettingsView {
                     v_flex()
                         .gap_3()
                         .child(
+                            v_flex()
+                                .gap_1()
+                                .child(div().text_sm().child("Permission mode"))
+                                .child(div().text_xs().text_color(theme.muted_foreground).child("Where new chats start, in each agent's own modes"))
+                                .children(available.iter().copied().map(|k| {
+                                    let mode = s.agents.get(&k).and_then(|o| o.default_mode).unwrap_or(s.default_mode).for_agent(k);
+                                    h_flex()
+                                        .gap_3()
+                                        .items_center()
+                                        .child(div().w(sz(220.)).text_sm().text_color(theme.muted_foreground).child(k.display_name()))
+                                        .child(mode_menu(
+                                            ElementId::Name(format!("default-mode-{}", k.id()).into()),
+                                            k,
+                                            k.supported_modes(),
+                                            mode,
+                                            None,
+                                            weak.clone(),
+                                            move |this: &mut SettingsView, m, _, cx| this.update(cx, |s| s.agents.entry(k).or_default().default_mode = Some(m)),
+                                        ))
+                                })),
+                        )
+                        .child(
                             h_flex()
                                 .gap_3()
                                 .items_center()
                                 .child(
                                     v_flex()
                                         .w(sz(220.))
-                                        .child(div().text_sm().child("Permission mode"))
-                                        .child(div().text_xs().text_color(theme.muted_foreground).child("For every agent; unsupported modes fall back")),
+                                        .child(div().text_sm().child("Remember permission mode"))
+                                        .child(div().text_xs().text_color(theme.muted_foreground).child("Start in the mode you last chose for each agent (not allow-all ones)")),
                                 )
-                                .child(mode_menu("default-mode", PermissionMode::ALL.to_vec(), s.default_mode, None, weak.clone(), |this: &mut SettingsView, m, _, cx| {
-                                    this.update(cx, |s| s.default_mode = m)
-                                })),
+                                .child(Switch::new("remember-mode").checked(s.remember_permission_mode).on_change(cx.listener(|this, v: &bool, _, cx| {
+                                    let v = *v;
+                                    this.update(cx, |s| s.remember_permission_mode = v)
+                                }))),
                         )
                         .child(
                             h_flex()

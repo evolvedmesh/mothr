@@ -55,7 +55,7 @@ pub struct ChatGroup {
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ModeOption {
-    /// "ask", "accept_edits", "auto", "plan", "allow_all".
+    /// A stable id ("ask", "accept_edits", "allow_all", …); what it's called is `label`.
     pub id: String,
     pub label: String,
     pub description: String,
@@ -242,6 +242,8 @@ pub struct AgentView {
     pub version: Option<String>,
     pub note: Option<String>,
     pub modes: Vec<ModeOption>,
+    /// The id in `modes` a new chat starts in (the mode last chosen, when the desktop remembers it).
+    pub default_mode: String,
     /// Models new chats can start with, as last reported by the desktop.
     pub models: Vec<ModelOption>,
 }

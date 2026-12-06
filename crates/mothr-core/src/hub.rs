@@ -220,6 +220,9 @@ pub enum HubEvent {
     Draft { draft: crate::Draft },
     /// A draft was sent or deleted.
     DraftRemoved { id: crate::DraftId },
+    /// The permission mode a new chat starts in changed for some agent (a setting, or the mode
+    /// last chosen with "remember" on).
+    NewChatModes { modes: BTreeMap<AgentKind, PermissionMode> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -256,6 +259,9 @@ pub struct HubSnapshot {
     /// Unsent new chats, most recently edited first.
     #[serde(default)]
     pub drafts: Vec<crate::Draft>,
+    /// The permission mode a new chat starts in, per agent, so every client's picker begins there.
+    #[serde(default)]
+    pub new_chat_modes: BTreeMap<AgentKind, PermissionMode>,
 }
 
 /// Everything queued on `rx` now, or `None` if it fell behind and lost events.

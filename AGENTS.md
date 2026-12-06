@@ -107,7 +107,10 @@ scripts/            set-version.sh (sets the version), changes.sh (next version 
   go through it; the server turns `POST /api/command` bodies into `AppCommand`s verbatim, so a
   new `AppCommand` is remote-callable as soon as the hub handles it.
 - **Capabilities are explicit.** Per-agent features are gated by `AgentKind::supports_*`
-  (`supports_edit`, `supports_steering`, `supports_remote_control`) and `supported_modes`.
+  (`supports_edit`, `supports_steering`, `supports_remote_control`) and `AgentKind::modes`: each
+  agent offers exactly its own permission modes under its own names (`ModeSpec` labels), never
+  another agent's. The hub refuses a mode the chat's agent lacks, and `PermissionMode::for_agent`
+  maps stored ones to the nearest. Don't hard-code mode names in a view.
   Don't branch on the agent kind in the UI for something a capability should say.
 - **Windows is a release target.** Start child processes through
   `mothr_core::process::no_window` (tokio: `no_window(cmd.as_std_mut())`), or every agent,
@@ -133,8 +136,9 @@ Most features cross layers. Before you call something done, walk its row:
 | New/changed `SessionCommand` | `session.rs`; both drivers (`claude.rs`, `acp.rs`), or a capability gate; desktop UI; web client sender; `mothr-client/src/lib.rs` method + Kotlin caller |
 | New `AppCommand` | `hub.rs` enum; `Hub::dispatch` in `mothr-hub/src/lib.rs`; desktop caller via `Store::dispatch`; web client / `mothr-client` if remote users need it |
 | New `HubEvent` | `hub.rs`; hub broadcast; `apps/desktop/src/store.rs::on_event`; web client handler; `mothr-client/src/model.rs` |
+| New or renamed permission mode of an agent | `agent.rs` (`AgentKind::modes`, and a `PermissionMode` variant only for a policy no existing one covers, with `closest_in`); `policy.rs::wire` for ACP agents (`claude.rs::claude_mode` for Claude Code); the web client's `AGENTS[...].modes`; `home.rs::mode_icon`; a test in `agent.rs` |
 | New setting | `config.rs` `Settings` with a serde default; `ui/settings.rs`; a `config.rs` test if it has logic |
-| New agent or agent capability | `agent.rs` (`AgentKind`, `ALL`, names, `supported_modes`, `supports_*`); `detect.rs` (binary candidates, `Transport`); logo in `apps/desktop/assets/logos` + `assets.rs` + `NOTICE.md`; the web client's `AGENTS` table in `index.html` (names, color, modes, mirrors `supported_modes`); `crates/mothr-remote/examples/demo.rs` |
+| New agent or agent capability | `agent.rs` (`AgentKind`, `ALL`, names, `modes`, `supports_*`); `detect.rs` (binary candidates, `Transport`); logo in `apps/desktop/assets/logos` + `assets.rs` + `NOTICE.md`; the web client's `AGENTS` table in `index.html` (names, color, modes with their labels, mirrors `modes`); `crates/mothr-remote/examples/demo.rs` |
 | Design token / color | `ui/tokens.rs` (+ `theme.rs::tune` for component colors); `DESIGN.md`; `mothr-design/system.json`. The web client (`:root` CSS vars) and the phone (`Theme.kt`) have their own palettes; update them when the change should show there too |
 
 ## Building and checking

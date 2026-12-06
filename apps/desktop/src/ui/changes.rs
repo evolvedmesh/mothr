@@ -283,14 +283,16 @@ impl ChangesPanel {
     }
 
     /// Says what the current permission mode means for edits, with the way to change it.
-    fn render_mode_note(&self, mode: PermissionMode, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_mode_note(&self, agent: AgentKind, mode: PermissionMode, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let pal = tokens::p(cx);
-        let applies_directly = matches!(mode, PermissionMode::AcceptEdits | PermissionMode::Auto | PermissionMode::AllowAll);
+        let label = agent.mode_label(mode);
+        let applies_directly = !matches!(mode, PermissionMode::Ask | PermissionMode::ReadOnly | PermissionMode::Plan);
         let note = match mode {
-            PermissionMode::Ask => "Ask mode: you accept or reject each edit before it's written.".to_string(),
-            PermissionMode::Plan => "Plan mode: the agent can't change files.".to_string(),
-            m => format!("{} writes edits without asking, so there's nothing to accept.", m.label()),
+            PermissionMode::Ask | PermissionMode::ReadOnly => format!("{label}: you accept or reject each edit before it's written."),
+            PermissionMode::Plan => format!("{label}: the agent can't change files."),
+            _ => format!("{label} writes edits without asking, so there's nothing to accept."),
         };
+        let ask = agent.mode_label(PermissionMode::Ask);
         let id = self.id;
         h_flex()
             .flex_none()
@@ -309,7 +311,7 @@ impl ChangesPanel {
                     Button::new("review-first")
                         .ghost()
                         .xsmall()
-                        .label("Switch to Ask")
+                        .label(format!("Switch to {ask}"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let command = SessionCommand::SetMode { mode: PermissionMode::Ask };
                             this.store.update(cx, |s, cx| {
@@ -383,6 +385,7 @@ impl Render for ChangesPanel {
         let Some(session) = store.session(self.id) else { return div().into_any_element() };
         let project = session.meta.project.clone();
         let mode = session.meta.permission_mode;
+        let agent = session.meta.agent;
         let summary = self.summary;
         if let Some(accept) = self.dev_review.take_if(|_| summary.pending > 0) {
             cx.defer_in(window, move |this, window, cx| this.respond_all(accept, window, cx));
@@ -445,7 +448,7 @@ impl Render for ChangesPanel {
             .when(summary.pending > 0, |d| d.child(self.render_review_bar(summary.pending, cx)))
             .when(self.sections.len() > 1, |d| d.child(self.render_file_list(&project, cx)))
             .child(body)
-            .child(self.render_mode_note(mode, cx))
+            .child(self.render_mode_note(agent, mode, cx))
             .into_any_element()
     }
 }

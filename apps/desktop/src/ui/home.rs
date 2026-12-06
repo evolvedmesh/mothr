@@ -65,6 +65,8 @@ pub struct Home {
     /// Reasoning effort / context window for the next chat (None = the agent's own default).
     effort: Option<String>,
     context: Option<String>,
+    /// Permission mode picked for the next chat (None = what the agent starts in).
+    mode: Option<PermissionMode>,
     slash_sel: usize,
     /// The headline being typed out.
     headline: Typewriter,
@@ -225,6 +227,7 @@ impl Home {
             model: None,
             effort: None,
             context: None,
+            mode: None,
             slash_sel: 0,
             headline: Typewriter::default(),
             terminal: None,
@@ -621,6 +624,7 @@ impl Home {
     fn select_agent(&mut self, agent: AgentKind, cx: &mut Context<Self>) {
         if self.agent != Some(agent) {
             self.agent = Some(agent);
+            self.mode = None;
             let settings = self.store.read(cx).hub.settings();
             self.model = settings.preferred_model(agent);
             self.effort = settings.preferred_effort(agent);
@@ -781,17 +785,10 @@ impl Home {
         .detach();
     }
 
-    /// The app-wide default permission mode (persisted in settings).
-    fn default_mode(&self, cx: &App) -> PermissionMode {
-        self.store.read(cx).hub.settings().default_mode
-    }
-
-    fn set_default_mode(&mut self, mode: PermissionMode, cx: &mut Context<Self>) {
-        let hub = self.store.read(cx).hub.clone();
-        let mut s = hub.settings();
-        s.default_mode = mode;
-        hub.update_settings(s);
-        cx.notify();
+    /// The permission mode the next chat with `agent` starts in: the one picked here, else the
+    /// agent's start mode (the last one chosen, when remembering is on).
+    fn new_mode(&self, agent: AgentKind, cx: &App) -> PermissionMode {
+        self.mode.unwrap_or_else(|| self.store.read(cx).hub.settings().new_chat_mode(agent))
     }
 
     /// Send the first message, unless the repo is on a branch worth a second thought first.
@@ -878,7 +875,7 @@ impl Home {
                 return;
             }
         };
-        let mode = self.default_mode(cx).for_agent(agent);
+        let mode = self.new_mode(agent, cx).for_agent(agent);
         self.remember(cx);
         // Attachments travel with the first message, so it goes as a prompt of its own.
         let attachments: Vec<Attachment> = self.attachments.iter().map(|path| Attachment { mime: mime_for(path), path: path.clone() }).collect();
@@ -967,7 +964,8 @@ pub fn agent_menu<T: 'static>(
 /// Permission-mode picker. In a composer it is a quiet chip (`chip`: no caret, and the mode's
 /// description as its tooltip); in Settings it reads as a form control.
 pub fn mode_menu<T: 'static>(
-    id: &'static str,
+    id: impl Into<ElementId>,
+    agent: AgentKind,
     modes: Vec<PermissionMode>,
     mode: PermissionMode,
     chip: Option<String>,
@@ -978,7 +976,7 @@ pub fn mode_menu<T: 'static>(
     Button::new(id)
         .ghost()
         .icon(icon(mode_icon(mode)))
-        .label(mode.label())
+        .label(agent.mode_label(mode))
         .map(|b| match &chip {
             Some(tip) => b.tooltip(tip.clone()),
             None => b.dropdown_caret(true),
@@ -988,10 +986,11 @@ pub fn mode_menu<T: 'static>(
             menu = menu.label("Permissions");
             for m in &modes {
                 let m = *m;
+                let spec = agent.mode_spec(m);
                 let weak = weak.clone();
                 let set = set.clone();
                 menu = menu.item(
-                    PopupMenuItem::new(format!("{} — {}", m.label(), m.description()))
+                    PopupMenuItem::new(format!("{} — {}", spec.label, spec.description))
                         .icon(icon(mode_icon(m)))
                         .checked(m == mode)
                         .on_click(move |_, window, cx| {
@@ -1005,6 +1004,12 @@ pub fn mode_menu<T: 'static>(
         })
 }
 
+/// The tooltip of a mode picker: what `agent` calls the mode, and what it does.
+pub fn mode_tip(agent: AgentKind, mode: PermissionMode) -> String {
+    let spec = agent.mode_spec(mode);
+    format!("{} — {}", spec.label, spec.description)
+}
+
 pub fn mode_icon(m: PermissionMode) -> &'static str {
     match m {
         PermissionMode::Ask => "shield-check",
@@ -1012,6 +1017,9 @@ pub fn mode_icon(m: PermissionMode) -> &'static str {
         PermissionMode::Auto => "zap",
         PermissionMode::Plan => "map",
         PermissionMode::AllowAll => "shield-alert",
+        PermissionMode::Autopilot => "plane",
+        PermissionMode::DontAsk => "file-check",
+        PermissionMode::ReadOnly => "eye",
     }
 }
 
@@ -1111,15 +1119,13 @@ impl Render for Home {
         let general = self.general;
         let weak = cx.entity().downgrade();
         let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
-        let default_mode = self.default_mode(cx);
-        // What the chosen agent and model can run; without the default mode they run its nearest.
-        let modes = self.agent.map(|a| permission_modes(a, &store.known_models(a), self.model.as_deref())).unwrap_or_else(|| PermissionMode::ALL.to_vec());
-        let effective_mode = default_mode.closest_in(&modes);
-        let mode_tip = if effective_mode != default_mode {
-            format!("{} — {}. This agent and model run it as {}.", default_mode.label(), default_mode.description(), effective_mode.label())
-        } else {
-            format!("{} — {}", default_mode.label(), default_mode.description())
+        // What the chosen agent and model can run; the start mode falls back to its nearest.
+        let (mode_agent, modes) = match self.agent {
+            Some(a) => (a, permission_modes(a, &store.known_models(a), self.model.as_deref())),
+            None => (AgentKind::ClaudeCode, AgentKind::ClaudeCode.supported_modes()),
         };
+        let mode = self.new_mode(mode_agent, cx).closest_in(&modes);
+        let mode_tip = mode_tip(mode_agent, mode);
         let extra = if general { vec![] } else { self.extra.clone() };
         let project_label = match &self.project {
             _ if general => "General".to_string(),
@@ -1284,7 +1290,10 @@ impl Render for Home {
                                         .on_click(cx.listener(|this, _, window, cx| this.open_editor(window, cx))),
                                 ))
                             })
-                            .child(mode_menu("home-mode", modes, default_mode, Some(mode_tip), weak.clone(), |h: &mut Home, m, _, cx| h.set_default_mode(m, cx)))
+                            .child(mode_menu("home-mode", mode_agent, modes, mode, Some(mode_tip), weak.clone(), |h: &mut Home, m, _, cx| {
+                                h.mode = Some(m);
+                                cx.notify();
+                            }))
                             .child(div().flex_1())
                             .child(run_chip),
                     )

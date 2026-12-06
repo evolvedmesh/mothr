@@ -156,9 +156,13 @@ background so they're ready to install.
 - **Interactive agents.** Permission requests appear as inline Allow / Always allow / Deny cards.
   Agent questions (`AskUserQuestion`, ACP elicitation) appear as option chips with a free-text
   "Other" field. Plan approval (`ExitPlanMode`) can switch the chat to accept-edits.
-- **Unified permission modes**: Ask, Accept edits, Auto, Plan and Allow all. Each is mapped onto
-  the agent's own modes and also enforced on Mothr's side for ACP agents. Allow all is shown
-  in red.
+- **Each agent's own permission modes**, under its own names, and nothing else: Claude Code
+  has Manual, Accept edits, Plan, Auto and Bypass Permissions; Copilot has Agent, Plan, Assisted,
+  Allow All and Autopilot; Codex has Read Only, Default and Full Access; OpenCode has Build and
+  Plan; Hermes has Default, Accept Edits and Don't Ask. The agent enforces its own mode; where an
+  ACP agent doesn't report one, Mothr's policy stands in. Modes that approve everything are shown
+  in red. A chat from before this (or a remote client) that names a mode its agent lacks gets the
+  nearest one it has.
 - **Orchestrator chats and subagents.** When an agent spawns subagents (Claude Code's
   Agent/Task tool), the chat is marked as an orchestrator:
   - the sidebar shows a running/total pill; the subagents themselves are not listed there
@@ -301,8 +305,9 @@ background so they're ready to install.
   above the footer, and the footer holds your limits, Mothr Remote, light/dark and Settings. Collapsed (Ctrl+B) it's a rail of the same
   controls.
 - **Saved preferences**:
-  - one app-wide default permission mode for every agent (an agent that lacks that mode falls
-    back to its closest equivalent)
+  - the permission mode new chats start in, per agent (Settings → Defaults); optionally,
+    remember the last mode you chose for each agent and start there (modes that approve
+    everything aren't remembered). The web client and phone start in the same mode.
   - optionally, remember the last agent and model you used and start new chats with them
     (Settings → Defaults)
 - **Workspaces.** Groups of chats you switch between, like a browser's spaces. Each keeps its
@@ -342,11 +347,11 @@ background so they're ready to install.
 - **Review agent changes.** Every file edit shows as a real line diff with syntax highlighting.
   The **Changes** panel (the `+N −M` button in a chat's header) lists all of a chat's edits,
   including its subagents', in unified or split view.
-  - When the permission mode asks before editing (**Ask**), the edit appears as a review card:
+  - When the permission mode asks before editing (Claude Code's **Manual**), the edit appears as a review card:
     nothing is written until you **Accept** it, and **Reject** tells the agent no.
     **Accept all edits** switches Claude Code to Accept edits for the rest of the chat.
-  - In modes that write without asking (**Accept edits**, **Auto**, **Allow all**), changes are
-    shown as already applied.
+  - In modes that write without asking (such as Claude Code's **Accept edits**, **Auto** and
+    **Bypass Permissions**), changes are shown as already applied.
 - **Design.** A page of its own in the sidebar, holding every design system your agents have
   made. Agents write a design system and mockup screens as JSON in `mothr-design/`, and Mothr
   renders them natively and live. Open one to browse it like a storybook:

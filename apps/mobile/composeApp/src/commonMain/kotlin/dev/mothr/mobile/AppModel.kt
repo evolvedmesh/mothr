@@ -1178,7 +1178,6 @@ class AppModel(private val scope: CoroutineScope) {
                     }
                 }
                 prefs.putString(KEY_AGENT, agentId)
-                prefs.putString(KEY_MODE, modeId)
                 // Default (null) is remembered too, by dropping the key.
                 saveChoice(modelKey(agentId), modelId)
                 saveChoice(effortKey(agentId), effort)
@@ -1209,7 +1208,6 @@ class AppModel(private val scope: CoroutineScope) {
     fun lastContext(agentId: String): String? = prefs.getStringOrNull(contextKey(agentId))
 
     val lastAgent: String? get() = prefs.getStringOrNull(KEY_AGENT)
-    val lastMode: String? get() = prefs.getStringOrNull(KEY_MODE)
 
     /** The project last used on this computer; empty means General. */
     val lastProject: String? get() = current?.let { prefs.getStringOrNull(projectKey(it.id)) }
@@ -1223,7 +1221,6 @@ class AppModel(private val scope: CoroutineScope) {
         private const val KEY_COMPUTERS = "computers"
         private const val KEY_CURRENT = "current_computer"
         private const val KEY_AGENT = "last_agent"
-        private const val KEY_MODE = "last_mode"
         private const val KEY_BACKGROUND = "run_in_background"
         private const val KEY_THEME = "theme_mode"
         private const val KEY_COMPACT_CHATS = "compact_chats"

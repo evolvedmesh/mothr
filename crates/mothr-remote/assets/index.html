@@ -376,15 +376,36 @@ textarea.field{resize:vertical;min-height:84px}
 <script>
 'use strict';
 /* ======================= constants & helpers ======================= */
+/* An agent's own permission mode (mirrors `AgentKind::modes` in agent.rs: keep them identical). */
+const modeInfo = (id, label, desc) => ({ id, label, desc });
 const AGENTS = {
-  claude_code: { name: 'Claude Code', short: 'Claude', mono: 'C', color: '#D97757', modes: ['ask', 'accept_edits', 'auto', 'plan', 'allow_all'] },
-  codex: { name: 'Codex', short: 'Codex', mono: 'X', color: '#10A37F', modes: ['ask', 'accept_edits', 'auto', 'allow_all'] },
-  copilot: { name: 'GitHub Copilot', short: 'Copilot', mono: 'G', color: '#8B5CF6', modes: ['ask', 'auto', 'plan', 'allow_all'] },
-  open_code: { name: 'OpenCode', short: 'OpenCode', mono: 'O', color: '#3B82F6', modes: ['ask', 'plan', 'allow_all'] },
-  hermes: { name: 'Hermes', short: 'Hermes', mono: 'H', color: '#F59E0B', modes: ['ask', 'allow_all'] },
+  claude_code: { name: 'Claude Code', short: 'Claude', mono: 'C', color: '#D97757', modes: [
+    modeInfo('ask', 'Manual', 'Ask before editing files or running commands'),
+    modeInfo('accept_edits', 'Accept edits', 'Edit files without asking; ask before commands'),
+    modeInfo('plan', 'Plan', 'Research and plan; no changes until you approve'),
+    modeInfo('auto', 'Auto', 'A classifier approves safe actions and asks when unsure'),
+    modeInfo('allow_all', 'Bypass Permissions', 'Skip every permission check')] },
+  codex: { name: 'Codex', short: 'Codex', mono: 'X', color: '#10A37F', modes: [
+    modeInfo('read_only', 'Read Only', 'Read files; ask before editing or using the internet'),
+    modeInfo('ask', 'Default', 'Edit files and run commands in the workspace; ask for the rest'),
+    modeInfo('allow_all', 'Full Access', 'Edit anywhere and use the internet without asking')] },
+  copilot: { name: 'GitHub Copilot', short: 'Copilot', mono: 'G', color: '#8B5CF6', modes: [
+    modeInfo('ask', 'Agent', 'Ask before using tools, paths and URLs'),
+    modeInfo('plan', 'Plan', 'Plan multi-step work before changing anything'),
+    modeInfo('auto', 'Assisted', 'Copilot approves what it judges safe and asks otherwise'),
+    modeInfo('allow_all', 'Allow All', 'Approve every tool, path and URL request'),
+    modeInfo('autopilot', 'Autopilot', 'Works until the task is done without asking (experimental)')] },
+  open_code: { name: 'OpenCode', short: 'OpenCode', mono: 'O', color: '#3B82F6', modes: [
+    modeInfo('ask', 'Build', 'The default agent; tools follow your OpenCode permissions'),
+    modeInfo('plan', 'Plan', 'Read-only agent that plans before building')] },
+  hermes: { name: 'Hermes', short: 'Hermes', mono: 'H', color: '#F59E0B', modes: [
+    modeInfo('ask', 'Default', 'Ask before edits'),
+    modeInfo('accept_edits', 'Accept Edits', 'Allow workspace edits; ask for sensitive paths'),
+    modeInfo('dont_ask', "Don't Ask", 'Allow file edits for the session except sensitive paths')] },
 };
 const PROVIDER_AGENT = { anthropic: 'claude_code', open_ai: 'codex', git_hub_copilot: 'copilot', open_code: 'open_code', hermes: 'hermes' };
-const MODES = { ask: 'Ask', accept_edits: 'Accept edits', auto: 'Auto', plan: 'Plan', allow_all: 'Allow all' };
+/** Modes that run commands without asking (mirrors `PermissionMode::is_dangerous`). */
+const DANGEROUS = ['allow_all', 'autopilot'];
 const STATUS = { starting: 'Starting', idle: 'Ready', working: 'Working', needs_input: 'Needs you', error: 'Error', ended: 'Ended' };
 const P = {
   read: '<path d="M6 2h8l5 5v15H6z"/><path d="M14 2v5h5M9 13h7M9 17h5"/>',
@@ -409,7 +430,7 @@ const ic = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24">${P[n] ||
 const $ = (s, el = document) => el.querySelector(s);
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
-const agentOf = (k) => AGENTS[k] || { name: k, short: k, mono: '?', color: '#888', modes: ['ask'] };
+const agentOf = (k) => AGENTS[k] || { name: k, short: k, mono: '?', color: '#888', modes: [modeInfo('ask', 'Ask', '')] };
 const badge = (k, cls = '', status = '') => { const a = agentOf(k); return `<span class="badge ${cls}" style="--c:${a.color}" title="${esc(a.name)}">${a.mono}${status ? `<span class="sd ${status}"></span>` : ''}</span>`; };
 const isTouch = matchMedia('(pointer: coarse)').matches;
 const projectName = (p) => { const parts = String(p || '').split(/[\\/]+/).filter(Boolean); return parts.length ? parts[parts.length - 1] : (p ? String(p) : 'No repo'); };
@@ -442,7 +463,7 @@ function toast(text, lvl = 'info') {
 
 /* ======================= state ======================= */
 const S = {
-  sessions: new Map(), agents: [], usage: [], pinned: [], recent: [],
+  sessions: new Map(), agents: [], newChatModes: {}, usage: [], pinned: [], recent: [],
   current: null, showArchived: false, pendingOpen: null, navFromList: false,
   open: new Map(),      // "<entryId>:<part>" -> bool  (details expanded state)
   qs: new Map(),        // question entryId -> { sel: Set[], other: string[], otherOn: bool[] }
@@ -692,7 +713,7 @@ function loadSnapshot(snap, onDemand) {
   S.paging.clear();
   const now = kept && S.sessions.get(S.current);
   if (onDemand && now) { S.sessions.set(S.current, { ...kept, meta: now.meta }); S.shown.set(S.current, above); }
-  S.agents = snap.agents || []; S.usage = snap.usage || [];
+  S.agents = snap.agents || []; S.usage = snap.usage || []; S.newChatModes = snap.new_chat_modes || {};
   S.pinned = snap.pinned_projects || []; S.recent = snap.recent_projects || [];
   S.terms = new Map((snap.terminals || []).map((t) => [t.id, t]));
   S.loaded = true;
@@ -742,6 +763,7 @@ function onHubEvent(ev) {
       break;
     }
     case 'agents': S.agents = ev.agents; break;
+    case 'new_chat_modes': S.newChatModes = ev.modes; break;
     case 'projects': S.pinned = ev.pinned; S.recent = ev.recent; break;
     case 'toast': toast(ev.text, ev.level); break;
     case 'terminal': {
@@ -972,8 +994,12 @@ function prettyModelId(raw) {
 function chatModes(s) {
   const ms = s.models || [], info = ms.find((x) => x.id === s.meta.model) || ms.find((x) => x.id === 'default');
   const no = (info && info.unsupported_modes) || [];
-  return agentOf(s.meta.agent).modes.filter((x) => !no.includes(x));
+  return agentOf(s.meta.agent).modes.map((x) => x.id).filter((x) => !no.includes(x));
 }
+/** What an agent calls one of its modes. */
+const modeLabel = (agent, id) => (agentOf(agent).modes.find((x) => x.id === id) || { label: id }).label;
+/** The mode a new chat with `agent` starts in (the hub says; its default mode always exists). */
+const startMode = (agent) => { const ids = agentOf(agent).modes.map((x) => x.id), m = S.newChatModes[agent]; return ids.includes(m) ? m : 'ask'; };
 function renderChrome() {
   const s = cur();
   if (!s) return;
@@ -983,10 +1009,10 @@ function renderChrome() {
     <div class="t" data-act="m-rename" data-sid="${m.id}"><div class="t1">${esc(m.title)}</div><div class="t2">${esc(projectName(m.project))}${m.model ? ' · ' + esc(modelName(s.models, m.model)) : ''} · <span class="st-label ${st}">${esc(statusTxt)}</span></div></div>
     ${termButton(m.id)}<button class="iconbtn" data-act="menu" data-sid="${m.id}" aria-label="Actions">${ic('more')}</button>`;
   const sel = $('#mode'), offered = chatModes(s), modes = offered.includes(m.permission_mode) ? offered : offered.concat([m.permission_mode]);
-  const opts = modes.map((x) => `<option value="${x}"${x === m.permission_mode ? ' selected' : ''}>${esc(MODES[x] || x)}</option>`).join('');
+  const opts = modes.map((x) => `<option value="${x}"${x === m.permission_mode ? ' selected' : ''}>${esc(modeLabel(m.agent, x))}</option>`).join('');
   if (sel.dataset.html !== opts) { sel.innerHTML = opts; sel.dataset.html = opts; }
   sel.value = m.permission_mode;
-  sel.classList.toggle('danger', m.permission_mode === 'allow_all');
+  sel.classList.toggle('danger', DANGEROUS.includes(m.permission_mode));
   const c = m.context || {}, f = c.window_tokens ? c.used_tokens / c.window_tokens : 0;
   $('#ctx').innerHTML = (c.window_tokens ? `<div class="meter ${level(f)}" title="Context window"><i style="width:${Math.min(100, pct(f))}%"></i></div><span>${fmtTok(c.used_tokens)} / ${fmtTok(c.window_tokens)}</span>` : c.used_tokens ? `<span>${fmtTok(c.used_tokens)} tokens</span>` : '')
     + (c.cost_usd != null ? `<span>$${c.cost_usd.toFixed(2)}</span>` : '')
@@ -1342,13 +1368,13 @@ function inl(s) {
 }
 
 /* ======================= new chat sheet ======================= */
-const NC = { agent: null, project: null, mode: 'ask', kind: 'chat', q: '', hits: null, seq: 0, timer: 0 };
+const NC = { agent: null, project: null, mode: null, kind: 'chat', q: '', hits: null, seq: 0, timer: 0 };
 function availableAgents() { return S.agents.filter((a) => a.transport != null); }
 function openNewChat() {
   const avail = availableAgents();
   if (!avail.some((a) => a.kind === NC.agent)) NC.agent = avail.length ? avail[0].kind : null;
   if (!NC.agent) { toast('No agents are available on this machine', 'warning'); return; }
-  NC.q = ''; NC.hits = null;
+  NC.q = ''; NC.hits = null; NC.mode = null;
   if (!NC.project && S.current) { const s = cur(); if (s) NC.project = { path: s.meta.project, name: projectName(s.meta.project) }; }
   openSheet(`<h2>New chat</h2>
     <div class="lbl">Agent</div><div class="agents" id="nc-agents"></div>
@@ -1362,8 +1388,8 @@ function openNewChat() {
 function renderNC() {
   $('#nc-agents').innerHTML = availableAgents().map((a) => { const g = agentOf(a.kind); return `<button class="agent${a.kind === NC.agent ? ' on' : ''}" style="--c:${g.color}" data-act="nc-agent" data-agent="${a.kind}">${badge(a.kind, 's')}${esc(g.short)}</button>`; }).join('');
   const modes = agentOf(NC.agent).modes;
-  if (!modes.includes(NC.mode)) NC.mode = 'ask';
-  $('#nc-mode').innerHTML = modes.map((x) => `<option value="${x}"${x === NC.mode ? ' selected' : ''}>${esc(MODES[x])}</option>`).join('');
+  if (!modes.some((x) => x.id === NC.mode)) NC.mode = startMode(NC.agent);
+  $('#nc-mode').innerHTML = modes.map((x) => `<option value="${x.id}"${x.id === NC.mode ? ' selected' : ''} title="${esc(x.desc)}">${esc(x.label)}</option>`).join('');
   renderNCProject();
 }
 function renderNCProject() {
@@ -1811,7 +1837,7 @@ const ACTIONS = {
     closeSheet();
     if (s && window.confirm(`Delete "${s.meta.title}"? This cannot be undone.`)) send({ type: 'delete', id: d.sid });
   },
-  'nc-agent': (d) => { NC.agent = d.agent; renderNC(); },
+  'nc-agent': (d) => { NC.agent = d.agent; NC.mode = null; renderNC(); },
   'nc-kind': () => { NC.kind = NC.kind === 'design' ? 'chat' : 'design'; $('#nc-kind').classList.toggle('on', NC.kind === 'design'); },
   'nc-pick': (d) => { const r = NC.rows[+d.i]; if (r) { NC.project = { path: r.p.path, name: r.p.name }; renderNCProject(); } },
   'nc-clear': () => { NC.project = null; NC.q = ''; NC.hits = null; renderNCProject(); const q = $('#nc-q'); if (q) q.focus(); },

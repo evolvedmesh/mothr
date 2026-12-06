@@ -23,6 +23,8 @@ enum Call {
     LoadSession,
     Prompt,
     SetMode(PermissionMode),
+    /// The agent's separate permissions option (Copilot's `allow_all`).
+    SetPermissions,
     SetModel(String),
     SetEffort(String),
 }
@@ -62,6 +64,8 @@ struct Driver {
     modes: Vec<ModeInfo>,
     current_mode_id: Option<String>,
     mode_config_id: Option<String>,
+    /// The agent's `permissions` config option, when it keeps approvals apart from its modes.
+    permissions_config_id: Option<String>,
     model_config_id: Option<String>,
     /// The model the agent says the session runs on now.
     current_model: Option<String>,
@@ -79,6 +83,9 @@ struct Driver {
     /// Effort the session runs with now (the agent's choice until the user picks one).
     effort: Option<String>,
     mode: PermissionMode,
+    /// The agent itself enforces `mode` (it reported the mode), so its requests are real asks;
+    /// otherwise Mothr's policy stands in for it.
+    native_mode: bool,
     /// Agent message segment currently being streamed.
     segment: Option<(EntryId, bool)>,
     /// Copilot subagents: agentId → the tool call that spawned each.
@@ -195,6 +202,7 @@ pub async fn run(
     let mut d = Driver {
         em: em.clone(),
         mode: spec.mode,
+        native_mode: false,
         projects_note: !spec.extra_dirs.is_empty(),
         skills_note: spec.skills_note.is_some(),
         native: HashSet::new(),
@@ -210,6 +218,7 @@ pub async fn run(
         modes: vec![],
         current_mode_id: None,
         mode_config_id: None,
+        permissions_config_id: None,
         model_config_id: None,
         current_model: None,
         settling: 0,
@@ -591,9 +600,17 @@ impl Driver {
 
     fn apply_mode(&mut self, mode: PermissionMode) {
         self.mode = mode;
+        let wire = policy::wire(self.spec.agent, mode);
+        let id = wire.and_then(|w| policy::match_mode(w.mode, &self.modes));
+        let permissions = wire.and_then(|w| w.permissions).zip(self.permissions_config_id.clone());
+        // The agent's own mode does the enforcing when it has everything the mode needs;
+        // otherwise Mothr's policy answers for it.
+        self.native_mode = id.is_some() && (wire.is_some_and(|w| w.permissions.is_none()) || permissions.is_some());
         self.release_allowed();
-        // Mothr enforces the policy client-side; also move the agent's own mode if it has one.
-        if let Some(id) = policy::match_mode(mode, &self.modes) {
+        if let Some((value, cfg)) = permissions {
+            self.call("session/set_config_option", json!({"sessionId": self.sid(), "configId": cfg, "value": value}), Call::SetPermissions);
+        }
+        if let Some(id) = id {
             if self.current_mode_id.as_deref() == Some(id.as_str()) {
                 self.em.emit(SessionEvent::Mode { mode });
                 return;
@@ -609,16 +626,22 @@ impl Driver {
         }
     }
 
-    /// Mothr's policy answers permission requests as they arrive; one already waiting on the
-    /// user when the mode changes is answered now if the new mode lets it through.
+    /// What Mothr answers a permission request without the user. An agent that enforces the mode
+    /// asks only what it wants asked, so those go to the user, except under a mode that approves
+    /// everything.
+    fn auto_decision(&self, kind: ToolKind) -> AutoDecision {
+        if self.native_mode && !self.mode.is_dangerous() { AutoDecision::Ask } else { policy::decide(self.mode, kind) }
+    }
+
+    /// A request already waiting on the user when the mode changes is answered now if the new
+    /// mode lets it through.
     fn release_allowed(&mut self) {
-        let mode = self.mode;
         let allowed: Vec<(EntryId, String)> = self
             .permissions
             .iter()
             .filter_map(|(eid, p)| {
                 let (kind, options) = p.tool.as_ref()?;
-                if policy::decide(mode, *kind) != AutoDecision::Allow {
+                if self.auto_decision(*kind) != AutoDecision::Allow {
                     return None;
                 }
                 Some((eid.clone(), policy::pick_option(AutoDecision::Allow, options)?.to_string()))
@@ -743,7 +766,7 @@ impl Driver {
                 self.on_session_setup(result);
                 self.ready = true;
                 let mode = self.mode;
-                if mode != PermissionMode::Ask || policy::match_mode(mode, &self.modes).is_some() {
+                if mode != PermissionMode::Ask || policy::wire(self.spec.agent, mode).is_some_and(|w| policy::match_mode(w.mode, &self.modes).is_some()) {
                     self.apply_mode(mode);
                 }
                 // Pin the model even when the user left it to the agent: Copilot reports one model
@@ -813,6 +836,11 @@ impl Driver {
                 }
                 // Client-side policy still applies.
                 self.em.emit(SessionEvent::Mode { mode: m });
+            }
+            Call::SetPermissions => {
+                if let Some(e) = err_msg {
+                    self.em.notice(NoticeLevel::Warning, format!("{} didn't accept the permissions change: {e}", self.spec.agent.display_name()));
+                }
             }
             Call::SetEffort(e) => {
                 match err_msg {
@@ -941,6 +969,7 @@ impl Driver {
                     self.effort_config_id = Some(id);
                     efforts = options.iter().map(|(v, ..)| v.clone()).collect();
                 }
+                "permissions" => self.permissions_config_id = Some(id),
                 "mode" if (id == "mode" || self.modes.is_empty())
                     // Only adopt the config option if it carries the same ids as session modes.
                     && self.modes.is_empty() => {
@@ -1058,7 +1087,7 @@ impl Driver {
             "current_mode_update" => {
                 let id = u["currentModeId"].as_str().or(u["modeId"].as_str());
                 self.current_mode_id = id.map(str::to_string);
-                if let Some(m) = id.and_then(policy::mode_from_agent) {
+                if let Some(m) = id.and_then(|id| policy::mode_from_agent(self.spec.agent, id, self.mode)) {
                     self.mode = m;
                     self.em.emit(SessionEvent::Mode { mode: m });
                 }
@@ -1428,7 +1457,7 @@ impl Driver {
         // Mothr's own question tool is always allowed; the question card is the prompt.
         let is_ask = title.contains(crate::ask_mcp::TOOL) || tool_id.as_ref().is_some_and(|t| self.ask_tools.contains(t));
         // Otherwise Mothr's policy can answer without bothering the user.
-        let decision = if is_ask { AutoDecision::Allow } else { policy::decide(self.mode, kind) };
+        let decision = if is_ask { AutoDecision::Allow } else { self.auto_decision(kind) };
         let pairs: Vec<(String, PermissionOptionKind)> = options.iter().map(|o| (o.id.clone(), o.kind)).collect();
         if decision != AutoDecision::Ask
             && let Some(opt) = policy::pick_option(decision, &pairs) {

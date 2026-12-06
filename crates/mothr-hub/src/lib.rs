@@ -182,6 +182,10 @@ impl Hub {
         if old.agents != new.agents {
             self.rescan_agents();
         }
+        let modes = new.new_chat_modes();
+        if modes != old.new_chat_modes() {
+            self.broadcast(HubEvent::NewChatModes { modes });
+        }
         if old.project_roots != new.project_roots || old.scan_depth != new.scan_depth {
             self.rescan_projects();
         }
@@ -580,6 +584,8 @@ impl Hub {
                 s.meta.status = SessionStatus::Ended;
             }
             s.meta.remote_control = RemoteControlState::default();
+            // A chat from before each agent had its own modes may hold one its agent lacks.
+            s.meta.permission_mode = s.meta.permission_mode.for_agent(s.meta.agent);
             // Older versions counted tokens billed across a whole turn as context; that can't
             // exceed the window, so it's unknown until the agent next reports it.
             let c = &mut s.meta.context;
@@ -1229,7 +1235,7 @@ impl Hub {
             return Ok(id);
         }
         anyhow::ensure!(project.is_dir(), "{} is no longer there", project.display());
-        let mode = self.settings.read().default_mode.for_agent(agent);
+        let mode = self.settings.read().new_chat_mode(agent);
         let mut meta = SessionMeta::new(agent, SessionKind::Chat, project.clone(), mode);
         meta.agent_session_id = Some(agent_session_id.clone());
         meta.general = project == home_dir();
@@ -1295,6 +1301,30 @@ impl Hub {
 }
 
 impl Hub {
+    /// Refuse a mode the chat's agent (or its model) doesn't have. Remote clients and older apps
+    /// can ask for anything.
+    fn check_mode(&self, id: SessionId, mode: PermissionMode) -> anyhow::Result<()> {
+        let st = self.state.read();
+        let Some(s) = st.session(id) else { return Ok(()) };
+        let agent = s.meta.agent;
+        if s.permission_modes().contains(&mode) {
+            return Ok(());
+        }
+        if agent.supported_modes().contains(&mode) {
+            anyhow::bail!("{} isn't available on this model", agent.mode_label(mode));
+        }
+        anyhow::bail!("{} has no “{}” mode", agent.display_name(), mode.id());
+    }
+
+    /// Keep the mode chosen for `agent` as the one its next new chat starts in (if the setting is on).
+    fn remember_mode(&self, agent: AgentKind, mode: PermissionMode) {
+        let Some(hub) = self.me.upgrade() else { return };
+        let mut s = self.settings.read().clone();
+        if s.record_mode(agent, mode) {
+            hub.update_settings(s);
+        }
+    }
+
     fn snapshot_from(&self, st: &State) -> HubSnapshot {
         HubSnapshot {
             sessions: st.sessions.iter().filter(|s| !s.meta.archived).cloned().collect(),
@@ -1311,6 +1341,7 @@ impl Hub {
             terminals: self.terminals.screens(),
             github: st.github.snapshot(),
             drafts: st.drafts.clone(),
+            new_chat_modes: self.settings.read().new_chat_modes(),
         }
     }
 }
@@ -1371,13 +1402,24 @@ impl HubApi for Hub {
     fn dispatch(&self, command: AppCommand) -> anyhow::Result<Option<SessionId>> {
         match command {
             AppCommand::NewSession { agent, kind, project, mode, model, effort, context, prompt, workspace, extra_projects } => {
-                return self.create_session(agent, kind, project, mode, model, effort, context, prompt, workspace, extra_projects).map(Some);
+                let id = self.create_session(agent, kind, project, mode, model, effort, context, prompt, workspace, extra_projects)?;
+                // The mode the chat started in, which the agent may have mapped from the one asked for.
+                if let Some(mode) = self.state.read().session(id).map(|s| s.meta.permission_mode) {
+                    self.remember_mode(agent, mode);
+                }
+                return Ok(Some(id));
             }
             AppCommand::Session { id, command } => {
                 let sub = self.state.read().session(id).and_then(|s| Some((s.meta.parent?, s.meta.subagent.as_ref()?.tool_use_id.clone())));
                 if let Some((parent, tool_use_id)) = sub {
                     self.dispatch_to_subagent(id, parent, tool_use_id, command)?;
                     return Ok(None);
+                }
+                if let SessionCommand::SetMode { mode } = &command {
+                    self.check_mode(id, *mode)?;
+                    if let Some(agent) = self.state.read().session(id).map(|s| s.meta.agent) {
+                        self.remember_mode(agent, *mode);
+                    }
                 }
                 let live = self.state.read().drivers.get(&id).cloned();
                 if let (Some(_), SessionCommand::Prompt { text, attachments, delivery: Delivery::Normal }) = (&live, &command) {

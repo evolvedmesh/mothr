@@ -121,7 +121,7 @@ impl DesignComposer {
             agent,
             kind: SessionKind::Design,
             project: project.clone(),
-            mode: settings.default_mode.for_agent(agent),
+            mode: settings.new_chat_mode(agent),
             model,
             effort,
             context,
@@ -141,7 +141,8 @@ impl Render for DesignComposer {
         let pal = tokens::p(cx);
         let store = self.store.read(cx);
         let agents = store.agents.clone();
-        let mode = self.agent.map(|a| store.hub.settings().default_mode.for_agent(a)).unwrap_or_default();
+        let mode_agent = self.agent.unwrap_or(AgentKind::ClaudeCode);
+        let mode = store.hub.settings().new_chat_mode(mode_agent);
         let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
         let ready = self.agent.is_some();
         let weak = cx.entity().downgrade();
@@ -183,9 +184,9 @@ impl Render for DesignComposer {
                             .px(sz(6.))
                             .text_size(sz(tokens::text::XS))
                             .text_color(pal.text_faint)
-                            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Your default permission mode").build(window, cx))
+                            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("The permission mode new chats start in").build(window, cx))
                             .child(icon(mode_icon(mode)).size(sz(12.)))
-                            .child(mode.label()),
+                            .child(mode_agent.mode_label(mode)),
                     ))
                     .child(
                         div()
