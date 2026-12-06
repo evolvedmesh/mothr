@@ -23,6 +23,10 @@ The Kotlin side has almost no logic of its own. `AppModel` waits on
 `usage`, …) into Compose state. Commands are plain method calls (`send`, `respondPermission`,
 `answerQuestion`, `newChat`, …).
 
+In a git repo the new-chat screen has a *This checkout* / *New worktree* chip (`newChat(…, worktree)`;
+the choice is remembered per repo on the phone). A chat in its own worktree shows its branch in the
+chat list and header (`ChatSummary.worktree`). Removing a worktree is done from the desktop or the web client.
+
 ## Background and notifications
 
 When an agent stops to ask for a permission or to ask a question, the phone notifies you, even

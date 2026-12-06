@@ -912,6 +912,17 @@ impl Render for SettingsView {
                             h_flex()
                                 .gap_3()
                                 .items_center()
+                                .child(div().w(sz(220.)).flex_none().text_sm().child("Worktree for each chat"))
+                                .child(Switch::new("worktree-default").checked(s.worktree_by_default).on_change(cx.listener(|this, v: &bool, _, cx| {
+                                    let v = *v;
+                                    this.update(cx, |s| s.worktree_by_default = v)
+                                })))
+                                .child(div().min_w_0().text_xs().text_color(tokens::p(cx).text_faint).child("New chats in a git repo get a branch and folder of their own; the new-chat box can still say otherwise")),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_3()
+                                .items_center()
                                 .child(div().w(sz(220.)).flex_none().text_sm().child("Base branches"))
                                 .child(div().w(sz(300.)).flex_none().child(Input::new(&self.base_input).small()))
                                 .child(div().min_w_0().text_xs().text_color(tokens::p(cx).text_faint).child("Where new chats start from; commas, best first")),

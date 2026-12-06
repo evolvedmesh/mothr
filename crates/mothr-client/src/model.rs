@@ -347,7 +347,7 @@ impl Store {
             general: m.general,
             design: m.kind == SessionKind::Design,
             status: chat_status(&m.status),
-            status_label: m.status.label().into(),
+            status_label: if m.worktree.as_ref().is_some_and(|w| w.creating) { "Creating worktree".into() } else { m.status.label().into() },
             error: match &m.status {
                 SessionStatus::Error(e) => Some(e.clone()),
                 _ => None,
@@ -361,6 +361,13 @@ impl Store {
             subagents_total: total as u32,
             queued: m.queue.len() as u32,
             parent_id: m.parent.map(|p| p.to_string()),
+            worktree: m.worktree.as_ref().map(|w| WorktreeView {
+                branch: w.branch.clone(),
+                base: w.base.clone(),
+                path: w.path.display().to_string(),
+                creating: w.creating,
+                removed: w.removed,
+            }),
         }
     }
 

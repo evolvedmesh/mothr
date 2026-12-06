@@ -132,7 +132,7 @@ fn pairs_streams_and_sends_commands() {
 
     // Commands reach the hub as AppCommands.
     client.send(id.to_string(), "hello".into(), Delivery::Steer).unwrap();
-    let new_id = client.new_chat("copilot".into(), String::new(), "plan".into(), Some("claude-opus-5.5".into()), Some("high".into()), Some("long_context".into()), Some("hi".into()), false, None).unwrap();
+    let new_id = client.new_chat("copilot".into(), String::new(), "plan".into(), Some("claude-opus-5.5".into()), Some("high".into()), Some("long_context".into()), Some("hi".into()), false, None, false).unwrap();
     assert!(uuid::Uuid::parse_str(&new_id).is_ok());
     let hits = client.search_projects("web".into()).unwrap();
     assert_eq!(hits[0].display_path, "~/web");
@@ -152,6 +152,10 @@ fn pairs_streams_and_sends_commands() {
         assert!(matches!(&d[2], AppCommand::Session { id: s, command: SessionCommand::SetMode { mode: PermissionMode::AllowAll } } if *s == id));
     }
     assert!(matches!(client.send(id.to_string(), "  ".into(), Delivery::Normal), Err(ClientError::Invalid { .. })));
+
+    // A chat can ask for a worktree of its own.
+    client.new_chat("codex".into(), "/home/u/web".into(), "ask".into(), None, None, None, Some("hi".into()), false, None, true).unwrap();
+    assert!(matches!(hub.dispatched.lock().unwrap().last(), Some(AppCommand::NewSession { worktree: Some(_), .. })));
 
     // Drafts: written on the phone, shown at once, saved through the hub; deleting can be undone.
     let draft_id = client.save_draft(None, "# Plan\n\nFix the upload test".into(), Some("codex".into()), Some("/home/u/web".into()), None, None, None).unwrap();

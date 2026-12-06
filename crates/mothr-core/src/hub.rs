@@ -89,6 +89,10 @@ pub enum AppCommand {
         /// More projects the chat works across besides `project`, its primary one.
         #[serde(default)]
         extra_projects: Vec<PathBuf>,
+        /// Run the chat in a git worktree of its own, on a new branch of `project` (which must
+        /// be a git repo). None = in `project` itself.
+        #[serde(default)]
+        worktree: Option<crate::WorktreeRequest>,
     },
     Session {
         id: SessionId,
@@ -122,6 +126,16 @@ pub enum AppCommand {
     SetGroup { id: SessionId, group: Option<String> },
     MarkRead { id: SessionId },
     Delete { id: SessionId },
+    /// Remove a chat's worktree folder, and its branch when `delete_branch`. Stops at changes that
+    /// aren't committed (and, with `delete_branch`, commits that are nowhere else) unless `force`;
+    /// see [`HubApi::worktree_status`]. The chat stays, read-only. Never done by `Delete`.
+    RemoveWorktree {
+        id: SessionId,
+        #[serde(default)]
+        delete_branch: bool,
+        #[serde(default)]
+        force: bool,
+    },
     PinProject { path: PathBuf, pinned: bool },
     /// Add a workspace (the caller picks its id). At most [`crate::MAX_WORKSPACES`].
     CreateWorkspace { workspace: Workspace },
@@ -293,6 +307,11 @@ pub trait HubApi: Send + Sync + 'static {
     fn past_chats(&self, agent: AgentKind) -> anyhow::Result<Vec<PastChat>> {
         let _ = agent;
         anyhow::bail!("resuming agent chats isn't available here")
+    }
+    /// What removing a chat's worktree would lose. Blocking: it starts `git`.
+    fn worktree_status(&self, id: SessionId) -> anyhow::Result<crate::WorktreeStatus> {
+        let _ = id;
+        anyhow::bail!("worktrees aren't available here")
     }
     /// List a folder of a known project (`dir` is relative, `""` for the root).
     fn list_dir(&self, project: &std::path::Path, dir: &str) -> anyhow::Result<crate::DirListing> {

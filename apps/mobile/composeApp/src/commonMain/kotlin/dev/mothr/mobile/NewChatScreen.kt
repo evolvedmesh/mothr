@@ -53,6 +53,7 @@ import dev.mothr.client.ProjectView
 import dev.mothr.mobile.resources.Res
 import dev.mothr.mobile.resources.ic_arrow_up
 import dev.mothr.mobile.resources.ic_folder
+import dev.mothr.mobile.resources.ic_git_branch
 import dev.mothr.mobile.resources.ic_globe
 import dev.mothr.mobile.resources.ic_maximize_2
 import dev.mothr.mobile.resources.ic_shield_alert
@@ -133,6 +134,11 @@ fun NewChatScreen(model: AppModel) {
     }
 
     var design by remember { mutableStateOf(false) }
+    // A repo's chats can run in a worktree of their own (a branch and folder beside its checkout).
+    // The choice is remembered per repo; a repo with no branch isn't a git repo.
+    val worktreePath = project?.takeIf { it.branch != null }?.path
+    var worktreeChoice by remember(worktreePath) { mutableStateOf(worktreePath?.let(model::lastWorktree) ?: false) }
+    val useWorktree = worktreePath != null && worktreeChoice && !design
     val initial = loaded?.text.orEmpty()
     var field by remember { mutableStateOf(TextFieldValue(initial, TextRange(initial.length))) }
     fun setText(value: TextFieldValue) {
@@ -174,7 +180,7 @@ fun NewChatScreen(model: AppModel) {
     val canSend = agent != null && mode != null && field.text.isNotBlank() && !model.creatingChat
     val send = {
         if (canSend) {
-            model.newChat(agent.agent.id, project?.path.orEmpty(), mode.id, modelOption?.id, effort?.id, context?.id, field.text.trim(), design)
+            model.newChat(agent.agent.id, project?.path.orEmpty(), mode.id, modelOption?.id, effort?.id, context?.id, field.text.trim(), design, useWorktree)
         }
     }
 
@@ -305,6 +311,17 @@ fun NewChatScreen(model: AppModel) {
                     }
                     Chip(project?.name ?: "General", onClick = { open(Picker.Project) }) {
                         ChipIcon(if (project == null) Res.drawable.ic_globe else Res.drawable.ic_folder, pal.textMuted)
+                    }
+                    if (worktreePath != null && !design) {
+                        Chip(
+                            if (worktreeChoice) "New worktree" else "This checkout",
+                            color = if (worktreeChoice) pal.text else pal.textMuted,
+                            maxWidth = 150.dp,
+                            onClick = {
+                                worktreeChoice = !worktreeChoice
+                                model.rememberWorktree(worktreePath, worktreeChoice)
+                            },
+                        ) { ChipIcon(if (worktreeChoice) Res.drawable.ic_git_branch else Res.drawable.ic_folder, pal.textMuted) }
                     }
                     if (agent != null) {
                         val label = listOfNotNull(modelOption?.name ?: "Default model", effort?.label, context?.label).joinToString(" · ")

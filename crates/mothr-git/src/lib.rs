@@ -9,6 +9,7 @@
 mod graph;
 mod run;
 mod watch;
+pub mod worktree;
 
 pub use graph::{GraphRow, Lane, layout};
 pub use watch::watch;
@@ -649,3 +650,5 @@ pub fn git_dir(repo: &Path) -> Result<std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod worktree_tests;

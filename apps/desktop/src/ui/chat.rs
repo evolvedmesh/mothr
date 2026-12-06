@@ -279,7 +279,7 @@ impl ChatView {
     pub fn set_terminal_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.terminal_open = open;
         if open && self.terminal.is_none() {
-            let dir = self.store.read(cx).session(self.id).map(|s| s.meta.project.clone()).unwrap_or_default();
+            let dir = self.store.read(cx).session(self.id).map(|s| s.meta.cwd().to_path_buf()).unwrap_or_default();
             let store = self.store.clone();
             let id = self.id;
             let view = cx.new(|cx| TerminalView::new(store, id, dir, false, window, cx));
@@ -316,7 +316,7 @@ impl ChatView {
             self.changes_open = false;
         }
         if open && self.graph.is_none() {
-            let project = self.store.read(cx).session(self.id).map(|s| s.meta.project.clone()).unwrap_or_default();
+            let project = self.store.read(cx).session(self.id).map(|s| s.meta.cwd().to_path_buf()).unwrap_or_default();
             let store = self.store.clone();
             let graph = cx.new(|cx| GitGraph::new(store, project, true, window, cx));
             self._subs.push(cx.subscribe_in(&graph, window, |this, g, ev: &GitGraphEvent, window, cx| match ev {
@@ -655,6 +655,7 @@ impl ChatView {
         let id = self.id;
         let project = m.project.clone();
         let extra = m.extra_projects.clone();
+        let worktree = m.worktree.clone();
         // Chats in a project can take more projects; subagents follow their orchestrator.
         let multi = m.kind == SessionKind::Chat && !m.general && m.parent.is_none();
         let elapsed = self
@@ -709,6 +710,7 @@ impl ChatView {
                                     .child(div().flex_none().text_color(pal.text_faint).child("·"))
                             })
                             .child(div().min_w_0().truncate().text_color(pal.text_faint).child(tildify(&m.project)))
+                            .when_some(worktree, |d, w| d.child(super::worktree::tag(&w, &pal)))
                             .when(multi, |d| d.child(self.render_projects_chip(&project, &extra, cx))),
                     ),
             )
@@ -722,13 +724,14 @@ impl ChatView {
         let pal = tokens::p(cx);
         let id = self.id;
         let store = self.store.clone();
-        let project = m.project.clone();
+        let project = m.cwd().to_path_buf();
+        let worktree = super::worktree::live(m).map(|w| w.path.clone());
         let rc = m.remote_control.clone();
         let pinned = m.pinned;
         let changes = Some(self.refresh_change_summary(cx)).filter(|c| c.total > 0 && m.kind == SessionKind::Chat);
         let changes_open = self.changes_open;
         let graph_open = self.graph_open;
-        let is_repo = m.kind == SessionKind::Chat && !m.general && m.project.join(".git").exists();
+        let is_repo = m.kind == SessionKind::Chat && !m.general && m.cwd().join(".git").exists();
         let terminal_open = self.terminal_open;
         let tool = |id: &'static str| Button::new(id).ghost().small().h(sz(26.)).min_w(sz(28.));
         let pane = self.pane;
@@ -802,8 +805,9 @@ impl ChatView {
                 )
             })
             .child(tool("more").icon(icon("ellipsis")).tooltip("Chat options").dropdown_menu(move |menu, _, _| {
-                let (s1, s2, s3) = (store.clone(), store.clone(), store.clone());
+                let (s1, s2, s3, s4) = (store.clone(), store.clone(), store.clone(), store.clone());
                 let project = project.clone();
+                let worktree = worktree.clone();
                 let me = me.clone();
                 menu.item(PopupMenuItem::new(if pinned { "Unpin chat" } else { "Pin chat" }).icon(icon("pin")).on_click(move |_, w, cx| {
                     s1.update(cx, |s, cx| {
@@ -813,20 +817,22 @@ impl ChatView {
                 .item(PopupMenuItem::new("Open in a new window").icon(icon("square-arrow-out-up-right")).on_click(move |_, _, cx| {
                     me.update(cx, |_, cx| cx.emit(ChatEvent::Detach(id))).ok();
                 }))
-                .item(PopupMenuItem::new("Open repo folder").icon(icon("folder-open")).on_click(move |_, _, cx| {
-                    cx.open_url(&format!("file://{}", project.display()));
+                .item(PopupMenuItem::new(if worktree.is_some() { "Open worktree folder" } else { "Open repo folder" }).icon(icon("folder-open")).on_click(move |_, _, cx| {
+                    super::worktree::open_folder(&project, cx);
                 }))
+                .when_some(worktree, |menu, path| {
+                    menu.item(PopupMenuItem::new("Copy worktree path").icon(icon("copy")).on_click(move |_, _, cx| super::worktree::copy_path(&path, cx)))
+                        .item(PopupMenuItem::new("Remove worktree…").icon(icon("folder-x")).on_click(move |_, window, cx| {
+                            super::worktree::ask(s4.clone(), id, false, window, cx);
+                        }))
+                })
                 .separator()
                 .item(PopupMenuItem::new("Archive").icon(icon("archive")).on_click(move |_, w, cx| {
                     s2.update(cx, |s, cx| {
                         s.dispatch(AppCommand::Archive { id, archived: true }, w, cx);
                     });
                 }))
-                .item(PopupMenuItem::new("Delete").icon(icon("delete")).on_click(move |_, w, cx| {
-                    s3.update(cx, |s, cx| {
-                        s.dispatch(AppCommand::Delete { id }, w, cx);
-                    });
-                }))
+                .item(PopupMenuItem::new("Delete").icon(icon("delete")).on_click(move |_, w, cx| super::worktree::delete_chat(&s3, id, w, cx)))
             }))
     }
 
@@ -2165,7 +2171,11 @@ impl Render for ChatView {
                         .items_center()
                         .gap_3()
                         .child(Spinner::new())
-                        .child(div().text_sm().text_color(theme.muted_foreground).child(format!("Starting {}…", s.meta.agent.display_name())))
+                        .child(div().text_sm().text_color(theme.muted_foreground).child(if s.meta.worktree.as_ref().is_some_and(|w| w.creating) {
+                            "Creating worktree…".to_string()
+                        } else {
+                            format!("Starting {}…", s.meta.agent.display_name())
+                        }))
                         .into_any_element(),
                     SessionStatus::Error(ref e) => empty_state("circle-x", "The agent couldn't start", e.clone(), cx).into_any_element(),
                     _ if s.meta.is_subagent() => empty_state("network", "Subagent starting", "Its steps will appear here as it works.", cx).into_any_element(),

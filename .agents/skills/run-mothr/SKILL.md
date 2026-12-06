@@ -25,7 +25,8 @@ Jump straight to what you changed instead of clicking there:
 | --- | --- |
 | `MOTHR_OPEN=settings\|remote\|picker\|resume\|terminal\|usage\|latest\|changes\|designs\|design\|subagent\|projects\|workspaces\|skills` | open a view at startup (`MOTHR_OPEN_DELAY_MS` delays it) |
 | `MOTHR_OPEN=project:<path>[:<file>[:full]]`, `image:<path>`, `resume:<agent>:<session id>`, `skills:discover[:<owner/repo>]`, `skills:search:<q>` | deeper targets |
-| `MOTHR_DEV_PROMPT="<agent_id>\|<mode>\|<model>\|<chat\|design>\|<prompt>"` | start a real chat in the current directory |
+| `MOTHR_DEV_PROMPT="<agent_id>\|<mode>\|<model>\|<chat\|design\|worktree>\|<prompt>"` | start a real chat in the current directory (`worktree`: in a git worktree of it) |
+| `MOTHR_OPEN=newchat` | the new-chat box with the current directory as its repo |
 | `MOTHR_PREFILL=<text>` | type into the open chat's composer |
 | `MOTHR_DEV_REVIEW=accept\|reject`, `MOTHR_DIFF_MODE=split` | drive the Changes panel |
 | `MOTHR_DESIGN_PAGE=…`, `MOTHR_DESIGN_EXPORT=menu\|html\|storybook`, `MOTHR_EXPORT_DIR=<dir>` | Design mode |

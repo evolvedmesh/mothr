@@ -383,7 +383,7 @@ impl Render for ChangesPanel {
         let pal = tokens::p(cx);
         let store = self.store.read(cx);
         let Some(session) = store.session(self.id) else { return div().into_any_element() };
-        let project = session.meta.project.clone();
+        let project = session.meta.cwd().to_path_buf();
         let mode = session.meta.permission_mode;
         let agent = session.meta.agent;
         let summary = self.summary;

@@ -169,7 +169,12 @@ private fun TopBar(model: AppModel, chat: ChatDetail?) {
                 } else {
                     StatusDot(s.status, 6.dp)
                     Text(
-                        listOf(s.statusLabel, s.projectName, chat.modelName ?: s.agent.shortName).joinToString(" · "),
+                        listOfNotNull(
+                            s.statusLabel,
+                            s.projectName,
+                            s.worktree?.let { if (it.removed) "worktree removed" else it.branch.removePrefix("mothr/") },
+                            chat.modelName ?: s.agent.shortName,
+                        ).joinToString(" · "),
                         style = type.caption.copy(color = pal.textFaint),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

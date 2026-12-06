@@ -407,11 +407,15 @@ impl Sidebar {
             "Waiting for you".into()
         } else if sub_running > 0 {
             format!("Orchestrating {sub_running} subagent{}", if sub_running == 1 { "" } else { "s" }).into()
+        } else if m.worktree.as_ref().is_some_and(|w| w.creating) {
+            "Creating worktree…".into()
         } else if working {
             "Working…".into()
         } else {
             format!("{} · {}", m.projects_label(), relative_time(m.updated_at)).into()
         };
+        // A chat in its own worktree says which branch, quietly, before where it is from.
+        let branch = super::worktree::live(m).map(|w| super::worktree::short_branch(&w.branch).to_string());
         h_flex()
             .id(ElementId::Name(format!("row-{id}").into()))
             .relative()
@@ -460,11 +464,16 @@ impl Sidebar {
                             .child(title),
                     )
                     .child(
-                        div()
+                        h_flex()
+                            .min_w_0()
+                            .gap(sz(4.))
+                            .items_center()
                             .text_size(sz(tokens::text::XS))
-                            .truncate()
                             .text_color(if needs { pal.warning } else if working { pal.brand } else { pal.text_faint })
-                            .child(sub),
+                            .when_some(branch.filter(|_| !needs && !working), |d, b| {
+                                d.child(icon("git-fork").size(sz(10.)).flex_none()).child(div().max_w(sz(96.)).flex_none().truncate().child(b)).child(div().flex_none().child("·"))
+                            })
+                            .child(div().min_w_0().truncate().child(sub)),
                     ),
             )
             .when(orchestrator, |d| {
@@ -529,11 +538,7 @@ impl Sidebar {
                     });
                 }))
                 .separator()
-                .item(PopupMenuItem::new("Delete").icon(icon("delete")).on_click(move |_, window, cx| {
-                    s3.update(cx, |s, cx| {
-                        s.dispatch(AppCommand::Delete { id }, window, cx);
-                    });
-                }))
+                .item(PopupMenuItem::new("Delete").icon(icon("delete")).on_click(move |_, window, cx| super::worktree::delete_chat(&s3, id, window, cx)))
             })
     }
 }

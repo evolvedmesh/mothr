@@ -28,6 +28,7 @@ pub mod tokens;
 pub mod usage;
 pub mod workspace;
 pub mod workspaces;
+pub mod worktree;
 
 pub fn init(cx: &mut gpui_kit::App) {
     picker::init(cx);

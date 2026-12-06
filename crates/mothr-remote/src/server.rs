@@ -41,6 +41,7 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/api/snapshot", get(snapshot))
         .route("/api/sessions/{id}", get(session))
+        .route("/api/sessions/{id}/worktree", get(worktree_status))
         .route("/api/projects", get(projects))
         .route("/api/projects/files", get(project_files))
         .route("/api/projects/file", get(project_file))
@@ -215,6 +216,12 @@ async fn session(State(st): State<AppState>, Path(id): Path<SessionId>) -> Respo
         )
             .into_response(),
     }
+}
+
+/// What removing a chat's worktree would lose (changes not committed, commits only it has).
+async fn worktree_status(State(st): State<AppState>, Path(id): Path<SessionId>) -> Response {
+    let hub = st.hub.clone();
+    browse(move || hub.worktree_status(id)).await
 }
 
 /// Serve a stored image (agent output or pasted screenshot) by file name. Only raster files
