@@ -985,9 +985,7 @@ pub fn entry_view(e: &Entry) -> EntryView {
             if let Some(c) = cost_usd {
                 parts.push(format!("${c:.3}"));
             }
-            if stop_reason != "end_turn" && !stop_reason.is_empty() {
-                parts.push(stop_reason.replace('_', " "));
-            }
+            parts.extend(mothr_core::session::stop_reason_label(stop_reason));
             EntryView::TurnEnd { id: id.clone(), summary: parts.join(" · ") }
         }
     }

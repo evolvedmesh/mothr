@@ -38,7 +38,7 @@ pub fn past_chats(transport: &Transport, agent: AgentKind) -> anyhow::Result<Vec
 }
 
 /// A title for display: one line, no Mothr notes, never empty.
-fn clean_title(raw: &str) -> String {
+pub(crate) fn clean_title(raw: &str) -> String {
     let t = raw.trim();
     // Chats started from Mothr send their notes ahead of the prompt; agents that title a chat
     // after its first prompt then show the note.

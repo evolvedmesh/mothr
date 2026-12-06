@@ -1569,7 +1569,7 @@ fn acp_kind(k: &str) -> ToolKind {
 }
 
 /// Told to the agent with a steering message that arrives after its turn was cut short.
-const STEER_NOTE: &str = "The next message was sent while you were still working on the previous request, which was paused only to deliver it. Carry on with that work unless the message changes it, and don't repeat steps that already finished.";
+const STEER_NOTE: &str = "[Mothr] The next message was sent while you were still working on the previous request, which was paused only to deliver it. Carry on with that work unless the message changes it, and don't repeat steps that already finished.";
 
 /// The line an agent prints when its turn is cancelled ("Info: Operation cancelled by user").
 fn is_cancel_notice(text: &str) -> bool {

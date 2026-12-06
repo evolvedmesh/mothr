@@ -617,6 +617,24 @@ async fn falls_back_to_next_port() {
     server.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_start_binds_the_exact_port_or_fails() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let settings = RemoteSettings { enabled: true, bind: "127.0.0.1".into(), port, token: mothr_remote::generate_token(), ..Default::default() };
+    let err = RemoteServer::start_with(FakeHub::new(), settings.clone(), |_| axum::Router::new()).await.err().expect("a busy port is an error");
+    assert!(err.to_string().contains(&format!("port {port}")) && err.to_string().contains("in use"), "{err}");
+    // Once its owner lets go (within the retry), the exact port is bound.
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        drop(taken);
+    });
+    let server = RemoteServer::start_with(FakeHub::new(), settings, |_| axum::Router::new()).await.unwrap();
+    release.join().unwrap();
+    assert_eq!(server.local_addr().port(), port);
+    server.stop().await;
+}
+
 #[tokio::test]
 async fn rejects_missing_token() {
     let settings = RemoteSettings {

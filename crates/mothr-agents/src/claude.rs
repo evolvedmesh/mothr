@@ -97,6 +97,9 @@ struct Driver {
     usage: ContextUsage,
     mode: PermissionMode,
     working: bool,
+    /// An interrupt is on its way to the running turn (Stop, or Send now): the error result the
+    /// CLI answers it with is a stop, not a failure.
+    stopping: bool,
     /// The CLI's own commands and skills; a library skill of the same name gives way to them.
     native: HashSet<String>,
     /// Claude Code's own session id (it changes when a resume forks the conversation).
@@ -234,6 +237,7 @@ pub async fn run(program: PathBuf, spec: SessionSpec, mut commands: mpsc::Unboun
         last_context: 0,
         usage: ContextUsage::default(),
         working: false,
+        stopping: false,
         native: HashSet::new(),
         session_id: None,
         title: None,
@@ -386,6 +390,7 @@ impl Driver {
                 self.pending_user.push_back((entry_id, sent));
                 if delivery == Delivery::Interrupt && self.working {
                     // Stop the running turn first; the CLI processes our message right after.
+                    self.stopping = true;
                     self.control(json!({"subtype": "interrupt"}), Pending::Other);
                 }
                 self.send(json!({
@@ -401,6 +406,7 @@ impl Driver {
                 self.set_working(true);
             }
             SessionCommand::Cancel => {
+                self.stopping |= self.working;
                 self.control(json!({"subtype": "interrupt"}), Pending::Other);
                 // Reject anything still waiting on the user so the turn can wind down.
                 let ids: Vec<EntryId> = self.incoming.keys().cloned().collect();
@@ -1085,14 +1091,14 @@ impl Driver {
             call.status = ToolStatus::Failed;
             self.out(&target, SessionEvent::Upsert { entry: Entry::Tool(call) });
         }
-        if v["is_error"].as_bool().unwrap_or(false) {
-            let msg = v["result"].as_str().or(v["error"].as_str()).unwrap_or("The turn ended with an error");
-            self.em.notice(NoticeLevel::Error, msg.to_string());
+        let (stop_reason, error) = turn_outcome(v, std::mem::take(&mut self.stopping));
+        if let Some(msg) = error {
+            self.em.notice(NoticeLevel::Error, msg);
         }
         self.em.emit(SessionEvent::Upsert {
             entry: Entry::TurnEnd {
                 id: new_entry_id(),
-                stop_reason: v["stop_reason"].as_str().or(v["subtype"].as_str()).unwrap_or("end_turn").to_string(),
+                stop_reason,
                 duration_ms: v["duration_ms"].as_u64().or(self.turn_started.map(|t| t.elapsed().as_millis() as u64)),
                 cost_usd: self.usage.cost_usd,
             },
@@ -1105,6 +1111,20 @@ impl Driver {
             self.title_due = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(5));
         }
     }
+}
+
+/// How a turn's `result` message ended it: the stop reason for the turn end, and the error to
+/// show. An error result with no message that answers an interrupt is the user's stop (the CLI
+/// reports it as `error_during_execution`, often with the reason `tool_use`), not a failure.
+fn turn_outcome(v: &Value, stopping: bool) -> (String, Option<String>) {
+    let is_error = v["is_error"].as_bool().unwrap_or(false);
+    let msg = v["result"].as_str().or(v["error"].as_str()).filter(|m| !m.trim().is_empty());
+    if is_error && stopping && msg.is_none() {
+        return ("cancelled".into(), None);
+    }
+    let reason = v["stop_reason"].as_str().or(v["subtype"].as_str()).unwrap_or("end_turn").to_string();
+    let error = is_error.then(|| msg.unwrap_or("The turn ended with an error").to_string());
+    (reason, error)
 }
 
 fn opt(id: &str, label: &str, kind: PermissionOptionKind) -> PermissionOption {
@@ -1235,4 +1255,29 @@ pub(crate) fn trace(line: &str) {
 pub(crate) fn parse_traced(line: &str) -> serde_json::Result<Value> {
     trace(line);
     serde_json::from_str(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_interrupted_turn_is_a_stop_not_an_error() {
+        let result = json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "stop_reason": "tool_use"});
+        assert_eq!(turn_outcome(&result, true), ("cancelled".to_string(), None));
+    }
+
+    #[test]
+    fn a_real_error_stays_an_error_even_after_a_stop() {
+        let result = json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "result": "API Error: 500"});
+        assert_eq!(turn_outcome(&result, true), ("error_during_execution".to_string(), Some("API Error: 500".to_string())));
+        let bare = json!({"type": "result", "subtype": "error_during_execution", "is_error": true});
+        assert_eq!(turn_outcome(&bare, false), ("error_during_execution".to_string(), Some("The turn ended with an error".to_string())));
+    }
+
+    #[test]
+    fn a_finished_turn_is_unchanged_by_a_late_stop() {
+        let result = json!({"type": "result", "subtype": "success", "is_error": false, "stop_reason": "end_turn"});
+        assert_eq!(turn_outcome(&result, true), ("end_turn".to_string(), None));
+    }
 }

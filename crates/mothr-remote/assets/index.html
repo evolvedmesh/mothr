@@ -1270,7 +1270,7 @@ function entryHTML(e, s) {
     case 'artifact': return wrap(artCard(e));
     case 'turn_end': {
       const parts = [];
-      parts.push(e.stop_reason && e.stop_reason !== 'end_turn' ? e.stop_reason.replace(/_/g, ' ') : 'Done');
+      parts.push(e.stop_reason === 'cancelled' ? 'Stopped' : e.stop_reason && e.stop_reason !== 'end_turn' ? e.stop_reason.replace(/_/g, ' ') : 'Done');
       if (e.duration_ms != null) parts.push(e.duration_ms >= 60000 ? `${Math.floor(e.duration_ms / 60000)}m ${Math.round((e.duration_ms % 60000) / 1000)}s` : `${(e.duration_ms / 1000).toFixed(1)}s`);
       if (e.cost_usd != null) parts.push('$' + e.cost_usd.toFixed(4));
       return wrap(`<div class="turn-end">${parts.map((p) => `<span>${esc(p)}</span>`).join('')}</div>`);

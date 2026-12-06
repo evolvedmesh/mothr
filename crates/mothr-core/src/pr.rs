@@ -274,9 +274,11 @@ impl PrDetails {
         self.threads.iter().filter(|t| !t.resolved)
     }
 
-    /// What the chat keeps of it.
+    /// What the chat keeps of it. A merged or closed pull request keeps no checks: they no
+    /// longer matter, and clients show its state instead.
     pub fn summary(&self) -> PullRequest {
-        PullRequest { number: self.number, url: self.url.clone(), state: self.state, checks: self.checks_state(), head: self.head.clone(), base: self.base.clone() }
+        let checks = if self.state.is_live() { self.checks_state() } else { ChecksState::None };
+        PullRequest { number: self.number, url: self.url.clone(), state: self.state, checks, head: self.head.clone(), base: self.base.clone() }
     }
 }
 
@@ -359,6 +361,28 @@ mod tests {
         assert_eq!(ChecksState::of(&[check(CheckState::Passing), check(CheckState::Pending)]), ChecksState::Pending);
         assert_eq!(ChecksState::of(&[check(CheckState::Passing), check(CheckState::Skipped)]), ChecksState::Passing);
         assert_eq!(ChecksState::of(&[check(CheckState::Pending), check(CheckState::Failing)]), ChecksState::Failing);
+    }
+
+    #[test]
+    fn a_finished_pull_request_keeps_no_checks() {
+        let mut d = PrDetails {
+            number: 1,
+            title: "t".into(),
+            url: "u".into(),
+            state: PrState::Open,
+            head: String::new(),
+            base: String::new(),
+            checks: vec![check(CheckState::Failing)],
+            review: ReviewDecision::None,
+            threads: vec![],
+            mergeable: Mergeable::default(),
+            merge_methods: vec![],
+        };
+        assert_eq!(d.summary().checks, ChecksState::Failing);
+        for state in [PrState::Merged, PrState::Closed] {
+            d.state = state;
+            assert_eq!(d.summary().checks, ChecksState::None);
+        }
     }
 
     #[test]

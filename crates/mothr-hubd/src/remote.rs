@@ -26,13 +26,25 @@ pub struct RemoteHost {
 }
 
 impl RemoteHost {
-    pub fn new(rt: Handle, hub: Arc<Hub>, started_at: DateTime<Utc>, quit: mpsc::UnboundedSender<Quit>) -> Self {
+    /// With `autostart` the server comes up if the settings say it is on.
+    pub fn new(rt: Handle, hub: Arc<Hub>, started_at: DateTime<Utc>, quit: mpsc::UnboundedSender<Quit>, autostart: bool) -> Self {
         let this = Self { rt, hub: hub.clone(), server: Default::default(), status: Default::default(), pairing: Default::default(), busy: Default::default(), started_at, quit };
         let settings = hub.settings().remote;
-        if settings.enabled {
+        if autostart && settings.enabled {
             this.start(settings);
         }
         this
+    }
+
+    /// Wait until the server has started (or failed to), and say why it failed.
+    pub async fn started(&self) -> Result<(), String> {
+        loop {
+            let state = self.state();
+            if !state.busy {
+                return state.status.error.map_or(Ok(()), Err);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
     }
 
     pub fn state(&self) -> RemoteState {
