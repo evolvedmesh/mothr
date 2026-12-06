@@ -79,8 +79,9 @@ fun PairScreen(model: AppModel) {
         Spacer(Modifier.height(10.dp))
         Text(
             (if (adding) "Your other computers stay connected. " else "Control the chats running on your computer from here. ") +
-                "On the desktop, open Settings → Remote, " +
-                "turn Remote on, then " + if (scan != null) "scan its QR code or copy the pairing link." else "copy the pairing link.",
+                "On the desktop, open Settings → Remote, turn Remote on, then " +
+                (if (scan != null) "scan its QR code or copy the pairing link. " else "copy the pairing link. ") +
+                "On a computer with only the hub, run mothr-hubd pair.",
             style = type.body.copy(color = pal.textMuted),
         )
         Spacer(Modifier.height(32.dp))

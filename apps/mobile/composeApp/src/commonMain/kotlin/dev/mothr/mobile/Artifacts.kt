@@ -240,6 +240,7 @@ fun DesignPreviewCard(chatId: String, model: AppModel) {
         Ico(Res.drawable.ic_chevron_right, tint = pal.textFaint, size = 16.dp)
     }
     if (open) Dialog(onDismissRequest = { open = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        DialogSystemBars(lightBackground = !pal.dark)
         val html by produceState<String?>(null, chatId) { value = model.designPage(chatId)?.bytes?.decodeToString() ?: "" }
         Column(Modifier.fillMaxSize().background(pal.bg).statusBarsPadding().navigationBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {

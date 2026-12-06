@@ -167,12 +167,10 @@ fun ChangesSheet(model: AppModel) {
                                 ChangeBadge(f.kind)
                                 Column(Modifier.weight(1f)) {
                                     Text(f.name, style = type.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(
-                                        listOfNotNull(f.folder.ifEmpty { null }, f.note()).joinToString(" · "),
-                                        style = type.caption.copy(color = pal.textFaint),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    // A file at the top of the repo has neither: one line, not an empty second.
+                                    listOfNotNull(f.folder.ifEmpty { null }, f.note()).joinToString(" · ").takeIf { it.isNotEmpty() }?.let {
+                                        Text(it, style = type.caption.copy(color = pal.textFaint), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
                                 ChangeCounts(f.added, f.removed)
                             }

@@ -11,6 +11,13 @@ expect fun rememberShareFile(): (name: String, mime: String, bytes: ByteArray) -
 @Composable
 expect fun rememberOpenUrl(): (url: String) -> Unit
 
+/**
+ * In a dialog's content: the system bars' icons for a page that is light ([lightBackground]) or
+ * dark. A dialog is a window of its own and doesn't follow the app's setting. Nothing outside one.
+ */
+@Composable
+expect fun DialogSystemBars(lightBackground: Boolean)
+
 /** A web page the agent made, shown in the platform's web view (scripts run, nothing else is reachable). */
 @Composable
 expect fun ArtifactWebView(html: String, modifier: Modifier)

@@ -68,7 +68,7 @@ class Computer internal constructor(
 
     internal var loop: Job? = null
 
-    /** Requests already seen (on screen or as a notification); each notifies at most once. */
+    /** Requests already notified about; each notifies at most once. */
     internal val seen = mutableSetOf<String>()
 
     /** Requests with a notification up. */
@@ -422,6 +422,8 @@ class AppModel(private val scope: CoroutineScope) {
         }
         // Leaving the app: whatever is typed gets saved now, not after the debounce.
         flushDraft()
+        // A request that came while the app was on screen and is still open notifies now.
+        computers.forEach { c -> scope.launch { refresh(c) } }
         if (!runInBackground) {
             disconnectAll()
             paused = true
@@ -707,6 +709,15 @@ class AppModel(private val scope: CoroutineScope) {
         val prDraft: PrDraftView?,
     )
 
+    /** Another paired computer has the same name as [computer] (two machines with one hostname). */
+    fun sharesName(computer: Computer): Boolean = computers.any { it !== computer && it.name.equals(computer.name, ignoreCase = true) }
+
+    /**
+     * What to call [computer] where only its name shows: with its address when [sharesName], first,
+     * since the name is the part they have in common and a long label is cut at its end.
+     */
+    fun nameOf(computer: Computer): String = if (sharesName(computer)) "${computer.address} · ${computer.name}" else computer.name
+
     private fun update(computer: Computer, conn: ConnectionInfo, items: List<Attention>) {
         computer.connection = conn
         conn.computer?.takeIf { it != computer.hostName }?.let {
@@ -727,8 +738,9 @@ class AppModel(private val scope: CoroutineScope) {
         val onScreen = foreground && computer === current
         val keys = items.mapTo(HashSet()) { it.key }
         for (a in items) {
-            if (computer.seen.add(a.key) && !onScreen) {
-                val source = NotificationSource(computer.id, computer.name.takeIf { computers.size > 1 })
+            // A request on screen is not "seen": if it is still open when the app goes away, it notifies then.
+            if (!onScreen && computer.seen.add(a.key)) {
+                val source = NotificationSource(computer.id, nameOf(computer).takeIf { computers.size > 1 })
                 background.show(a.copy(key = computer.notificationKey(a.key)), source)
                 computer.shown += a.key
             }
@@ -836,6 +848,12 @@ class AppModel(private val scope: CoroutineScope) {
     suspend fun uncommittedChanges(chatId: String): Result<dev.mothr.client.ChangesView> = load { chatUncommitted(chatId) }
 
     suspend fun changePatch(chatId: String, path: String): Result<dev.mothr.client.PatchView> = load { chatChangePatch(chatId, path) }
+
+    /** What removing the chat's worktree would lose, as a sentence; empty when nothing would be lost. */
+    suspend fun worktreeRisk(chatId: String): Result<String> = load { worktreeRisk(chatId) }
+
+    /** Remove the chat's worktree folder, and its branch too with [deleteBranch]. */
+    fun removeWorktree(chatId: String, deleteBranch: Boolean, force: Boolean) = act { removeWorktree(chatId, deleteBranch, force) }
 
     /** Run a client command off the main thread; failures become a toast. */
     fun act(onDone: (() -> Unit)? = null, block: MothrClient.() -> Unit) {

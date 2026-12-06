@@ -899,5 +899,7 @@ fn demo_changes(worktree: bool) -> GitChanges {
     let mut script = file("scripts/gen-routes.sh", GitFileStatus::Modified, 0, 0, "diff --git a/scripts/gen-routes.sh b/scripts/gen-routes.sh\nold mode 100644\nnew mode 100755\n");
     script.mode = Some(("100644".into(), "100755".into()));
     let removed = file("src/legacy.rs", GitFileStatus::Deleted, 0, 2, "diff --git a/src/legacy.rs b/src/legacy.rs\ndeleted file mode 100644\n--- a/src/legacy.rs\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-pub fn old() {}\n-pub fn older() {}\n");
-    GitChanges { against: if worktree { "main".into() } else { "HEAD".into() }, worktree, files: vec![edit, renamed, generated, picture, script, removed], omitted: 0 }
+    // A file at the top of the repo has no folder to show under its name.
+    let readme = file("README.md", GitFileStatus::Modified, 2, 0, "diff --git a/README.md b/README.md\nindex 3333333..4444444 100644\n--- a/README.md\n+++ b/README.md\n@@ -1,2 +1,4 @@\n # api\n+\n+Run `cargo run` to start the server.\n");
+    GitChanges { against: if worktree { "main".into() } else { "HEAD".into() }, worktree, files: vec![edit, renamed, generated, picture, script, removed, readme], omitted: 0 }
 }

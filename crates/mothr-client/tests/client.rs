@@ -74,6 +74,9 @@ impl HubApi for FakeHub {
     fn find_files(&self, _project: &std::path::Path, _query: &str, _limit: usize) -> anyhow::Result<Vec<FileHit>> {
         Ok(vec![FileHit { path: "src/ui/sidebar.rs".into(), indices: vec![7, 9, 10] }])
     }
+    fn worktree_status(&self, _id: SessionId) -> anyhow::Result<mothr_core::WorktreeStatus> {
+        Ok(mothr_core::WorktreeStatus { exists: true, uncommitted: 1, unmerged: 2 })
+    }
     fn chat_changes(&self, _id: SessionId, query: ChangesQuery<'_>) -> anyhow::Result<GitChanges> {
         let file = |path: &str, status, added, removed| GitFile {
             path: path.into(),
@@ -219,6 +222,10 @@ fn pairs_streams_and_sends_commands() {
     assert_eq!(patch.patch, "@@ -1 +1 @@\n-old\n+new");
     assert!(matches!(client.chat_change_patch(id.to_string(), "nope.rs".into()), Err(ClientError::Rejected { .. })));
     assert_eq!(client.chat_uncommitted(id.to_string()).unwrap().files.len(), 1);
+    // What removing the chat's worktree would lose, and removing it.
+    assert_eq!(client.worktree_risk(id.to_string()).unwrap(), "1 uncommitted file and 2 commits not merged or pushed");
+    client.remove_worktree(id.to_string(), true, false).unwrap();
+    assert!(matches!(hub.dispatched.lock().unwrap().last(), Some(AppCommand::RemoveWorktree { delete_branch: true, force: false, .. })));
     // A commit of some of the files.
     client.commit_changes(id.to_string(), "feat: some".into(), Some(vec!["src/lib.rs".into()])).unwrap();
     assert!(matches!(hub.dispatched.lock().unwrap().last(), Some(AppCommand::GitCommit { paths: Some(p), .. }) if p == &["src/lib.rs".to_string()]));
