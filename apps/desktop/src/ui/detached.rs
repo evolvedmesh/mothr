@@ -33,6 +33,10 @@ impl DetachedChat {
     fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chat = self.chat.clone();
         self._subs.push(cx.subscribe_in(&chat, window, |this, _, ev: &ChatEvent, window, cx| {
+            // The editor brings its own title bar.
+            if let ChatEvent::Editor = ev {
+                cx.notify();
+            }
             // Another chat from this one (a subagent, the orchestrator) takes this window's place.
             if let ChatEvent::Open(id) = ev {
                 this.id = *id;
@@ -61,7 +65,7 @@ impl Render for DetachedChat {
         let theme = cx.theme().clone();
         let _ = tokens::p(cx);
         let client_drawn = matches!(window.window_decorations(), Decorations::Client { .. });
-        let strip = cfg!(target_os = "macos") || client_drawn;
+        let strip = (cfg!(target_os = "macos") || client_drawn) && self.chat.read(cx).editor().is_none();
         div()
             .size_full()
             .flex()

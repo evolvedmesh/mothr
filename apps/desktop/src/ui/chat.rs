@@ -6,9 +6,10 @@ use super::commit_ref::{self, CommitRef};
 use super::git_graph::{GitGraph, GitGraphEvent};
 use super::terminal::{TerminalEvent, TerminalView, docked};
 use super::diff::{InlineDiffs, stat_label};
-use super::home::{mode_menu, mode_tip};
+use super::home::{EDITOR_KEYS, mode_menu, mode_tip};
 use super::kit::*;
 use super::options::{Pick, RunSettings, run_settings, settings_for};
+use super::prompt_editor::{EditorInfo, PromptEditor, PromptEditorEvent};
 use super::tokens;
 use super::{clip, theme::card};
 use crate::store::{Store, StoreEvent};
@@ -45,6 +46,8 @@ pub enum ChatEvent {
     ClosePane(SessionId),
     /// Move this chat to a window of its own.
     Detach(SessionId),
+    /// The full-screen prompt editor opened or closed.
+    Editor,
 }
 
 impl EventEmitter<ChatEvent> for ChatView {}
@@ -111,6 +114,11 @@ pub struct ChatView {
     /// A terminal in the chat's primary repo, created the first time it opens.
     terminal: Option<Entity<TerminalView>>,
     terminal_open: bool,
+    /// The full-screen Markdown editor, while the message is written there. It takes this view's
+    /// whole area; the composer's text and attachments stay the source, so closing loses nothing.
+    editor: Option<(Entity<PromptEditor>, Subscription)>,
+    /// Hosts that can't give the editor the window turn it off.
+    editor_allowed: bool,
     /// The composer placeholder currently set (it explains Enter, which depends on the state),
     /// as (a turn is running, the chat has ended).
     placeholder_state: Option<(bool, bool)>,
@@ -172,6 +180,7 @@ impl ChatView {
                     if this.follow {
                         this.scroll.scroll_to_bottom();
                     }
+                    this.push_info(cx);
                     cx.notify();
                 }
             }),
@@ -206,6 +215,8 @@ impl ChatView {
             agents_open: false,
             terminal: None,
             terminal_open: false,
+            editor: None,
+            editor_allowed: true,
             placeholder_state: None,
             change_summary: (0, ChangeSummary::default()),
             _subs: subs,
@@ -247,6 +258,102 @@ impl ChatView {
     /// Whether the composer (or anything in the chat's input) has the keyboard.
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
         self.input.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    /// The full-screen editor, while it's open.
+    pub fn editor(&self) -> Option<Entity<PromptEditor>> {
+        self.editor.as_ref().map(|(e, _)| e.clone())
+    }
+
+    /// Turn the full-screen editor off (a host with no room for it).
+    pub fn disallow_editor(&mut self) {
+        self.editor_allowed = false;
+    }
+
+    /// Whether this chat's composer takes a message: not a subagent, which runs on its own.
+    fn can_write(&self, cx: &App) -> bool {
+        self.editor_allowed && self.store.read(cx).session(self.id).is_some_and(|s| !s.meta.is_subagent())
+    }
+
+    fn editor_info(&self, cx: &App) -> EditorInfo {
+        let Some(s) = self.store.read(cx).session(self.id) else { return EditorInfo::default() };
+        let m = &s.meta;
+        let running = self.is_busy(cx) && self.editing.is_none();
+        let place = if m.general { "General".to_string() } else { m.project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() };
+        let title = if self.editing.is_some() { "Editing a message".to_string() } else { m.title.clone() };
+        EditorInfo {
+            agent: Some(m.agent),
+            title,
+            place,
+            attachments: self.attachments.len() + self.commit_refs.len(),
+            running,
+            steer: m.agent.supports_steering(),
+            ..Default::default()
+        }
+    }
+
+    fn push_info(&self, cx: &mut Context<Self>) {
+        if let Some((e, _)) = &self.editor {
+            let info = self.editor_info(cx);
+            e.update(cx, |e, cx| e.set_info(info, cx));
+        }
+    }
+
+    /// Write the message in the full-screen Markdown editor. Sending from there goes the way
+    /// Enter, Queue and Send now do in the composer.
+    pub fn open_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.is_none() {
+            if !self.can_write(cx) {
+                return;
+            }
+            let text = self.input.read(cx).value().to_string();
+            let info = self.editor_info(cx);
+            let editor = cx.new(|cx| PromptEditor::new(&text, info, window, cx));
+            let sub = cx.subscribe_in(&editor, window, |this, editor, ev: &PromptEditorEvent, window, cx| match ev {
+                PromptEditorEvent::Changed => {
+                    // The composer holds the same text, so nothing is lost wherever the editor ends.
+                    let text = editor.read(cx).text(cx);
+                    this.input.update(cx, |i, cx| i.set_value(text, window, cx));
+                }
+                PromptEditorEvent::Close => this.close_editor(window, cx),
+                PromptEditorEvent::Send => {
+                    let delivery = this.enter_delivery(cx);
+                    this.send_from_editor(delivery, window, cx)
+                }
+                PromptEditorEvent::Queue => this.send_from_editor(Delivery::Normal, window, cx),
+                PromptEditorEvent::SendNow => this.send_from_editor(Delivery::Interrupt, window, cx),
+                // Only a new chat's draft is deleted.
+                PromptEditorEvent::Delete => {}
+            });
+            self.editor = Some((editor, sub));
+            cx.emit(ChatEvent::Editor);
+        }
+        if let Some((e, _)) = &self.editor {
+            let e = e.clone();
+            window.defer(cx, move |window, cx| e.update(cx, |e, cx| e.focus(window, cx)));
+        }
+        cx.notify();
+    }
+
+    pub fn close_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((e, _)) = self.editor.take() else { return };
+        let text = e.read(cx).text(cx);
+        self.input.update(cx, |i, cx| {
+            i.set_value(text, window, cx);
+            i.focus(window, cx);
+        });
+        cx.emit(ChatEvent::Editor);
+        cx.notify();
+    }
+
+    /// Send what the editor holds (with the composer's attachments) and go back to the chat.
+    fn send_from_editor(&mut self, delivery: Delivery, window: &mut Window, cx: &mut Context<Self>) {
+        let empty = self.editor.as_ref().is_none_or(|(e, _)| e.read(cx).text(cx).trim().is_empty()) && self.attachments.is_empty() && self.commit_refs.is_empty();
+        if empty {
+            return;
+        }
+        self.close_editor(window, cx);
+        self.send(delivery, window, cx);
     }
 
     /// This chat is shown in a side pane, with a button to close it.
@@ -488,6 +595,11 @@ impl ChatView {
             return;
         }
         let k = &ev.keystroke;
+        if k.key == "e" && k.modifiers.secondary(cx) && k.modifiers.shift && !k.modifiers.alt {
+            self.open_editor(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if k.key == "v" && k.modifiers.secondary(cx) && !k.modifiers.shift && !k.modifiers.alt {
             // A pasted screenshot / copied file becomes an attachment; text falls through to the box.
             let pasted = clip::attachments_from_clipboard(cx);
@@ -2039,6 +2151,18 @@ impl ChatView {
                                     .tooltip("Attach files or images (drop or paste them too)")
                                     .on_click(cx.listener(|this, _, window, cx| this.attach(window, cx))),
                             )
+                            // Offered once there's something to write on: the full-screen editor.
+                            .when(self.editor_allowed && !self.input.read(cx).value().trim().is_empty(), |d| {
+                                d.child(appear(
+                                    "chat-editor-in",
+                                    Button::new("chat-editor")
+                                        .ghost()
+                                        .icon(icon("maximize-2"))
+                                        .when(!compact, |b| b.label("Editor"))
+                                        .tooltip(format!("Write it in the full-screen Markdown editor  ({EDITOR_KEYS})"))
+                                        .on_click(cx.listener(|this, _, window, cx| this.open_editor(window, cx))),
+                                ))
+                            })
                             .child(mode_menu("chat-mode", agent, modes, mode, Some(mode_tip(agent, mode)), weak, |this: &mut ChatView, m, window, cx| {
                                 this.dispatch(SessionCommand::SetMode { mode: m }, window, cx);
                             }))
@@ -2117,6 +2241,9 @@ impl ChatView {
 
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(editor) = self.editor() {
+            return div().size_full().child(editor).into_any_element();
+        }
         // Only the recent tail is built each frame: a long agent run has thousands of entries and
         // laying all of them out (and cloning them) on every streamed token made the app crawl.
         let (s, hidden) = {

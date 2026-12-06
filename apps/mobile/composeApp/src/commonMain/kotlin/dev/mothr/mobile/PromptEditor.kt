@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -52,8 +53,10 @@ import dev.mothr.mobile.resources.ic_trash
 import kotlinx.coroutines.delay
 
 /**
- * The new chat's prompt, full screen: room to write a long Markdown prompt, and a preview set
- * like the chat will show it. It edits the same text and draft as the new-chat screen.
+ * A prompt, full screen: room to write a long Markdown message, and a preview set like the chat
+ * will show it. For a new chat it edits the same text and draft as the new-chat screen; for a
+ * running chat ([draft] false) it edits the composer's text, which isn't saved, and [actions]
+ * adds that chat's other ways to send.
  */
 @Composable
 fun PromptEditor(
@@ -68,6 +71,9 @@ fun PromptEditor(
     autoFocus: Boolean,
     onClose: () -> Unit,
     onSend: () -> Unit,
+    draft: Boolean = true,
+    title: String? = null,
+    actions: @Composable RowScope.() -> Unit = {},
 ) {
     var preview by remember { mutableStateOf(false) }
     // Opened while typing: keep typing. Opened from the list: read first, the keyboard waits.
@@ -93,16 +99,19 @@ fun PromptEditor(
             IconBtn(Res.drawable.ic_arrow_left, tint = pal.text, onClick = onClose)
             agent?.let { AgentAvatar(it, 28.dp) }
             Column(Modifier.weight(1f)) {
-                Text(agent?.shortName ?: "Draft", style = type.heading, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title ?: agent?.shortName ?: "Draft", style = type.heading, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (place.isNotEmpty()) {
                     Text(place, style = type.caption.copy(color = pal.textFaint), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            IconBtn(Res.drawable.ic_trash) {
-                focusManager.clearFocus()
-                val id = model.draftId
-                if (id != null) model.deleteDraft(id) else model.showNewChat = false
+            if (draft) {
+                IconBtn(Res.drawable.ic_trash) {
+                    focusManager.clearFocus()
+                    val id = model.draftId
+                    if (id != null) model.deleteDraft(id) else model.showNewChat = false
+                }
             }
+            actions()
             Box(
                 Modifier.size(40.dp).clip(Radius.full).background(if (canSend) pal.text else pal.surfaceHover)
                     .tap(enabled = canSend, shape = Radius.full, onClick = onSend),
@@ -164,16 +173,18 @@ fun PromptEditor(
                 Text(counts(field.text), style = type.caption.copy(color = pal.textFaint), maxLines = 1)
                 if (attachments > 0) Text(attachmentsLabel(attachments), style = type.caption.copy(color = pal.textFaint), maxLines = 1)
             }
-            Spacer(Modifier.width(16.dp))
-            val (status, failed) = saveStatus(model, field.text)
-            Text(
-                status,
-                style = type.caption.copy(color = if (failed) pal.warning else pal.textFaint),
-                textAlign = TextAlign.End,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            if (draft) {
+                Spacer(Modifier.width(16.dp))
+                val (status, failed) = saveStatus(model, field.text)
+                Text(
+                    status,
+                    style = type.caption.copy(color = if (failed) pal.warning else pal.textFaint),
+                    textAlign = TextAlign.End,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
     }
 }

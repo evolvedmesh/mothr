@@ -193,7 +193,10 @@ background so they're ready to install.
     the same drafts.
   - **Prompt editor:** once you start typing a new chat, *Editor* (Ctrl+Shift+E) opens the
     prompt full screen as Markdown, with a live preview beside it (Split) or instead of it.
-    Ctrl+Enter sends, Esc goes back to the box.
+    Ctrl+Enter sends, Esc goes back to the box. The composer of any chat has it too, with the
+    same text and attachments: while the agent works, Ctrl+Enter steers (or queues, where the
+    agent can't steer), Ctrl+Shift+Enter queues and Alt+Enter sends now. The web client's
+    expand button and the phone's expand button open the same kind of full-screen editor.
   - **Steer:** Claude Code takes the message into the running turn and reads it at its next
     step. ACP agents (Copilot, Codex, OpenCode, Hermes) have no mid-turn input, so Mothr waits
     until no tool call is running, pauses the turn and sends the message in the same breath: the
@@ -411,6 +414,7 @@ background so they're ready to install.
 | `Ctrl+P` / `Ctrl+K`     | Find repo               |
 | `Ctrl+B`                | Toggle sidebar          |
 | `Ctrl+L`                | Focus composer          |
+| `Ctrl+Shift+E`          | Full-screen prompt editor (new chat or chat composer) |
 | `Ctrl+,`                | Settings                |
 | `Ctrl+\`                | Open a chat beside this one (chat switcher) |
 | `Ctrl+]` / `Ctrl+[`     | Next / previous pane (`⌘⌥]` / `⌘⌥[` on macOS) |
@@ -542,7 +546,7 @@ The workflows' headers list the secrets they need; the `release` skill has the d
   `MOTHR_DIFF_MODE=split` starts the panel in split view.
 - `MOTHR_TRACE=<file>`: append every agent's raw protocol lines (Claude Code and ACP) to a file.
 - `MOTHR_PREFILL=<text>`: type text into the open chat's composer at startup.
-  `MOTHR_OPEN=editor` then opens it in the prompt editor (`MOTHR_EDITOR_LAYOUT=split|preview`),
+  `MOTHR_OPEN=editor` then opens it in the prompt editor (of the open chat, or the new chat) (`MOTHR_EDITOR_LAYOUT=split|preview`),
   and `MOTHR_OPEN=discard` deletes it, to show the undo toast.
 - `MOTHR_DEV_PROMPT="<agent_id>|<mode>|<model>|<chat|design|worktree>|<prompt>"`: start a real chat in
   the current directory (`worktree`: in a worktree of it). `MOTHR_OPEN=newchat` opens the new-chat box on it.
