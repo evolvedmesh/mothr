@@ -427,7 +427,9 @@ background so they're ready to install.
   chat is done, when no app is connected and Remote is off. Settings → Background hub has
   "Keep chats running after Mothr closes" (turn it off and quitting stops everything, as closing
   an app does), the hub's start time and work, **Stop background chats** and **Restart hub**. Its
-  log is `hub.log` in the data folder. One hub runs per `MOTHR_HOME`.
+  log is `hub.log` in the data folder. One hub runs per `MOTHR_HOME`. On Linux with a systemd user
+  manager the hub runs as its own user unit (`mothr-hubd-<id>`), so closing the app, or stopping
+  the scope your launcher put it in, leaves it alone.
 - **Run chats on another computer.** The window stays here; the agents run on a dev box, a
   server or a VM. Open the computer switcher in the sidebar's footer, choose **Add computer…**
   and pick one of two ways:

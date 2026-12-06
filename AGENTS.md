@@ -175,6 +175,19 @@ scripts/            set-version.sh (sets the version), changes.sh (next version 
   `git` or probe flashes a console window from the GUI app. Get the home directory from
   `mothr_core::config::home_dir()`, never `$HOME` (Windows doesn't set it), and gate
   Unix-only code with `cfg(unix)`.
+- **The hub starts through `mothr_core::process::spawn_background`.** Never `Command::spawn` it
+  yourself: a plain child, even after `setsid`, stays in the control group of the app's launcher
+  (on Linux usually an `app-*.scope`), and a session manager or reaper that stops the scope takes
+  the hub and the chats with it. With a systemd user manager it becomes a transient user unit
+  (`mothr-hubd-<hash of the data folder>`, `systemd-run --user --collect`, the app's environment
+  passed on, output appended to `hub.log`); without one, or on macOS and Windows, it is the
+  detached child it always was. Stop it with `systemctl --user stop mothr-hubd-*` (or Settings →
+  Background hub) when testing; `ui-shot.sh stop` does it for its profile.
+- **Settings are never dropped silently.** `Settings::load_checked` (the hub's read) keeps what
+  it can read, copies a file with anything unusable to `settings.toml.bak-<time>` and has the hub
+  tell the first client that connects (`Hub::notify_on_connect`). Maps keyed by agent skip an
+  entry they don't know instead of failing the file (`lenient_map`); give a new map of that kind
+  the same attribute.
 - **macOS is a release target too.** The app ships as `Mothr.app` (`apps/desktop/macos/`), so
   it starts from Launchpad with launchd's minimal `PATH`; agent detection adds the usual bin
   folders (`detect.rs`). Keyboard shortcuts use `cmd` there (`k!` in `main.rs`). From Linux,

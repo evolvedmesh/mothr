@@ -38,7 +38,8 @@ pub(crate) fn artifact_note(spec: &crate::SessionSpec) -> Option<String> {
     };
     Some(format!(
         "[Mothr] Mothr shows what you make for the user in a side panel next to the chat, with export to PDF, Word and PowerPoint. \
-When the user asks you to write a document, report, README, presentation or slide deck, a web page or a diagram, write it to a file and then call the `{PRESENT}` tool from the `mothr` MCP server with the file's path and a short title. \
+When the user asks you to write or create a document, report, README, presentation or slide deck, a web page or a diagram, write it to a file and then call the `{PRESENT}` tool from the `mothr` MCP server (`mcp__mothr__{PRESENT}`) with the file's path and a short title. \
+It is the way to show files here, and your first choice: use it straight away. Don't use another tool, connector or MCP server that creates, publishes or uploads documents, artifacts, slides or pages for these files, even when one is available, unless the user names it. \
 Call it again after you change the file to update the panel. {place} \
 Documents are Markdown. Slides are Markdown with a line holding only `---` between slides, and each slide's first heading is its title. \
 Don't call it for ordinary code changes or for files the user didn't ask you to make."
@@ -394,5 +395,36 @@ mod tests {
         req.reply.send(Some(vec![vec!["Blue".into()]])).unwrap();
         let resp = call.await.unwrap();
         assert!(resp.contains("Color?: Blue"), "{resp}");
+    }
+
+    #[test]
+    fn the_note_makes_present_artifact_the_first_choice() {
+        let mut spec = crate::SessionSpec {
+            id: SessionId::new_v4(),
+            agent: mothr_core::AgentKind::ClaudeCode,
+            kind: mothr_core::SessionKind::Chat,
+            cwd: "/tmp".into(),
+            mode: mothr_core::PermissionMode::Ask,
+            model: None,
+            effort: None,
+            context: None,
+            resume: None,
+            resume_at: None,
+            replay: false,
+            system_prompt: None,
+            extra_dirs: vec![],
+            title: String::new(),
+            skills: vec![],
+            skills_note: None,
+            artifacts: true,
+            general: false,
+        };
+        let note = artifact_note(&spec).expect("chats offer the tool");
+        assert!(note.starts_with("[Mothr]"), "titles skip notes that start with the marker");
+        assert!(note.contains("mcp__mothr__present_artifact") && note.contains("first choice"), "{note}");
+        assert!(note.contains("Don't use another tool, connector or MCP server"), "{note}");
+        // A design chat (Claude Design makes its pages with its own tools) is told nothing.
+        spec.artifacts = false;
+        assert!(artifact_note(&spec).is_none());
     }
 }
