@@ -968,11 +968,14 @@ nav a:hover{background:var(--muted);color:var(--text)}
 nav a.on{background:var(--muted);color:var(--text);font-weight:500;box-shadow:inset 2.5px 0 0 var(--accent)}
 nav a small{color:var(--faint);font-size:11.5px}
 nav .foot{margin-top:auto;padding:16px 10px 0;font-size:11.5px;color:var(--faint)}
+nav .navlist{display:flex;flex-direction:column;gap:2px;flex:1;min-height:0}
+nav .menu{display:none}
 main{flex:1;min-width:0;overflow:auto;background:var(--canvas)}
 .page{display:none}
 .page.on{display:block}
-.bar{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:12px;padding:12px 24px;background:var(--bg);border-bottom:1px solid var(--border)}
-.bar h1{font-size:15px;font-weight:600;margin:0}
+/* Margins, not `gap`: the phone's web view may be too old for flex gaps, and the title ran into its size. */
+.bar{position:sticky;top:0;z-index:2;display:flex;align-items:center;padding:12px 24px;background:var(--bg);border-bottom:1px solid var(--border)}
+.bar h1{font-size:15px;font-weight:600;margin:0 12px 0 0}
 .bar .dim{color:var(--faint);font-size:12.5px}
 .bar .grow{flex:1}
 .zoom{display:flex;gap:2px;padding:3px;border-radius:9px;background:var(--muted)}
@@ -985,12 +988,34 @@ main{flex:1;min-width:0;overflow:auto;background:var(--canvas)}
 .overview a span{font-size:13px;font-weight:500}
 .overview a small{color:var(--faint);font-weight:400;margin-left:6px}
 .empty{color:var(--muted-text);padding:32px}
+@media (max-width:720px){
+body{flex-direction:column}
+nav{width:auto;flex:none;border-right:0;border-bottom:1px solid var(--border);padding:0;overflow:visible;gap:0}
+nav .navbar{display:flex;align-items:center;gap:12px;padding:10px 14px}
+nav .navbar .title{flex:1;min-width:0;padding:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+nav .sub{display:none}
+nav .menu{display:block;flex:none;border:1px solid var(--border);background:var(--muted);color:var(--text);font:inherit;font-size:13px;padding:6px 12px;border-radius:8px;cursor:pointer}
+nav .navlist{display:none;flex:none;max-height:60vh;overflow-y:auto;padding:4px 10px 12px;border-top:1px solid var(--border)}
+body.menu nav .navlist{display:flex}
+nav .foot{margin-top:0;padding-top:12px}
+.bar{padding:6px 14px;flex-wrap:wrap}
+.bar h1,.bar .dim,.bar .zoom{margin-top:4px;margin-bottom:4px}
+.stage{padding:16px}
+.overview{padding:16px;gap:24px}
+.empty{padding:16px}
+.ds{padding:16px;gap:28px}
+}
 "#;
 
 const VIEWER_JS: &str = r#"
 (function(){
   var pages=[].slice.call(document.querySelectorAll('.page'));
   var links=[].slice.call(document.querySelectorAll('nav a[data-page]'));
+  var menu=document.querySelector('nav .menu');
+  menu.addEventListener('click',function(){
+    var on=document.body.classList.toggle('menu');
+    menu.setAttribute('aria-expanded',on?'true':'false');
+  });
   function fit(page){
     var wrap=page.querySelector('[data-zoom]'); if(!wrap) return;
     var mode=wrap.getAttribute('data-mode')||'fit';
@@ -998,7 +1023,8 @@ const VIEWER_JS: &str = r#"
     if(mode==='fit'){
       var main=document.querySelector('main');
       var w=+wrap.getAttribute('data-w'), h=+wrap.getAttribute('data-h');
-      z=Math.min(1,(main.clientWidth-80)/w,(main.clientHeight-140)/h);
+      var pad=window.innerWidth<=720?32:80;
+      z=Math.min(1,(main.clientWidth-pad)/w,(main.clientHeight-140)/h);
       z=Math.max(z,0.2);
     } else { z=+mode; }
     wrap.style.zoom=z;
@@ -1010,9 +1036,12 @@ const VIEWER_JS: &str = r#"
     pages.forEach(function(p){p.classList.toggle('on',p===page)});
     links.forEach(function(a){a.classList.toggle('on',a.getAttribute('data-page')===page.id)});
     document.querySelector('main').scrollTop=0;
+    document.body.classList.remove('menu');
+    menu.setAttribute('aria-expanded','false');
     fit(page);
   }
   document.addEventListener('click',function(e){
+    if(e.target.closest('nav a')){document.body.classList.remove('menu');menu.setAttribute('aria-expanded','false');}
     var b=e.target.closest('.zoom button'); if(!b) return;
     var page=b.closest('.page'); page.querySelector('[data-zoom]').setAttribute('data-mode',b.getAttribute('data-z')); fit(page);
   });
@@ -1034,8 +1063,13 @@ pub fn export_html(doc: &DesignDoc, title: &str, assets: &ExportAssets) -> Strin
         .map(|(i, s)| (format!("screen-{}-{}", i + 1, slug(&s.name)), r.screen_html(s)))
         .collect();
 
+    // On a narrow screen the bar (title and Menu button) stays and the list folds away.
     let mut nav = String::new();
-    let _ = write!(nav, "<div class=\"title\">{}</div><div class=\"sub\">Design export</div>", esc(&title));
+    let _ = write!(
+        nav,
+        "<div class=\"navbar\"><div class=\"title\">{}</div><button class=\"menu\" type=\"button\" aria-expanded=\"false\" aria-controls=\"navlist\">Menu</button></div><div class=\"sub\">Design export</div><div class=\"navlist\" id=\"navlist\">",
+        esc(&title)
+    );
     if screens.len() > 1 {
         let _ = write!(nav, "<a href=\"#overview\" data-page=\"overview\">All screens<small>{}</small></a>", screens.len());
     }
@@ -1047,7 +1081,7 @@ pub fn export_html(doc: &DesignDoc, title: &str, assets: &ExportAssets) -> Strin
             let _ = write!(nav, "<a href=\"#{id}\" data-page=\"{id}\">{}<small>{w:.0}×{h:.0}</small></a>", esc(&s.name));
         }
     }
-    nav.push_str("<div class=\"foot\">Made with Mothr</div>");
+    nav.push_str("<div class=\"foot\">Made with Mothr</div></div>");
 
     let mut pages = String::new();
     if screens.len() > 1 {
@@ -1142,7 +1176,13 @@ pub fn export_storybook(doc: &DesignDoc, title: &str, assets: &ExportAssets, out
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(&path, data)?;
+        // A running Storybook watches these files: leave unchanged ones alone, and swap changed
+        // ones in whole, so it never reads one half written.
+        if std::fs::read(&path).map_or(true, |old| old != data) {
+            let part = path.with_extension("part");
+            std::fs::write(&part, data)?;
+            std::fs::rename(&part, &path)?;
+        }
         written.push(PathBuf::from(rel));
         Ok(())
     };
@@ -1167,7 +1207,7 @@ pub fn export_storybook(doc: &DesignDoc, title: &str, assets: &ExportAssets, out
     write(".gitignore", b"node_modules/\nstorybook-static/\n")?;
     write(
         ".storybook/main.js",
-        b"/** Generated by Mothr. */\nexport default {\n  framework: '@storybook/html-vite',\n  stories: ['../stories/**/*.stories.js'],\n};\n",
+        b"/** Generated by Mothr. */\nexport default {\n  framework: '@storybook/html-vite',\n  stories: ['../stories/**/*.stories.js'],\n  core: { disableTelemetry: true, disableWhatsNewNotifications: true },\n  features: { sidebarOnboardingChecklist: false },\n};\n",
     )?;
     write(
         ".storybook/manager.js",
@@ -1270,7 +1310,25 @@ pub fn export_storybook(doc: &DesignDoc, title: &str, assets: &ExportAssets, out
         "# {title}\n\nA Storybook of the **{title}** design: its tokens, every component variant and every screen.\nExported from [Mothr](https://github.com/evolvedmesh/mothr) Design mode; the stories are\npre-rendered HTML, so they match the in-app canvas.\n\n## View it\n\n- **Static build:** if `storybook-static/` exists, host that folder anywhere (GitHub Pages,\n  Netlify, an S3 bucket) or serve it locally, e.g. `npx serve storybook-static`.\n- **Build it:** `npm install && npm run build-storybook` (or `bun install && bun run build-storybook`).\n- **Develop:** `npm run storybook`, then open http://localhost:6006.\n\n## Layout\n\n- `stories/DesignSystem.stories.js` — color, typography, spacing, radii and elevation tokens\n- `stories/components/*.stories.js` — one file per component, one story per variant\n- `stories/Screens.stories.js` — one story per screen\n- `.storybook/fonts/` — fonts the design uses (Geist is SIL OFL licensed)\n\nRe-export from Mothr after changing the design; this folder is generated.\n"
     );
     write("README.md", readme.as_bytes())?;
+    // Stories of components and screens that are gone from the design.
+    for old in stale_stories(&out_dir.join("stories"), &written, out_dir) {
+        let _ = std::fs::remove_file(old);
+    }
     Ok(written)
+}
+
+/// The story files under `dir` that an export didn't write.
+fn stale_stories(dir: &Path, written: &[PathBuf], root: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(stale_stories(&path, written, root));
+        } else if path.to_string_lossy().ends_with(".stories.js") && path.strip_prefix(root).is_ok_and(|rel| !written.iter().any(|w| w == rel)) {
+            found.push(path);
+        }
+    }
+    found
 }
 
 /// How a Storybook project can be built on this machine.
@@ -1437,6 +1495,20 @@ mod tests {
     }
 
     #[test]
+    fn the_page_folds_its_menu_on_a_narrow_screen() {
+        let html = export_html(&doc(), "fallback", &assets());
+        // The sidebar's list sits under a bar with a Menu button; a media query turns the
+        // sidebar into that top bar, and the script opens and closes the list.
+        assert!(html.contains("<button class=\"menu\""));
+        assert!(html.contains("<div class=\"navlist\" id=\"navlist\">"));
+        assert!(html.contains("@media (max-width:720px)"));
+        assert!(html.contains("body.menu nav .navlist{display:flex}"));
+        assert!(html.contains("classList.toggle('menu')"));
+        // The Design system link is in the list, and the list is closed properly.
+        assert!(html.contains("data-page=\"system\"") && html.contains("Made with Mothr</div></div></nav>"));
+    }
+
+    #[test]
     fn storybook_project() {
         let d = doc();
         let dir = std::env::temp_dir().join(format!("mothr-sb-test-{}", std::process::id()));
@@ -1452,6 +1524,13 @@ mod tests {
         assert!(screens.contains("export const Home"));
         let pkg: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("package.json")).unwrap()).unwrap();
         assert_eq!(pkg["name"], "acme");
+        // A component that leaves the design leaves the Storybook too; unchanged files stay as they are.
+        let mut d2 = d.clone();
+        d2.system.as_mut().unwrap().components.remove(1);
+        let before = std::fs::metadata(dir.join("stories/components/button-primary.stories.js")).unwrap().modified().unwrap();
+        export_storybook(&d2, "x", &assets(), &dir).unwrap();
+        assert!(!dir.join("stories/components/card.stories.js").exists());
+        assert_eq!(std::fs::metadata(dir.join("stories/components/button-primary.stories.js")).unwrap().modified().unwrap(), before);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

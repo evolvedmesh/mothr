@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 # Package a macOS build of Mothr for a release:
 #
-#   apps/desktop/macos/bundle.sh <version> <arch> <mothr binary> [out dir]
+#   [WEBVIEW_BINARY=<mothr-webview binary>] apps/desktop/macos/bundle.sh <version> <arch> <mothr binary> [out dir]
+#
+# The background hub's program, mothr-hubd, is taken from the folder of <mothr binary> and goes
+# next to it in the bundle.
+#
+# WEBVIEW_BINARY is the helper window (crates/mothr-webview, built with --features window) for
+# the Design studio; it goes next to the main executable and is signed with the bundle. Without
+# it the app still works and opens pages in the browser.
 #
 # <arch> is arm64 (Apple silicon) or x64 (Intel). Writes, in <out dir> (default .):
 #   mothr_<version>_macos_<arch>.tar.gz   one folder mothr_<version>_macos_<arch>/ with Mothr.app;
@@ -31,6 +38,13 @@ trap 'rm -rf "$work"' EXIT
 app="$work/$name/Mothr.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/licenses"
 install -m 755 "$binary" "$app/Contents/MacOS/mothr"
+hub="$(dirname "$binary")/mothr-hubd"
+[ -f "$hub" ] || { echo "no mothr-hubd next to $binary" >&2; exit 2; }
+install -m 755 "$hub" "$app/Contents/MacOS/mothr-hubd"
+# The helper sits next to the main executable, where the app looks for it.
+if [ -n "${WEBVIEW_BINARY:-}" ]; then
+    install -m 755 "$WEBVIEW_BINARY" "$app/Contents/MacOS/mothr-webview"
+fi
 sed "s/@VERSION@/$version/g" "$here/Info.plist" > "$app/Contents/Info.plist"
 printf 'APPL????' > "$app/Contents/PkgInfo"
 install -m 644 "$here/Mothr.icns" "$app/Contents/Resources/Mothr.icns"
@@ -42,6 +56,10 @@ if command -v plutil >/dev/null; then
     plutil -lint "$app/Contents/Info.plist"
 fi
 if command -v codesign >/dev/null; then
+    # Nested executables first, then the bundle, which seals them.
+    if [ -x "$app/Contents/MacOS/mothr-webview" ]; then
+        codesign --force --sign - --timestamp=none "$app/Contents/MacOS/mothr-webview"
+    fi
     codesign --force --sign - --timestamp=none "$app"
     codesign --verify --strict --verbose=2 "$app"
 fi

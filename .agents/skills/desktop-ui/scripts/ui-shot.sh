@@ -13,11 +13,13 @@
 # VAR=value pairs are passed to Mothr, e.g. MOTHR_OPEN=settings or MOTHR_PREFILL=hello.
 # Env knobs: UI_SHOT_SIZE=1440x900, UI_SHOT_WAIT=6 (seconds before a one-shot capture),
 # UI_SHOT_BIN=<binary> (default target/debug/mothr, built first), UI_SHOT_NO_BUILD=1,
+# UI_SHOT_STATE=<file> (several runs side by side each need their own),
+# UI_SHOT_HOME=<dir> (use and keep this profile instead of a throwaway one: to reopen it),
 # UI_SHOT_SETTINGS=<settings.toml> seeds the profile (e.g. `theme = "light"`, `project_roots = []`).
 set -euo pipefail
 
 root="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
-state="${XDG_RUNTIME_DIR:-/tmp}/mothr-ui-shot.state"
+state="${UI_SHOT_STATE:-${XDG_RUNTIME_DIR:-/tmp}/mothr-ui-shot.state}"
 size="${UI_SHOT_SIZE:-1440x900}"
 w="${size%x*}" h="${size#*x}"
 bin="${UI_SHOT_BIN:-$root/target/debug/mothr}"
@@ -33,7 +35,11 @@ start() {
   fi
   [ -x "$bin" ] || die "no binary at $bin"
   local home log sock
-  home="$(mktemp -d "${TMPDIR:-/tmp}/mothr-ui-shot.XXXXXX")"
+  if [ -n "${UI_SHOT_HOME:-}" ]; then
+    home="$UI_SHOT_HOME"; mkdir -p "$home"
+  else
+    home="$(mktemp -d "${TMPDIR:-/tmp}/mothr-ui-shot.XXXXXX")"
+  fi
   log="$home/gamescope.log"
   if [ -n "${UI_SHOT_SETTINGS:-}" ]; then
     mkdir -p "$home/config" && cp "$UI_SHOT_SETTINGS" "$home/config/settings.toml"
@@ -54,7 +60,7 @@ start() {
   done
   [ -n "$sock" ] || { kill -- -"$pid" 2>/dev/null; tail -n 20 "$log" >&2; rm -rf "$home"; die "gamescope didn't come up"; }
   local display; display="$(sed -n 's/.*Starting Xwayland on \(:[0-9]*\).*/\1/p' "$log" | head -n1)"
-  printf 'PGID=%s\nSOCK=%s\nHOME_DIR=%s\nXDISPLAY=%s\n' "$pid" "$sock" "$home" "$display" > "$state"
+  printf 'PGID=%s\nSOCK=%s\nHOME_DIR=%s\nXDISPLAY=%s\nKEEP_HOME=%s\n' "$pid" "$sock" "$home" "$display" "${UI_SHOT_HOME:+1}" > "$state"
   echo "started: display $display, MOTHR_HOME $home, log $log"
 }
 
@@ -74,7 +80,16 @@ stop() {
   kill -- -"$PGID" 2>/dev/null || true
   for _ in $(seq 1 30); do kill -0 "$PGID" 2>/dev/null || break; sleep 0.1; done
   kill -9 -- -"$PGID" 2>/dev/null || true
-  rm -rf "$HOME_DIR" "$state"
+  # The background hub the app started lives in a session of its own: stop this profile's.
+  local hub_pid
+  hub_pid="$(sed -n 's/.*"pid": *\([0-9]*\).*/\1/p' "$HOME_DIR/data/hub.json" 2>/dev/null | head -n1 || true)"
+  if [ -n "$hub_pid" ]; then
+    kill "$hub_pid" 2>/dev/null || true
+    for _ in $(seq 1 30); do kill -0 "$hub_pid" 2>/dev/null || break; sleep 0.1; done
+  fi
+  # A profile named with UI_SHOT_HOME is the caller's: kept, so the app can be started on it again.
+  [ -n "${KEEP_HOME:-}" ] || rm -rf "$HOME_DIR" || true
+  rm -f "$state"
 }
 
 cmd="${1:-}"; shift || true

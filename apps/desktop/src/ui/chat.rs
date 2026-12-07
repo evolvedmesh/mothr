@@ -1,19 +1,21 @@
 //! A single agent conversation: header, transcript, composer and the Changes panel.
 
 use super::agent_map::{AgentMap, AgentMapEvent};
+use super::artifact::{self, ArtifactEvent, ArtifactPanel};
 use super::changes::{ChangesEvent, ChangesPanel};
 use super::commit_ref::{self, CommitRef};
 use super::git_graph::{GitGraph, GitGraphEvent};
 use super::terminal::{TerminalEvent, TerminalView, docked};
 use super::diff::{InlineDiffs, stat_label};
-use super::home::mode_menu;
+use super::home::{EDITOR_KEYS, mode_menu, mode_tip};
 use super::kit::*;
 use super::options::{Pick, RunSettings, run_settings, settings_for};
+use super::prompt_editor::{EditorInfo, PromptEditor, PromptEditorEvent};
 use super::tokens;
 use super::{clip, theme::card};
 use crate::store::{Store, StoreEvent};
 use gpui_kit::component::{
-    ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
@@ -29,8 +31,10 @@ use gpui_kit::*;
 use super::tokens::sz;
 use gpui_kit::prelude::FluentBuilder as _;
 use mothr_core::*;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Newest entries a chat builds at first, and how many more "Show earlier" adds.
@@ -45,6 +49,8 @@ pub enum ChatEvent {
     ClosePane(SessionId),
     /// Move this chat to a window of its own.
     Detach(SessionId),
+    /// The full-screen prompt editor opened or closed.
+    Editor,
 }
 
 impl EventEmitter<ChatEvent> for ChatView {}
@@ -63,6 +69,45 @@ fn stream_motion() -> gpui_kit::component::text::TextViewMotion {
         .with_stream_fade(Duration::from_millis(320))
         .with_stream_fade_stagger(Duration::from_millis(12))
         .with_stream_fade_easing(gpui_kit::base::Easing::EaseOut)
+}
+
+/// Design units the chat header's fixed parts take (padding, avatar, gaps), the width its title
+/// keeps beside the full toolbar, the narrowest it gets on a row of its own, and the state pill.
+const HEADER_FIXED: f32 = 32. + 34. + 12.;
+const HEADER_TITLE: f32 = 130.;
+const HEADER_TITLE_MIN: f32 = 100.;
+const HEADER_STATUS: f32 = 96.;
+/// A toolbar button, and the changes button's extra room for its "+12 -3" count.
+const HEADER_TOOL: f32 = 30.;
+const HEADER_CHANGES: f32 = 52.;
+
+/// How much of the chat header's toolbar fits beside the title.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum HeaderFit {
+    /// Title, state and every tool on one row.
+    Wide,
+    /// The tools wait on a second row; the title keeps its row with the state and the menu.
+    Narrow,
+    /// Not even that fits: the state shrinks to its dot.
+    Tight,
+}
+
+/// `room` is the header's width in design units; `buttons` counts the tools besides the pane's
+/// close button and the chat's "…" menu, which always stay on the title's row.
+fn header_fit(room: f32, timer: bool, buttons: usize, changes: bool, close: bool) -> HeaderFit {
+    if room <= 0. {
+        return HeaderFit::Wide;
+    }
+    let island = |n: usize| 4. + n as f32 * HEADER_TOOL;
+    let status = if timer { HEADER_STATUS + 24. } else { HEADER_STATUS };
+    let all = island(buttons + close as usize + 1) + if changes { HEADER_CHANGES } else { 0. };
+    if room >= HEADER_FIXED + HEADER_TITLE + status + 12. + all {
+        HeaderFit::Wide
+    } else if room >= HEADER_FIXED + HEADER_TITLE_MIN + HEADER_STATUS + 12. + island(close as usize + 1) {
+        HeaderFit::Narrow
+    } else {
+        HeaderFit::Tight
+    }
 }
 
 pub struct ChatView {
@@ -98,6 +143,11 @@ pub struct ChatView {
     /// Created the first time the Changes panel opens.
     changes: Option<Entity<ChangesPanel>>,
     changes_open: bool,
+    /// What the agent made, beside the chat: created when the first artifact shows.
+    artifact: Option<Entity<ArtifactPanel>>,
+    artifact_open: bool,
+    /// Artifacts that have already had their turn to open the panel by themselves.
+    artifacts_seen: HashSet<EntryId>,
     /// The git graph of the chat's repo, created the first time it opens; `graph_full` takes the
     /// whole area instead of the side.
     graph: Option<Entity<GitGraph>>,
@@ -105,18 +155,49 @@ pub struct ChatView {
     graph_full: bool,
     /// Shown beside another chat, in a side pane.
     pane: bool,
+    /// The header's width in pixels as last painted (0 before the first frame): it decides how
+    /// much of the toolbar fits beside the title.
+    header_width: Rc<Cell<f32>>,
     /// The subagent map, created the first time it opens; it takes the transcript's place.
     agent_map: Option<Entity<AgentMap>>,
     agents_open: bool,
     /// A terminal in the chat's primary repo, created the first time it opens.
     terminal: Option<Entity<TerminalView>>,
     terminal_open: bool,
+    /// The full-screen Markdown editor, while the message is written there. It takes this view's
+    /// whole area; the composer's text and attachments stay the source, so closing loses nothing.
+    editor: Option<(Entity<PromptEditor>, Subscription)>,
+    /// Hosts that can't give the editor the window turn it off.
+    editor_allowed: bool,
     /// The composer placeholder currently set (it explains Enter, which depends on the state),
     /// as (a turn is running, the chat has ended).
     placeholder_state: Option<(bool, bool)>,
     /// Totals for the header button, recomputed when the session's edits change.
     change_summary: (u64, ChangeSummary),
     _subs: Vec<Subscription>,
+}
+
+/// The chat header's tools, before the header decides which row they go on.
+struct ChatTools {
+    /// Closes this pane, when the chat is one.
+    close: Option<AnyElement>,
+    /// Changes, git graph, pull request, Actions, terminal, Remote Control.
+    buttons: Vec<AnyElement>,
+    /// The chat's "…" menu: always last, always reachable.
+    more: AnyElement,
+    /// The changes button shows a count, so it is wider than the rest.
+    changes: bool,
+}
+
+impl ChatTools {
+    fn count(&self) -> usize {
+        self.buttons.len()
+    }
+}
+
+/// The hairline island the tools sit in.
+fn tool_island(pal: &tokens::Palette) -> Div {
+    h_flex().flex_none().p(sz(2.)).gap(sz(2.)).items_center().rounded(sz(tokens::radius::MD + 2.)).border_1().border_color(pal.border).bg(pal.surface_hover.opacity(0.35))
 }
 
 impl ChatView {
@@ -160,6 +241,15 @@ impl ChatView {
                                 .or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder(OTHER_HINT)));
                         }
                     }
+                    if let SessionEvent::Upsert { entry: Entry::Artifact { id, .. } } = e
+                        && this.artifacts_seen.insert(id.clone())
+                    {
+                        // A new artifact opens the panel once; closing it keeps it closed. In a
+                        // design chat the design's own pane shows the pages it links.
+                        if this.store.read(cx).session(this.id).is_some_and(|s| s.meta.kind != SessionKind::Design) {
+                            this.open_artifact(id.clone(), window, cx);
+                        }
+                    }
                     if let SessionEvent::Status { status } = e {
                         match status {
                             SessionStatus::Working => {
@@ -172,6 +262,7 @@ impl ChatView {
                     if this.follow {
                         this.scroll.scroll_to_bottom();
                     }
+                    this.push_info(cx);
                     cx.notify();
                 }
             }),
@@ -198,14 +289,20 @@ impl ChatView {
             diffs: InlineDiffs::default(),
             changes: None,
             changes_open: false,
+            artifact: None,
+            artifact_open: false,
+            artifacts_seen: HashSet::new(),
             graph: None,
             graph_open: false,
             graph_full: false,
             pane: false,
+            header_width: Rc::new(Cell::new(0.)),
             agent_map: None,
             agents_open: false,
             terminal: None,
             terminal_open: false,
+            editor: None,
+            editor_allowed: true,
             placeholder_state: None,
             change_summary: (0, ChangeSummary::default()),
             _subs: subs,
@@ -215,6 +312,7 @@ impl ChatView {
         // What is already in the transcript shows as it is; only what arrives later eases in.
         if let Some(s) = this.store.read(cx).session(id) {
             this.known = s.entries.iter().map(|e| e.id().to_string()).collect();
+            this.artifacts_seen = s.entries.iter().filter(|e| matches!(e, Entry::Artifact { .. })).map(|e| e.id().to_string()).collect();
         }
         // Inputs for questions that already exist (e.g. after a restart).
         let pending: Vec<(EntryId, usize)> = this
@@ -249,6 +347,102 @@ impl ChatView {
         self.input.read(cx).focus_handle(cx).is_focused(window)
     }
 
+    /// The full-screen editor, while it's open.
+    pub fn editor(&self) -> Option<Entity<PromptEditor>> {
+        self.editor.as_ref().map(|(e, _)| e.clone())
+    }
+
+    /// Turn the full-screen editor off (a host with no room for it).
+    pub fn disallow_editor(&mut self) {
+        self.editor_allowed = false;
+    }
+
+    /// Whether this chat's composer takes a message: not a subagent, which runs on its own.
+    fn can_write(&self, cx: &App) -> bool {
+        self.editor_allowed && self.store.read(cx).session(self.id).is_some_and(|s| !s.meta.is_subagent())
+    }
+
+    fn editor_info(&self, cx: &App) -> EditorInfo {
+        let Some(s) = self.store.read(cx).session(self.id) else { return EditorInfo::default() };
+        let m = &s.meta;
+        let running = self.is_busy(cx) && self.editing.is_none();
+        let place = if m.general { "General".to_string() } else { m.project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() };
+        let title = if self.editing.is_some() { "Editing a message".to_string() } else { m.title.clone() };
+        EditorInfo {
+            agent: Some(m.agent),
+            title,
+            place,
+            attachments: self.attachments.len() + self.commit_refs.len(),
+            running,
+            steer: m.agent.supports_steering(),
+            ..Default::default()
+        }
+    }
+
+    fn push_info(&self, cx: &mut Context<Self>) {
+        if let Some((e, _)) = &self.editor {
+            let info = self.editor_info(cx);
+            e.update(cx, |e, cx| e.set_info(info, cx));
+        }
+    }
+
+    /// Write the message in the full-screen Markdown editor. Sending from there goes the way
+    /// Enter, Queue and Send now do in the composer.
+    pub fn open_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.is_none() {
+            if !self.can_write(cx) {
+                return;
+            }
+            let text = self.input.read(cx).value().to_string();
+            let info = self.editor_info(cx);
+            let editor = cx.new(|cx| PromptEditor::new(&text, info, window, cx));
+            let sub = cx.subscribe_in(&editor, window, |this, editor, ev: &PromptEditorEvent, window, cx| match ev {
+                PromptEditorEvent::Changed => {
+                    // The composer holds the same text, so nothing is lost wherever the editor ends.
+                    let text = editor.read(cx).text(cx);
+                    this.input.update(cx, |i, cx| i.set_value(text, window, cx));
+                }
+                PromptEditorEvent::Close => this.close_editor(window, cx),
+                PromptEditorEvent::Send => {
+                    let delivery = this.enter_delivery(cx);
+                    this.send_from_editor(delivery, window, cx)
+                }
+                PromptEditorEvent::Queue => this.send_from_editor(Delivery::Normal, window, cx),
+                PromptEditorEvent::SendNow => this.send_from_editor(Delivery::Interrupt, window, cx),
+                // Only a new chat's draft is deleted.
+                PromptEditorEvent::Delete => {}
+            });
+            self.editor = Some((editor, sub));
+            cx.emit(ChatEvent::Editor);
+        }
+        if let Some((e, _)) = &self.editor {
+            let e = e.clone();
+            window.defer(cx, move |window, cx| e.update(cx, |e, cx| e.focus(window, cx)));
+        }
+        cx.notify();
+    }
+
+    pub fn close_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((e, _)) = self.editor.take() else { return };
+        let text = e.read(cx).text(cx);
+        self.input.update(cx, |i, cx| {
+            i.set_value(text, window, cx);
+            i.focus(window, cx);
+        });
+        cx.emit(ChatEvent::Editor);
+        cx.notify();
+    }
+
+    /// Send what the editor holds (with the composer's attachments) and go back to the chat.
+    fn send_from_editor(&mut self, delivery: Delivery, window: &mut Window, cx: &mut Context<Self>) {
+        let empty = self.editor.as_ref().is_none_or(|(e, _)| e.read(cx).text(cx).trim().is_empty()) && self.attachments.is_empty() && self.commit_refs.is_empty();
+        if empty {
+            return;
+        }
+        self.close_editor(window, cx);
+        self.send(delivery, window, cx);
+    }
+
     /// This chat is shown in a side pane, with a button to close it.
     pub fn set_pane(&mut self, pane: bool, cx: &mut Context<Self>) {
         if self.pane != pane {
@@ -279,7 +473,7 @@ impl ChatView {
     pub fn set_terminal_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.terminal_open = open;
         if open && self.terminal.is_none() {
-            let dir = self.store.read(cx).session(self.id).map(|s| s.meta.project.clone()).unwrap_or_default();
+            let dir = self.store.read(cx).session(self.id).map(|s| s.meta.cwd().to_path_buf()).unwrap_or_default();
             let store = self.store.clone();
             let id = self.id;
             let view = cx.new(|cx| TerminalView::new(store, id, dir, false, window, cx));
@@ -313,10 +507,11 @@ impl ChatView {
         self.graph_open = open;
         if open {
             // One side panel at a time.
-            self.changes_open = false;
+            self.set_changes_open(false, cx);
+            self.artifact_open = false;
         }
         if open && self.graph.is_none() {
-            let project = self.store.read(cx).session(self.id).map(|s| s.meta.project.clone()).unwrap_or_default();
+            let project = self.store.read(cx).session(self.id).map(|s| s.meta.cwd().to_path_buf()).unwrap_or_default();
             let store = self.store.clone();
             let graph = cx.new(|cx| GitGraph::new(store, project, true, window, cx));
             self._subs.push(cx.subscribe_in(&graph, window, |this, g, ev: &GitGraphEvent, window, cx| match ev {
@@ -339,11 +534,37 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Show an artifact in the panel beside the chat (opening the panel if it is closed).
+    pub fn open_artifact(&mut self, entry: EntryId, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = window;
+        self.artifact_open = true;
+        // One side panel at a time.
+        self.set_changes_open(false, cx);
+        self.graph_open = false;
+        self.graph_full = false;
+        match &self.artifact {
+            Some(panel) => panel.update(cx, |p, cx| p.show(entry, cx)),
+            None => {
+                let (id, store) = (self.id, self.store.clone());
+                let panel = cx.new(|cx| ArtifactPanel::new(id, entry, store, cx));
+                self._subs.push(cx.subscribe(&panel, |this, _, ev: &ArtifactEvent, cx| match ev {
+                    ArtifactEvent::Close => {
+                        this.artifact_open = false;
+                        cx.notify();
+                    }
+                }));
+                self.artifact = Some(panel);
+            }
+        }
+        cx.notify();
+    }
+
     pub fn set_changes_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.changes_open = open;
         if open {
             self.graph_open = false;
             self.graph_full = false;
+            self.artifact_open = false;
         }
         if open && self.changes.is_none() {
             let (id, store) = (self.id, self.store.clone());
@@ -352,6 +573,9 @@ impl ChatView {
                 ChangesEvent::Close => this.set_changes_open(false, cx),
             }));
             self.changes = Some(panel);
+        }
+        if let Some(panel) = &self.changes {
+            panel.update(cx, |p, cx| p.set_visible(open, cx));
         }
         cx.notify();
     }
@@ -409,10 +633,18 @@ impl ChatView {
                 s.dispatch(AppCommand::EditMessage { id, entry_id, text }, window, cx);
             });
         } else {
-            let attachments = std::mem::take(&mut self.attachments)
-                .into_iter()
-                .map(|path| Attachment { mime: mime_for(&path), path })
-                .collect();
+            // Another computer's agent reads what it is sent there: the files go first.
+            let hub = self.store.read(cx).hub.clone();
+            let mut attachments = vec![];
+            for path in std::mem::take(&mut self.attachments) {
+                match crate::repo::to_hub(&hub, &path) {
+                    Ok(sent) => attachments.push(Attachment { mime: mime_for(&path), path: sent }),
+                    Err(e) => {
+                        window.push_notification(Notification::error(format!("Couldn't send {}: {e:#}", path.display())), cx);
+                        return;
+                    }
+                }
+            }
             self.dispatch(SessionCommand::Prompt { text, attachments, delivery }, window, cx);
         }
         self.input.update(cx, |i, cx| i.set_value("", window, cx));
@@ -488,6 +720,11 @@ impl ChatView {
             return;
         }
         let k = &ev.keystroke;
+        if k.key == "e" && k.modifiers.secondary(cx) && k.modifiers.shift && !k.modifiers.alt {
+            self.open_editor(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if k.key == "v" && k.modifiers.secondary(cx) && !k.modifiers.shift && !k.modifiers.alt {
             // A pasted screenshot / copied file becomes an attachment; text falls through to the box.
             let pasted = clip::attachments_from_clipboard(cx);
@@ -579,21 +816,22 @@ impl ChatView {
     /// `streamed` text fades in as it arrives, its first chunk included: the state starts empty
     /// and takes the text as an append, which is what the fade follows.
     fn markdown_for(&mut self, id: &str, text: &str, streamed: bool, cx: &mut Context<Self>) -> Entity<TextViewState> {
+        // A single newline is a line break in every message; the text grows only at its end, so
+        // what the view already has stays a prefix of what it gets next.
+        let t = soft_breaks(text);
         if let Some((state, len)) = self.markdown.get_mut(id) {
-            if *len != text.len() {
+            if *len != t.len() {
                 let state = state.clone();
-                if text.len() > *len && text.is_char_boundary(*len) {
-                    let delta = text[*len..].to_string();
+                if t.len() > *len && t.is_char_boundary(*len) {
+                    let delta = t[*len..].to_string();
                     state.update(cx, |s, cx| s.push_str(&delta, cx));
                 } else {
-                    let t = text.to_string();
                     state.update(cx, |s, cx| s.set_text(&t, cx));
                 }
-                *len = text.len();
+                *len = t.len();
             }
             return state.clone();
         }
-        let t = text.to_string();
         let state = if streamed {
             let state = cx.new(|cx| TextViewState::markdown("", cx).selectable(true).motion(stream_motion()));
             state.update(cx, |s, cx| s.push_str(&t, cx));
@@ -601,7 +839,7 @@ impl ChatView {
         } else {
             cx.new(|cx| TextViewState::markdown(&t, cx).selectable(true))
         };
-        self.markdown.insert(id.to_string(), (state.clone(), text.len()));
+        self.markdown.insert(id.to_string(), (state.clone(), t.len()));
         state
     }
 
@@ -655,6 +893,7 @@ impl ChatView {
         let id = self.id;
         let project = m.project.clone();
         let extra = m.extra_projects.clone();
+        let worktree = m.worktree.clone();
         // Chats in a project can take more projects; subagents follow their orchestrator.
         let multi = m.kind == SessionKind::Chat && !m.general && m.parent.is_none();
         let elapsed = self
@@ -666,7 +905,13 @@ impl ChatView {
             _ => None,
         };
         let needs = m.status == SessionStatus::NeedsInput;
-        let status = status_pill(&format!("hdr-{id}"), &m.status, elapsed, cx)
+        let tools = self.render_tools(m, cx);
+        // What the toolbar needs beside the title, against the room the header had when last
+        // painted (unknown before the first frame: assume it fits).
+        let fit = header_fit(self.header_width.get() / f32::from(sz(1.)), elapsed.is_some(), tools.count(), tools.changes, tools.close.is_some());
+        // With no tools besides the menu there is no second row to make.
+        let (narrow, short) = (fit != HeaderFit::Wide && tools.count() > 0, fit == HeaderFit::Tight);
+        let status = status_pill(&format!("hdr-{id}"), &m.status, elapsed.filter(|_| !short), short, cx)
             .when_some(error, |d, e| d.tooltip(move |window, cx| Tooltip::new(e.clone()).build(window, cx)))
             // The request waits at the end of the transcript.
             .when(needs, |d| {
@@ -680,14 +925,26 @@ impl ChatView {
                     }))
             });
 
-        h_flex()
-            .flex_none()
-            .px(sz(16.))
-            .py(sz(10.))
+        let measure = {
+            let cell = self.header_width.clone();
+            canvas(
+                move |bounds, window, _| {
+                    let now = f32::from(bounds.size.width);
+                    if (now - cell.get()).abs() > 0.5 {
+                        cell.set(now);
+                        window.refresh();
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full()
+        };
+        let identity = h_flex()
+            .flex_1()
+            .min_w_0()
             .gap(sz(12.))
             .items_center()
-            .border_b_1()
-            .border_color(pal.border)
             .child(agent_avatar(m.agent, 34.))
             .child(
                 v_flex()
@@ -704,106 +961,144 @@ impl ChatView {
                             .items_center()
                             .text_size(sz(tokens::text::XS))
                             // Short on room, the avatar alone names the agent.
-                            .when(!self.compact(m.kind), |d| {
+                            .when(!self.compact(m.kind) && !narrow, |d| {
                                 d.child(div().flex_none().text_color(pal.text_muted).child(m.agent.display_name()))
                                     .child(div().flex_none().text_color(pal.text_faint).child("·"))
                             })
                             .child(div().min_w_0().truncate().text_color(pal.text_faint).child(tildify(&m.project)))
+                            .when_some(worktree, |d, w| d.child(super::worktree::tag(&w, &pal)))
+                            .when_some(m.pr.clone(), |d, pr| d.child(div().flex_none().child(super::pr::chip(self.store.clone(), id, &pr, Anchor::BottomLeft, cx))))
                             .when(multi, |d| d.child(self.render_projects_chip(&project, &extra, cx))),
                     ),
-            )
-            .child(status)
-            .child(self.render_tools(m, cx))
+            );
+        let ChatTools { close, buttons, more, .. } = tools;
+        if !narrow {
+            return v_flex()
+                .flex_none()
+                .relative()
+                .border_b_1()
+                .border_color(pal.border)
+                .child(measure)
+                .child(
+                    h_flex()
+                        .px(sz(16.))
+                        .py(sz(10.))
+                        .gap(sz(12.))
+                        .items_center()
+                        .child(identity)
+                        .child(status)
+                        .child(tool_island(&pal).children(close).children(buttons).child(more)),
+                );
+        }
+        // Too narrow for all of it on one line: the title keeps its row with the state and the
+        // chat's menu, and the rest of the tools take a row of their own.
+        let spare = !buttons.is_empty();
+        v_flex()
+            .flex_none()
+            .relative()
+            .border_b_1()
+            .border_color(pal.border)
+            .child(measure)
+            .child(h_flex().px(sz(16.)).py(sz(10.)).gap(sz(10.)).items_center().child(identity).child(status).child(tool_island(&pal).children(close).child(more)))
+            .when(spare, |d| d.child(h_flex().px(sz(16.)).pb(sz(10.)).child(tool_island(&pal).flex_wrap().children(buttons))))
     }
 
-    /// Changes, terminal, Remote Control and the chat's menu: one hairline island of equal
-    /// quiet buttons.
-    fn render_tools(&mut self, m: &SessionMeta, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Changes, terminal, Remote Control and the chat's menu: equal quiet buttons for one
+    /// hairline island. The header decides whether they share a row with the title.
+    fn render_tools(&mut self, m: &SessionMeta, cx: &mut Context<Self>) -> ChatTools {
         let pal = tokens::p(cx);
         let id = self.id;
         let store = self.store.clone();
-        let project = m.project.clone();
+        let project = m.cwd().to_path_buf();
+        let worktree = super::worktree::live(m).map(|w| w.path.clone());
         let rc = m.remote_control.clone();
+        let local_hub = self.store.read(cx).hub.is_local();
         let pinned = m.pinned;
-        let changes = Some(self.refresh_change_summary(cx)).filter(|c| c.total > 0 && m.kind == SessionKind::Chat);
+        let is_repo = m.kind == SessionKind::Chat && !m.general && crate::repo::is_repo(&self.store.read(cx).hub, m.cwd());
+        // A chat in a repo can have changes the agent didn't make with its edit tool.
+        let changes = Some(self.refresh_change_summary(cx)).filter(|c| (c.total > 0 || is_repo) && m.kind == SessionKind::Chat);
         let changes_open = self.changes_open;
         let graph_open = self.graph_open;
-        let is_repo = m.kind == SessionKind::Chat && !m.general && m.project.join(".git").exists();
+        // A chat in a repo can ship its work; once it has a pull request, the header chip does.
+        let ships = is_repo && m.parent.is_none() && m.pr.is_none() && super::worktree::live(m).is_some() == m.worktree.is_some();
         let terminal_open = self.terminal_open;
         let tool = |id: &'static str| Button::new(id).ghost().small().h(sz(26.)).min_w(sz(28.));
         let pane = self.pane;
         let me = cx.entity().downgrade();
 
-        h_flex()
-            .flex_none()
-            .p(sz(2.))
-            .gap(sz(2.))
-            .items_center()
-            .rounded(sz(tokens::radius::MD + 2.))
-            .border_1()
-            .border_color(pal.border)
-            .bg(pal.surface_hover.opacity(0.35))
-            .when(pane, |el| {
-                el.child(tool("close-pane").icon(icon("x")).tooltip("Close this pane  (Ctrl+Alt+W)").on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::ClosePane(id)))))
-            })
-            .when_some(changes, |el, c| {
-                let waiting = c.pending > 0;
-                el.child(
-                    tool("changes-toggle")
-                        .selected(changes_open)
-                        .when(waiting, |b| b.bg(pal.warning.opacity(0.12)))
-                        .child(
-                            h_flex()
-                                .gap(sz(7.))
-                                .px(sz(2.))
-                                .items_center()
-                                .text_size(sz(tokens::text::SM))
-                                .child(icon("file-diff").size(sz(14.)).text_color(if waiting { pal.warning } else { pal.text_muted }))
-                                .child(stat_label(c.stats, &pal)),
-                        )
-                        .tooltip(if waiting { format!("{} waiting for review", c.pending) } else { "File changes".to_string() })
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_changes_open(!changes_open, cx))),
-                )
-            })
-            .when(is_repo, |el| {
-                el.child(
-                    tool("git-graph-toggle")
-                        .selected(graph_open)
-                        .icon(icon("git-graph"))
-                        .tooltip(format!("Git graph of {}", tildify(&project)))
-                        .on_click(cx.listener(move |this, _, window, cx| this.set_graph_open(!graph_open, window, cx))),
-                )
-            })
-            .children(super::github::actions_button("github-actions", m.project.clone(), self.store.clone(), Anchor::BottomRight, cx))
-            .child(
-                tool("terminal-toggle")
-                    .selected(terminal_open)
-                    .icon(icon("square-terminal"))
-                    .tooltip(format!("Terminal in {}  (Ctrl+`)", tildify(&project)))
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))),
-            )
-            .when(m.agent.supports_remote_control(), |el| {
-                el.child(
-                    tool("remote-control")
-                        .when(rc.enabled, |b| b.bg(pal.brand_soft).text_color(pal.brand))
-                        .loading(rc.pending)
-                        .icon(icon("smartphone"))
-                        .tooltip(rc.error.clone().unwrap_or_else(|| {
-                            if rc.enabled {
-                                rc.url.clone().unwrap_or_else(|| "Continue this chat from claude.ai or the Claude app".into())
-                            } else {
-                                "Continue this chat from your phone via Claude Remote Control".into()
-                            }
-                        }))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            let enabled = !this.store.read(cx).session(id).map(|s| s.meta.remote_control.enabled).unwrap_or(false);
-                            this.dispatch(SessionCommand::SetRemoteControl { enabled }, window, cx);
-                        })),
-                )
-            })
-            .child(tool("more").icon(icon("ellipsis")).tooltip("Chat options").dropdown_menu(move |menu, _, _| {
-                let (s1, s2, s3) = (store.clone(), store.clone(), store.clone());
+        let has_changes = changes.is_some();
+        let close = pane.then(|| tool("close-pane").icon(icon("x")).tooltip("Close this pane  (Ctrl+Alt+W)").on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::ClosePane(id)))).into_any_element());
+        let mut buttons: Vec<AnyElement> = vec![];
+        if let Some(c) = changes {
+            let waiting = c.pending > 0;
+            buttons.push(
+                tool("changes-toggle")
+                    .selected(changes_open)
+                    .when(waiting, |b| b.bg(pal.warning.opacity(0.12)))
+                    .child(
+                        h_flex()
+                            .gap(sz(7.))
+                            .px(sz(2.))
+                            .items_center()
+                            .text_size(sz(tokens::text::SM))
+                            .child(icon("file-diff").size(sz(14.)).text_color(if waiting { pal.warning } else { pal.text_muted }))
+                            .child(stat_label(c.stats, &pal)),
+                    )
+                    .tooltip(if waiting { format!("{} waiting for review", c.pending) } else { "File changes".to_string() })
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_changes_open(!changes_open, cx)))
+                    .into_any_element(),
+            );
+        }
+        if is_repo {
+            buttons.push(
+                tool("git-graph-toggle")
+                    .selected(graph_open)
+                    .icon(icon("git-graph"))
+                    .tooltip(format!("Git graph of {}", tildify(&project)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.set_graph_open(!graph_open, window, cx)))
+                    .into_any_element(),
+            );
+        }
+        if ships {
+            buttons.push(super::pr::ship_button(self.store.clone(), id, Anchor::BottomRight, cx));
+        }
+        buttons.extend(super::github::actions_button("github-actions", m.project.clone(), self.store.clone(), Anchor::BottomRight, cx));
+        buttons.push(
+            tool("terminal-toggle")
+                .selected(terminal_open)
+                .icon(icon("square-terminal"))
+                .tooltip(format!("Terminal in {}  (Ctrl+`)", tildify(&project)))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)))
+                .into_any_element(),
+        );
+        if m.agent.supports_remote_control() {
+            buttons.push(
+                tool("remote-control")
+                    .when(rc.enabled, |b| b.bg(pal.brand_soft).text_color(pal.brand))
+                    .loading(rc.pending)
+                    .icon(icon("smartphone"))
+                    .tooltip(rc.error.clone().unwrap_or_else(|| {
+                        if rc.enabled {
+                            rc.url.clone().unwrap_or_else(|| "Continue this chat from claude.ai or the Claude app".into())
+                        } else {
+                            "Continue this chat from your phone via Claude Remote Control".into()
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let enabled = !this.store.read(cx).session(id).map(|s| s.meta.remote_control.enabled).unwrap_or(false);
+                        this.dispatch(SessionCommand::SetRemoteControl { enabled }, window, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let more = tool("more")
+            .icon(icon("ellipsis"))
+            .tooltip("Chat options")
+            .dropdown_menu(move |menu, _, _| {
+                let on_disk = local_hub;
+                let (s1, s2, s3, s4) = (store.clone(), store.clone(), store.clone(), store.clone());
                 let project = project.clone();
+                let worktree = worktree.clone();
                 let me = me.clone();
                 menu.item(PopupMenuItem::new(if pinned { "Unpin chat" } else { "Pin chat" }).icon(icon("pin")).on_click(move |_, w, cx| {
                     s1.update(cx, |s, cx| {
@@ -813,27 +1108,41 @@ impl ChatView {
                 .item(PopupMenuItem::new("Open in a new window").icon(icon("square-arrow-out-up-right")).on_click(move |_, _, cx| {
                     me.update(cx, |_, cx| cx.emit(ChatEvent::Detach(id))).ok();
                 }))
-                .item(PopupMenuItem::new("Open repo folder").icon(icon("folder-open")).on_click(move |_, _, cx| {
-                    cx.open_url(&format!("file://{}", project.display()));
-                }))
+                // Another computer's folders aren't on this one's disk.
+                .item(
+                    PopupMenuItem::new(match (on_disk, worktree.is_some()) {
+                        (true, true) => "Open worktree folder",
+                        (true, false) => "Open repo folder",
+                        (false, _) => "Open folder (on another computer)",
+                    })
+                    .icon(icon("folder-open"))
+                    .disabled(!on_disk)
+                    .on_click(move |_, _, cx| {
+                        super::worktree::open_folder(&project, cx);
+                    }),
+                )
+                .when_some(worktree, |menu, path| {
+                    menu.item(PopupMenuItem::new("Copy worktree path").icon(icon("copy")).on_click(move |_, _, cx| super::worktree::copy_path(&path, cx)))
+                        .item(PopupMenuItem::new("Remove worktree…").icon(icon("folder-x")).on_click(move |_, window, cx| {
+                            super::worktree::ask(s4.clone(), id, false, window, cx);
+                        }))
+                })
                 .separator()
                 .item(PopupMenuItem::new("Archive").icon(icon("archive")).on_click(move |_, w, cx| {
                     s2.update(cx, |s, cx| {
                         s.dispatch(AppCommand::Archive { id, archived: true }, w, cx);
                     });
                 }))
-                .item(PopupMenuItem::new("Delete").icon(icon("delete")).on_click(move |_, w, cx| {
-                    s3.update(cx, |s, cx| {
-                        s.dispatch(AppCommand::Delete { id }, w, cx);
-                    });
-                }))
-            }))
+                .item(PopupMenuItem::new("Delete").icon(icon("delete")).on_click(move |_, w, cx| super::worktree::delete_chat(&s3, id, w, cx)))
+            })
+            .into_any_element();
+        ChatTools { close, buttons, more, changes: has_changes }
     }
 
     /// Next to a side panel or a design the chat is narrow: its header and composer say less.
     fn compact(&self, kind: SessionKind) -> bool {
         let terminal_beside = self.terminal_open && tokens::appearance().terminal_dock.is_side();
-        self.changes_open || terminal_beside || kind == SessionKind::Design
+        self.changes_open || self.artifact_open || terminal_beside || kind == SessionKind::Design
     }
 
     // ------------------------------------------------------------------ run controls
@@ -914,6 +1223,7 @@ impl ChatView {
     // ------------------------------------------------------------------ entries
 
     fn render_entry(&mut self, e: &Entry, live: bool, cx: &mut Context<Self>) -> AnyElement {
+        let hub = self.store.read(cx).hub.clone();
         let theme = cx.theme().clone();
         match e {
             Entry::User { id, text, attachments, agent_ref, .. } => {
@@ -951,7 +1261,7 @@ impl ChatView {
                                 let d = if body.trim().is_empty() {
                                     d
                                 } else {
-                                    let state = self.markdown_for(id, &user_markdown(&body), false, cx);
+                                    let state = self.markdown_for(id, &body, false, cx);
                                     d.child(
                                         div()
                                             .max_w_full()
@@ -965,7 +1275,7 @@ impl ChatView {
                                             .border_color(if being_edited { pal.warning.opacity(0.6) } else { pal.border })
                                             .text_size(sz(tokens::text::READ))
                                             .line_height(relative(1.55))
-                                            .child(TextView::new(&state).selectable(true).style(markdown_style(cx))),
+                                            .child(TextView::new(&state).selectable(true).style(markdown_style(cx)).code_block_actions(code_block_actions(group.clone()))),
                                     )
                                 };
                                 d.when(!refs.is_empty(), |d| {
@@ -974,7 +1284,7 @@ impl ChatView {
                             })
                             .when(attachments.iter().any(|a| is_image(&a.path)), |d| {
                                 d.child(h_flex().gap_2().flex_wrap().justify_end().children(
-                                    attachments.iter().filter(|a| is_image(&a.path)).enumerate().map(|(i, a)| image_view(&a.path, format!("att-{id}-{i}"), 220., 160., cx)),
+                                    attachments.iter().filter(|a| is_image(&a.path)).enumerate().map(|(i, a)| image_view(&crate::repo::local_path(&hub, &a.path, cx), format!("att-{id}-{i}"), 220., 160., cx)),
                                 ))
                             })
                             .when(attachments.iter().any(|a| !is_image(&a.path)), |d| {
@@ -1014,7 +1324,13 @@ impl ChatView {
                             .w_full()
                             .text_size(sz(tokens::text::READ))
                             .line_height(relative(tokens::text::READ_LEADING))
-                            .child(TextView::new(&state).selectable(true).motion(stream_motion()).style(markdown_style(cx))),
+                            .child(
+                                TextView::new(&state)
+                                    .selectable(true)
+                                    .motion(stream_motion())
+                                    .style(markdown_style(cx))
+                                    .code_block_actions(code_block_actions(group.clone())),
+                            ),
                     )
                     .when(!*streaming, |d| {
                         d.child(
@@ -1073,7 +1389,27 @@ impl ChatView {
                     .into_any_element()
             }
             Entry::Tool(t) => self.render_tool(t, cx),
-            Entry::Image { id, path, .. } => v_flex().w_full().child(image_view(path, format!("img-{id}"), 520., 380., cx)).into_any_element(),
+            Entry::Image { id, path, .. } => v_flex().w_full().child(image_view(&crate::repo::local_path(&self.store.read(cx).hub, path, cx), format!("img-{id}"), 520., 380., cx)).into_any_element(),
+            Entry::Artifact { id, .. } => {
+                let pal = tokens::p(cx);
+                let Some(shown) = artifact::find(self.store.read(cx), self.id, id) else { return div().into_any_element() };
+                let target = artifact::Target { store: self.store.clone(), session: self.id, entry: id.clone(), version: None };
+                let (me, entry) = (cx.entity().downgrade(), id.clone());
+                // A design's pages open in the design's own window, in step with its pane.
+                let design = self.store.read(cx).session(self.id).filter(|s| s.meta.kind == SessionKind::Design).map(|s| format!("design:{}", s.meta.project.display()));
+                let page = shown.url.clone().zip(design).map(|(url, key)| (url, key, shown.title.clone()));
+                v_flex()
+                    .w_full()
+                    .child(artifact::card(&shown, target, move |_, window, cx| {
+                        if let Some((url, key, title)) = &page {
+                            let place = crate::webview::place_for(window, cx);
+                            crate::webview::show(cx, key, url, title, place);
+                            return;
+                        }
+                        me.update(cx, |this, cx| this.open_artifact(entry.clone(), window, cx)).ok();
+                    }, &pal))
+                    .into_any_element()
+            }
             Entry::Plan { items, .. } => {
                 let done = items.iter().filter(|i| i.status == PlanStatus::Completed).count();
                 card(cx)
@@ -1134,9 +1470,7 @@ impl ChatView {
             }
             Entry::TurnEnd { duration_ms, cost_usd, stop_reason, .. } => {
                 let mut parts = vec![];
-                if stop_reason != "end_turn" && stop_reason != "success" {
-                    parts.push(stop_reason.replace('_', " "));
-                }
+                parts.extend(mothr_core::session::stop_reason_label(stop_reason));
                 if let Some(ms) = duration_ms {
                     parts.push(if *ms > 60_000 { format!("{}m {}s", ms / 60_000, (ms / 1000) % 60) } else { format!("{:.1}s", *ms as f64 / 1000.0) });
                 }
@@ -1333,6 +1667,7 @@ impl ChatView {
         let status: AnyElement = match t.status {
             ToolStatus::Pending | ToolStatus::Running => Spinner::new().small().into_any_element(),
             ToolStatus::Completed => icon("check").size(sz(14.)).text_color(theme.success).into_any_element(),
+            ToolStatus::Failed if t.declined => icon("ban").size(sz(14.)).text_color(tokens::p(cx).text_faint).into_any_element(),
             ToolStatus::Failed => icon("x").size(sz(14.)).text_color(theme.danger).into_any_element(),
         };
         let stats = self.diffs.stats(&t.diffs);
@@ -1397,16 +1732,34 @@ impl ChatView {
                 if let Some(out) = t.output.as_ref().filter(|_| !has_diff || t.status == ToolStatus::Failed)
                     && !out.trim().is_empty() {
                         let shown: String = out.lines().take(400).collect::<Vec<_>>().join("\n");
+                        let group: SharedString = format!("tool-out-{}", t.id).into();
+                        let copy_text = out.clone();
                         body = body.child(
                             div()
-                                .id(ElementId::Name(format!("out-{}", t.id).into()))
-                                .max_h(sz(320.))
-                                .overflow_y_scroll()
-                                .p_3()
-                                .text_xs()
-                                .font_family(theme.mono_font_family.clone())
-                                .text_color(theme.muted_foreground)
-                                .child(shown),
+                                .group(group.clone())
+                                .relative()
+                                .child(
+                                    div()
+                                        .id(ElementId::Name(format!("out-{}", t.id).into()))
+                                        .max_h(sz(320.))
+                                        .overflow_y_scroll()
+                                        .p_3()
+                                        .text_xs()
+                                        .font_family(theme.mono_font_family.clone())
+                                        .text_color(theme.muted_foreground)
+                                        .child(shown),
+                                )
+                                .child(
+                                    msg_action(ElementId::Name(format!("copy-out-{}", t.id).into()), "copy", "Copy output", &pal)
+                                        .absolute()
+                                        .top(sz(6.))
+                                        .right(sz(10.))
+                                        .size(sz(24.))
+                                        .bg(theme.muted)
+                                        .invisible()
+                                        .group_hover(group, |d| d.visible())
+                                        .on_click(move |_, window, cx| Self::copy(&copy_text, window, cx)),
+                                ),
                         );
                     }
                 d.child(body)
@@ -2033,7 +2386,19 @@ impl ChatView {
                                     .tooltip("Attach files or images (drop or paste them too)")
                                     .on_click(cx.listener(|this, _, window, cx| this.attach(window, cx))),
                             )
-                            .child(mode_menu("chat-mode", modes, mode, Some(format!("{} — {}", mode.label(), mode.description())), weak, |this: &mut ChatView, m, window, cx| {
+                            // Offered once there's something to write on: the full-screen editor.
+                            .when(self.editor_allowed && !self.input.read(cx).value().trim().is_empty(), |d| {
+                                d.child(appear(
+                                    "chat-editor-in",
+                                    Button::new("chat-editor")
+                                        .ghost()
+                                        .icon(icon("maximize-2"))
+                                        .when(!compact, |b| b.label("Editor"))
+                                        .tooltip(format!("Write it in the full-screen Markdown editor  ({EDITOR_KEYS})"))
+                                        .on_click(cx.listener(|this, _, window, cx| this.open_editor(window, cx))),
+                                ))
+                            })
+                            .child(mode_menu("chat-mode", agent, modes, mode, Some(mode_tip(agent, mode)), weak, |this: &mut ChatView, m, window, cx| {
                                 this.dispatch(SessionCommand::SetMode { mode: m }, window, cx);
                             }))
                             .child(
@@ -2111,6 +2476,9 @@ impl ChatView {
 
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(editor) = self.editor() {
+            return div().size_full().child(editor).into_any_element();
+        }
         // Only the recent tail is built each frame: a long agent run has thousands of entries and
         // laying all of them out (and cloning them) on every streamed token made the app crawl.
         let (s, hidden) = {
@@ -2158,14 +2526,27 @@ impl Render for ChatView {
         let live = s.meta.status.is_live();
         let header = self.render_header(&s, cx);
         let mut transcript = v_flex().gap_4().w_full().max_w(sz(860.)).mx_auto().px_6().py_6();
-        if s.entries.is_empty() {
+        // Another computer's chats come a page at a time.
+        let (loading, has_earlier, loading_earlier) = {
+            let st = self.store.read(cx);
+            (st.loading(self.id), st.has_earlier(self.id), st.loading_earlier(self.id))
+        };
+        if loading && s.entries.is_empty() {
+            transcript = transcript.child(
+                v_flex().items_center().pt(sz(80.)).gap_3().child(Spinner::new()).child(div().text_sm().text_color(theme.muted_foreground).child("Loading the chat…")),
+            );
+        } else if s.entries.is_empty() {
             transcript = transcript.child(
                 v_flex().items_center().pt(sz(80.)).child(match s.meta.status {
                     SessionStatus::Starting => v_flex()
                         .items_center()
                         .gap_3()
                         .child(Spinner::new())
-                        .child(div().text_sm().text_color(theme.muted_foreground).child(format!("Starting {}…", s.meta.agent.display_name())))
+                        .child(div().text_sm().text_color(theme.muted_foreground).child(if s.meta.worktree.as_ref().is_some_and(|w| w.creating) {
+                            "Creating worktree…".to_string()
+                        } else {
+                            format!("Starting {}…", s.meta.agent.display_name())
+                        }))
                         .into_any_element(),
                     SessionStatus::Error(ref e) => empty_state("circle-x", "The agent couldn't start", e.clone(), cx).into_any_element(),
                     _ if s.meta.is_subagent() => empty_state("network", "Subagent starting", "Its steps will appear here as it works.", cx).into_any_element(),
@@ -2190,6 +2571,25 @@ impl Render for ChatView {
             .collect();
         let settings = self.store.read(cx).hub.settings();
         let (show_thinking, chat_detail) = (settings.show_thinking, settings.chat_detail);
+        if hidden == 0 && has_earlier {
+            let id = self.id;
+            transcript = transcript.child(
+                h_flex().w_full().justify_center().child(
+                    Button::new("load-earlier")
+                        .small()
+                        .ghost()
+                        .icon(icon("chevrons-up"))
+                        .label(if loading_earlier { "Loading earlier steps…" } else { "Load earlier steps" })
+                        .disabled(loading_earlier)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.store.update(cx, |s, _| s.load_earlier(id));
+                            // What arrives goes above what is built: let it all show.
+                            this.shown += EARLIER_STEP;
+                            cx.notify();
+                        })),
+                ),
+            );
+        }
         if hidden > 0 {
             let step = hidden.min(EARLIER_STEP);
             transcript = transcript.child(
@@ -2355,6 +2755,13 @@ impl Render for ChatView {
                     .into_any_element()
             };
         }
+        if let Some(panel) = self.artifact.clone().filter(|_| self.artifact_open) {
+            return h_flex()
+                .size_full()
+                .child(div().flex_1().min_w(sz(360.)).h_full().child(content))
+                .child(div().w(relative(0.52)).min_w(sz(380.)).h_full().flex_none().border_l_1().border_color(theme.border).child(panel))
+                .into_any_element();
+        }
         match self.changes.clone().filter(|_| self.changes_open && s.meta.kind == SessionKind::Chat) {
             Some(panel) => h_flex()
                 .size_full()
@@ -2469,39 +2876,117 @@ fn _n(window: &mut Window, cx: &mut App) {
     window.push_notification(Notification::info(""), cx);
 }
 
-/// A message you typed as Markdown. A single newline stays a line break, as typed.
-fn user_markdown(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 16);
+/// Markdown with every single newline kept as a line break, the way chat apps show it. Markdown
+/// itself folds a newline inside a paragraph into a space, which turns a list of short lines into
+/// one long line. Code fences keep their text as it is. Only the text before a newline decides
+/// whether it gets the break (two spaces), so a reply that is still streaming only grows at its end.
+fn soft_breaks(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + text.len() / 16);
     let mut fenced = false;
-    let lines: Vec<&str> = text.lines().collect();
-    for (i, line) in lines.iter().enumerate() {
-        out.push_str(line);
-        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
+    let mut rest = text;
+    while let Some(end) = rest.find('\n') {
+        let line = rest[..end].strip_suffix('\r').unwrap_or(&rest[..end]);
+        let marker = line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~");
+        if marker {
             fenced = !fenced;
         }
-        if i + 1 < lines.len() {
-            let next_blank = lines[i + 1].trim().is_empty();
-            if !fenced && !line.trim().is_empty() && !next_blank {
-                out.push_str("  ");
-            }
-            out.push('\n');
+        out.push_str(line);
+        if !fenced && !marker && !line.trim().is_empty() && !line.ends_with("  ") {
+            out.push_str("  ");
         }
+        out.push('\n');
+        rest = &rest[end + 1..];
     }
+    out.push_str(rest);
     out
 }
 
 /// Markdown styling for agent replies: comfortable rhythm and framed code blocks.
-fn markdown_style(cx: &App) -> gpui_kit::component::text::TextViewStyle {
+pub(super) fn markdown_style(cx: &App) -> gpui_kit::component::text::TextViewStyle {
     let pal = tokens::p(cx);
+    // The top padding leaves room for the language label and the copy button.
     let code = StyleRefinement::default()
         .bg(pal.code_bg)
         .border_color(pal.border)
-        .rounded(sz(tokens::radius::MD));
+        .rounded(sz(tokens::radius::MD))
+        .pt(sz(28.));
     gpui_kit::component::text::TextViewStyle {
         paragraph_gap: rems(0.8),
         highlight_theme: cx.theme().highlight_theme.clone(),
         code_block: code,
         ..Default::default()
+    }
+}
+
+/// How long a copy button shows its check.
+const COPIED_FOR: Duration = Duration::from_millis(1500);
+
+/// The corner of a fenced code block: its language, and a copy button that appears while the
+/// message is hovered (`group`) and turns into a check for a moment once it has copied the code,
+/// without the fence.
+fn code_block_actions(group: SharedString) -> impl Fn(&gpui_kit::base::text::CodeBlock, &mut Window, &mut App) -> Div + Send + Sync + 'static {
+    move |block, window, cx| {
+        let pal = tokens::p(cx);
+        let code = block.code();
+        let key = format!("copy-code-{group}-{}", block.span.map_or(0, |s| s.start));
+        let copied = window.use_keyed_state(ElementId::Name(key.clone().into()), cx, |_, _| false);
+        let done = *copied.read(cx);
+        let button = div()
+            .id(ElementId::Name(key.clone().into()))
+            .size(sz(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(sz(tokens::radius::SM))
+            .cursor_pointer()
+            .tooltip(move |window, cx| Tooltip::new(if done { "Copied" } else { "Copy code" }).build(window, cx))
+            .on_click(move |_, window, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
+                copied.update(cx, |c, cx| {
+                    *c = true;
+                    cx.notify();
+                });
+                let copied = copied.clone();
+                window
+                    .spawn(cx, async move |cx| {
+                        cx.background_executor().timer(COPIED_FOR).await;
+                        copied.update(cx, |c, cx| {
+                            *c = false;
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+            });
+        let button = if done {
+            button.child(
+                div()
+                    .child(icon("check").size(sz(14.)).text_color(pal.success))
+                    .with_animation(
+                        ElementId::Name(format!("{key}-in").into()),
+                        Animation::new(tokens::motion::FAST).with_easing(ease_out_quint()),
+                        |d, t| d.opacity(t),
+                    ),
+            )
+        } else {
+            button
+                .text_color(pal.text_faint)
+                .hover(move |d| d.bg(pal.surface_hover).text_color(pal.text))
+                .invisible()
+                .group_hover(group.clone(), |d| d.visible())
+                .child(icon("copy").size(sz(14.)))
+        };
+        // Out of flow, so the library's own backing for this corner collapses to nothing and
+        // the block's background shows through.
+        h_flex()
+            .absolute()
+            .top_0()
+            .right_0()
+            .gap(sz(4.))
+            .items_center()
+            .children(block.lang().filter(|l| !l.is_empty()).map(|lang| {
+                div().font_family(tokens::FONT_UI).text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child(lang)
+            }))
+            .child(button)
     }
 }
 
@@ -2520,4 +3005,51 @@ fn msg_action(id: ElementId, icon_name: &'static str, tip: &'static str, pal: &t
         .hover(move |d| d.bg(pal.surface_hover).text_color(pal.text))
         .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
         .child(icon(icon_name).size(sz(15.)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HeaderFit, header_fit, soft_breaks};
+
+    #[test]
+    fn a_single_newline_becomes_a_line_break() {
+        assert_eq!(soft_breaks("1\n2\n3"), "1  \n2  \n3");
+        assert_eq!(soft_breaks("one\n\ntwo"), "one  \n\ntwo");
+    }
+
+    #[test]
+    fn code_fences_keep_their_text() {
+        let text = "intro\n```py\nx = 1\ny = 2\n```\nafter\nlast";
+        assert_eq!(soft_breaks(text), "intro  \n```py\nx = 1\ny = 2\n```\nafter  \nlast");
+    }
+
+    #[test]
+    fn a_growing_reply_only_grows_at_its_end() {
+        let full = "a\nb\n```\nc\n```\nd\n";
+        let whole = soft_breaks(full);
+        for end in 0..=full.len() {
+            let head = soft_breaks(&full[..end]);
+            assert!(whole.starts_with(&head), "cut at {end}: {head:?} vs {whole:?}");
+        }
+    }
+
+    #[test]
+    fn breaks_are_not_added_twice() {
+        assert_eq!(soft_breaks("a  \nb\r\nc"), "a  \nb  \nc");
+    }
+
+    #[test]
+    fn the_header_gives_up_tools_before_the_title() {
+        // A repo chat in a pane: close, changes, graph, pull request, Actions, terminal, phone.
+        let fit = |room| header_fit(room, false, 6, true, true);
+        assert_eq!(fit(0.), HeaderFit::Wide, "unmeasured");
+        assert_eq!(fit(900.), HeaderFit::Wide);
+        assert_eq!(fit(500.), HeaderFit::Narrow);
+        assert_eq!(fit(260.), HeaderFit::Tight);
+        // A chat with nothing but its menu needs far less.
+        assert_eq!(header_fit(400., false, 0, false, false), HeaderFit::Wide);
+        // The timer widens the state, so it tips over sooner.
+        let edge = (300..700).map(|r| r as f32).find(|r| header_fit(*r, false, 6, true, true) == HeaderFit::Wide).unwrap();
+        assert_ne!(header_fit(edge, true, 6, true, true), HeaderFit::Wide);
+    }
 }

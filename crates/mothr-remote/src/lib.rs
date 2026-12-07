@@ -25,22 +25,7 @@ use tokio::task::JoinHandle;
 
 pub use tunnel::{TunnelAvailability, detect_tunnels};
 
-/// Observable state of the remote server, for the settings UI.
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
-pub struct RemoteStatus {
-    pub running: bool,
-    /// URL reachable from this machine or the LAN: `http://<lan-ip>:<port>/` when bound to an
-    /// unspecified address (0.0.0.0 / ::), otherwise `http://<bind>:<port>/`.
-    pub local_url: Option<String>,
-    /// Tailnet or tunnel URL once established.
-    pub public_url: Option<String>,
-    pub tunnel: TunnelKind,
-    /// Last error (connection failures never stop the server; they land here).
-    pub error: Option<String>,
-    /// Something that may keep a phone from connecting, or a state worth waiting on.
-    pub warning: Option<String>,
-    pub connected_clients: usize,
-}
+pub use mothr_core::RemoteStatus;
 
 /// A running remote-control server. Dropping it without [`RemoteServer::stop`] aborts the
 /// server and lets tunnel teardown finish in the background (if the runtime is still alive);
@@ -57,11 +42,37 @@ pub struct RemoteServer {
 impl RemoteServer {
     /// Bind and start serving. Must be called from within a tokio runtime context.
     ///
-    /// Binds `settings.bind:settings.port`; when that port is taken the next 10 ports are tried.
-    /// `port == 0` binds an ephemeral port. An empty `settings.token` is rejected.
+    /// Binds `settings.bind:settings.port`; when that port is taken the next 10 ports are tried
+    /// (read the real one from the status). `port == 0` binds an ephemeral port. An empty
+    /// `settings.token` is rejected.
     pub async fn start(
         hub: Arc<dyn HubApi>,
         settings: RemoteSettings,
+    ) -> anyhow::Result<RemoteServer> {
+        Self::start_on(hub, settings, 10, |_| axum::Router::new()).await
+    }
+
+    /// [`Self::start`] with `extra` routes (with the same authentication), made from the
+    /// server's status. A desktop that connects with `?client=desktop` gets what is for its
+    /// user only (the settings), and may use them.
+    ///
+    /// Unlike [`Self::start`] it binds exactly `settings.port`, as a server must: a link, a
+    /// firewall rule or an SSH forward names that port. A port that is busy is retried for a few
+    /// seconds (the previous owner may be shutting down), then it is an error.
+    pub async fn start_with(
+        hub: Arc<dyn HubApi>,
+        settings: RemoteSettings,
+        extra: impl FnOnce(&watch::Sender<RemoteStatus>) -> axum::Router<server::AppState>,
+    ) -> anyhow::Result<RemoteServer> {
+        Self::start_on(hub, settings, 0, extra).await
+    }
+
+    /// `spread` is how many ports after `settings.port` may be used when it is taken.
+    async fn start_on(
+        hub: Arc<dyn HubApi>,
+        settings: RemoteSettings,
+        spread: u16,
+        extra: impl FnOnce(&watch::Sender<RemoteStatus>) -> axum::Router<server::AppState>,
     ) -> anyhow::Result<RemoteServer> {
         let token = settings.token.trim().to_string();
         anyhow::ensure!(
@@ -73,7 +84,7 @@ impl RemoteServer {
             TunnelKind::Tailscale => "127.0.0.1",
             _ => settings.bind.as_str(),
         };
-        let listener = bind_listener(bind, settings.port).await?;
+        let listener = bind_listener(bind, settings.port, spread).await?;
         let addr = listener.local_addr()?;
 
         let initial = RemoteStatus {
@@ -94,8 +105,9 @@ impl RemoteServer {
             status: status.clone(),
             shutdown: shutdown.subscribe(),
             computer: computer_name().map(Arc::from),
+            admin: false,
         };
-        let app = server::router(state);
+        let app = server::router(state, extra(&status));
         let server_app = app.clone();
         let mut stop_rx = shutdown.subscribe();
         let status_for_server = status.clone();
@@ -205,6 +217,87 @@ impl Drop for RemoteServer {
     }
 }
 
+/// The hub's own endpoint for the desktop app on this computer: the same API as the remote
+/// server's (so the desktop is one more client of it), on a loopback port nobody else is told
+/// about, behind a token only this user can read (`hub.json`), with `extra` routes for what only
+/// the desktop does (settings, terminals, stopping the hub). It runs whatever the remote settings
+/// say; the phone's server is a [`RemoteServer`].
+pub struct LocalServer {
+    addr: SocketAddr,
+    status: watch::Sender<RemoteStatus>,
+    shutdown: watch::Sender<bool>,
+    task: Option<JoinHandle<()>>,
+}
+
+impl LocalServer {
+    /// Bind an ephemeral loopback port and start serving. Must be called from within a tokio
+    /// runtime context.
+    /// `extra` makes the desktop-only routes; it is handed the status, whose
+    /// `connected_clients` counts the apps connected.
+    pub async fn start(
+        hub: Arc<dyn HubApi>,
+        token: String,
+        extra: impl FnOnce(&watch::Sender<RemoteStatus>) -> axum::Router<server::AppState>,
+    ) -> anyhow::Result<LocalServer> {
+        anyhow::ensure!(token.len() >= 16, "the local token is too short");
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let addr = listener.local_addr()?;
+        let (status, _) = watch::channel(RemoteStatus { running: true, local_url: Some(local_url_for(addr)), ..Default::default() });
+        let (shutdown, _) = watch::channel(false);
+        let state = server::AppState {
+            hub,
+            token: Arc::from(token.as_str()),
+            status: status.clone(),
+            shutdown: shutdown.subscribe(),
+            computer: None,
+            admin: true,
+        };
+        let app = server::router(state, extra(&status));
+        let mut stop_rx = shutdown.subscribe();
+        let task = tokio::spawn(async move {
+            let served = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+                .with_graceful_shutdown(async move {
+                    let _ = stop_rx.wait_for(|v| *v).await;
+                })
+                .await;
+            if let Err(e) = served {
+                tracing::error!("local server failed: {e}");
+            }
+        });
+        Ok(LocalServer { addr, status, shutdown, task: Some(task) })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.addr.port()
+    }
+
+    /// How many desktop apps are connected (live sockets).
+    pub fn clients(&self) -> usize {
+        self.status.borrow().connected_clients
+    }
+
+    /// Stop serving and close every client.
+    pub async fn stop(mut self) {
+        let _ = self.shutdown.send(true);
+        if let Some(mut task) = self.task.take()
+            && tokio::time::timeout(Duration::from_secs(3), &mut task).await.is_err()
+        {
+            task.abort();
+        }
+    }
+}
+
+impl Drop for LocalServer {
+    fn drop(&mut self) {
+        let _ = self.shutdown.send(true);
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+pub use server::AppState;
+
 /// Resolves once `rx` reads `true` (or its sender is gone).
 pub(crate) async fn stopped(rx: &mut watch::Receiver<bool>) {
     let _ = rx.wait_for(|stop| *stop).await;
@@ -280,28 +373,40 @@ fn percent_encode(s: &str) -> String {
     out
 }
 
-async fn bind_listener(bind: &str, port: u16) -> anyhow::Result<TcpListener> {
+/// How long an exact port that is busy is retried: its previous owner may be shutting down.
+const BUSY_PORT_RETRY: std::time::Duration = std::time::Duration::from_secs(3);
+
+async fn bind_listener(bind: &str, port: u16, spread: u16) -> anyhow::Result<TcpListener> {
     let host = bind.trim().trim_start_matches('[').trim_end_matches(']');
     let host = if host.is_empty() { "127.0.0.1" } else { host };
     if port == 0 {
         return Ok(TcpListener::bind((host, 0)).await?);
     }
+    let in_use = |e: &std::io::Error| e.kind() == std::io::ErrorKind::AddrInUse;
+    if spread == 0 {
+        let give_up = tokio::time::Instant::now() + BUSY_PORT_RETRY;
+        loop {
+            match TcpListener::bind((host, port)).await {
+                Ok(l) => return Ok(l),
+                Err(e) if in_use(&e) && tokio::time::Instant::now() < give_up => tokio::time::sleep(std::time::Duration::from_millis(250)).await,
+                Err(e) if in_use(&e) => anyhow::bail!("port {port} on {host} is already in use"),
+                Err(e) => return Err(anyhow::anyhow!("cannot bind {host}:{port}: {e}")),
+            }
+        }
+    }
+    let last = port.saturating_add(spread);
     let mut last_err = None;
-    for p in port..=port.saturating_add(10) {
+    for p in port..=last {
         match TcpListener::bind((host, p)).await {
             Ok(l) => return Ok(l),
-            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            Err(e) if in_use(&e) => {
                 tracing::debug!("remote: port {p} in use, trying next");
                 last_err = Some(e);
             }
             Err(e) => return Err(anyhow::anyhow!("cannot bind {host}:{p}: {e}")),
         }
     }
-    Err(anyhow::anyhow!(
-        "ports {port}-{} on {host} are all in use ({})",
-        port.saturating_add(10),
-        last_err.map(|e| e.to_string()).unwrap_or_default()
-    ))
+    Err(anyhow::anyhow!("ports {port}-{last} on {host} are all in use ({})", last_err.map(|e| e.to_string()).unwrap_or_default()))
 }
 
 fn local_url_for(addr: SocketAddr) -> String {

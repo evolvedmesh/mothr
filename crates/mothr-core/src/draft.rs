@@ -50,6 +50,9 @@ pub struct Draft {
     /// A general chat, not tied to a project folder.
     #[serde(default)]
     pub general: bool,
+    /// Run the chat in a git worktree of its own; None = what the settings say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<bool>,
     /// It was being written in the full-screen prompt editor.
     #[serde(default)]
     pub editor_open: bool,
@@ -74,6 +77,7 @@ impl Draft {
             project: None,
             extra_projects: vec![],
             general: false,
+            worktree: None,
             editor_open: false,
             created_at: now,
             updated_at: now,

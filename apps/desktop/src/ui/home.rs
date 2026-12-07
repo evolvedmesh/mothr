@@ -60,11 +60,18 @@ pub struct Home {
     extra: Vec<ProjectRef>,
     /// A general chat, not tied to any project folder.
     general: bool,
+    /// Run the chat in a worktree of its own (None = what the settings say). It stays as picked
+    /// for the next chats too.
+    worktree: Option<bool>,
+    /// The branch the worktree starts from (None = what the repo has checked out).
+    worktree_base: Option<String>,
     /// Model for the next chat (None = the agent's own default).
     model: Option<String>,
     /// Reasoning effort / context window for the next chat (None = the agent's own default).
     effort: Option<String>,
     context: Option<String>,
+    /// Permission mode picked for the next chat (None = what the agent starts in).
+    mode: Option<PermissionMode>,
     slash_sel: usize,
     /// The headline being typed out.
     headline: Typewriter,
@@ -222,9 +229,12 @@ impl Home {
             project: None,
             extra: vec![],
             general: false,
+            worktree: None,
+            worktree_base: None,
             model: None,
             effort: None,
             context: None,
+            mode: None,
             slash_sel: 0,
             headline: Typewriter::default(),
             terminal: None,
@@ -269,6 +279,7 @@ impl Home {
             self.context = draft.context.clone();
         }
         self.general = draft.general;
+        self.worktree = draft.worktree;
         if draft.project.is_some() {
             self.project = draft.project.clone();
         }
@@ -293,6 +304,7 @@ impl Home {
             project: self.project.clone(),
             extra_projects: self.extra.clone(),
             general: self.general,
+            worktree: self.worktree,
             editor_open: self.editor.is_some(),
             created_at: self.created_at,
             updated_at: chrono::Utc::now(),
@@ -403,7 +415,7 @@ impl Home {
     }
 
     fn editor_info(&self) -> EditorInfo {
-        EditorInfo { agent: self.agent, place: self.project_name(), attachments: self.attachments.len(), save: self.save.clone() }
+        EditorInfo { agent: self.agent, title: "New chat".into(), place: self.project_name(), attachments: self.attachments.len(), save: Some(self.save.clone()), ..Default::default() }
     }
 
     fn push_info(&self, cx: &mut Context<Self>) {
@@ -433,6 +445,8 @@ impl Home {
                     this.start(window, cx);
                 }
                 PromptEditorEvent::Delete => cx.emit(HomeEvent::Delete),
+                // Only a running chat offers these.
+                PromptEditorEvent::Queue | PromptEditorEvent::SendNow => {}
             });
             self.editor = Some((editor, sub));
             cx.emit(HomeEvent::Editor);
@@ -567,6 +581,7 @@ impl Home {
 
     pub fn set_project(&mut self, p: ProjectRef, cx: &mut Context<Self>) {
         self.extra.retain(|x| x.path != p.path);
+        self.worktree_base = None;
         self.project = Some(p);
         self.general = false;
         self.changed(cx);
@@ -582,6 +597,7 @@ impl Home {
                 }
             }
             _ => {
+                self.worktree_base = None;
                 self.project = Some(p);
                 self.general = false;
             }
@@ -596,6 +612,7 @@ impl Home {
             return;
         }
         let p = self.extra.remove(i);
+        self.worktree_base = None;
         if let Some(old) = self.project.replace(p) {
             self.extra.insert(i, old);
         }
@@ -618,9 +635,96 @@ impl Home {
         cx.notify();
     }
 
+    /// The primary project is a git repo a worktree can be made of.
+    fn can_worktree(&self, cx: &App) -> bool {
+        !self.general && self.project.as_ref().is_some_and(|p| crate::repo::is_repo(&self.store.read(cx).hub, &p.path))
+    }
+
+    /// Whether the chat will run in a worktree: asked for, or the settings' default.
+    fn use_worktree(&self, cx: &App) -> bool {
+        self.can_worktree(cx) && self.worktree.unwrap_or_else(|| self.store.read(cx).hub.settings().worktree_by_default)
+    }
+
+    fn set_worktree(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.worktree = Some(on);
+        self.changed(cx);
+        cx.notify();
+    }
+
+    fn set_worktree_base(&mut self, base: Option<String>, cx: &mut Context<Self>) {
+        self.worktree = Some(true);
+        self.worktree_base = base;
+        self.changed(cx);
+        cx.notify();
+    }
+
+    /// Where the chat runs: the repo's own checkout, or a worktree (and which branch it starts
+    /// from), behind one quiet chip. Only offered for a git repo.
+    fn worktree_chip(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if !self.can_worktree(cx) {
+            return None;
+        }
+        let on = self.use_worktree(cx);
+        let base = self.worktree_base.clone();
+        let repo = self.project.as_ref().map(|p| p.path.clone()).unwrap_or_default();
+        let git = crate::repo::Repo::new(self.store.read(cx).hub.clone());
+        let weak = cx.entity().downgrade();
+        let label = match (&base, on) {
+            (_, false) => "This checkout".to_string(),
+            (Some(b), true) => format!("Worktree · {b}"),
+            (None, true) => "New worktree".to_string(),
+        };
+        let tip = if on {
+            "Runs on a new branch in a worktree of its own, so other chats on this repo don't touch these files"
+        } else {
+            "Runs in the repo's own checkout, next to anything else working in it"
+        };
+        Some(
+            Button::new("home-worktree")
+                .ghost()
+                .icon(icon(if on { "git-fork" } else { "folder" }))
+                .label(label)
+                .tooltip(tip)
+                .dropdown_menu(move |mut menu, _, _| {
+                    menu = menu.label("Where it runs");
+                    let w = weak.clone();
+                    menu = menu.item(PopupMenuItem::new("This checkout — the repo's own folder").icon(icon("folder")).checked(!on).on_click(move |_, _, cx| {
+                        if let Some(e) = w.upgrade() {
+                            e.update(cx, |h, cx| h.set_worktree(false, cx));
+                        }
+                    }));
+                    let w = weak.clone();
+                    menu = menu.item(PopupMenuItem::new("New worktree — its own branch and folder").icon(icon("git-fork")).checked(on && base.is_none()).on_click(move |_, _, cx| {
+                        if let Some(e) = w.upgrade() {
+                            e.update(cx, |h, cx| h.set_worktree_base(None, cx));
+                        }
+                    }));
+                    if on {
+                        // Cheap: a handful of branch names, read when the menu opens.
+                        let branches: Vec<String> = git.local_branches(&repo).into_iter().take(12).collect();
+                        if !branches.is_empty() {
+                            menu = menu.separator().label("Start from branch");
+                            for b in branches {
+                                let w = weak.clone();
+                                let pick = b.clone();
+                                menu = menu.item(PopupMenuItem::new(b.clone()).icon(icon("git-branch")).checked(base.as_deref() == Some(b.as_str())).on_click(move |_, _, cx| {
+                                    if let Some(e) = w.upgrade() {
+                                        let pick = pick.clone();
+                                        e.update(cx, |h, cx| h.set_worktree_base(Some(pick), cx));
+                                    }
+                                }));
+                            }
+                        }
+                    }
+                    menu
+                }),
+        )
+    }
+
     fn select_agent(&mut self, agent: AgentKind, cx: &mut Context<Self>) {
         if self.agent != Some(agent) {
             self.agent = Some(agent);
+            self.mode = None;
             let settings = self.store.read(cx).hub.settings();
             self.model = settings.preferred_model(agent);
             self.effort = settings.preferred_effort(agent);
@@ -781,17 +885,10 @@ impl Home {
         .detach();
     }
 
-    /// The app-wide default permission mode (persisted in settings).
-    fn default_mode(&self, cx: &App) -> PermissionMode {
-        self.store.read(cx).hub.settings().default_mode
-    }
-
-    fn set_default_mode(&mut self, mode: PermissionMode, cx: &mut Context<Self>) {
-        let hub = self.store.read(cx).hub.clone();
-        let mut s = hub.settings();
-        s.default_mode = mode;
-        hub.update_settings(s);
-        cx.notify();
+    /// The permission mode the next chat with `agent` starts in: the one picked here, else the
+    /// agent's start mode (the last one chosen, when remembering is on).
+    fn new_mode(&self, agent: AgentKind, cx: &App) -> PermissionMode {
+        self.mode.unwrap_or_else(|| self.store.read(cx).hub.settings().new_chat_mode(agent))
     }
 
     /// Send the first message, unless the repo is on a branch worth a second thought first.
@@ -809,13 +906,16 @@ impl Home {
     /// branches.
     fn open_gate(&mut self, cx: &mut Context<Self>) -> bool {
         let settings = self.store.read(cx).hub.settings();
-        let Some(project) = self.project.as_ref().filter(|_| !self.general && settings.warn_off_base_branch && !settings.base_branches.is_empty()) else { return false };
+        // A worktree that starts from a branch of your choice doesn't care what the repo is on.
+        let own_base = self.worktree_base.is_some() && self.use_worktree(cx);
+        let Some(project) = self.project.as_ref().filter(|_| !self.general && !own_base && settings.warn_off_base_branch && !settings.base_branches.is_empty()) else { return false };
         let path = project.path.clone();
-        let Some(head) = mothr_projects::git::head(&path) else { return false };
+        let git = crate::repo::Repo::new(self.store.read(cx).hub.clone());
+        let Some(head) = git.head(&path) else { return false };
         if matches!(&head, mothr_projects::git::Head::Branch(b) if settings.base_branches.iter().any(|p| p == b)) {
             return false;
         }
-        let mut options = mothr_projects::git::local_branches(&path);
+        let mut options = git.local_branches(&path);
         // A repo with none of your base branches has nowhere to suggest.
         let have: Vec<&String> = settings.base_branches.iter().filter(|p| options.contains(p)).collect();
         if have.is_empty() {
@@ -840,7 +940,8 @@ impl Home {
         g.error = None;
         let (path, branch) = (g.path.clone(), g.target.clone());
         cx.notify();
-        let result = cx.background_executor().spawn(async move { mothr_projects::git::switch_and_pull(&path, &branch) });
+        let git = crate::repo::Repo::new(self.store.read(cx).hub.clone());
+        let result = cx.background_executor().spawn(async move { git.switch_and_pull(&path, &branch) });
         cx.spawn_in(window, async move |this, cx| {
             let result = result.await;
             let _ = this.update_in(cx, |this, window, cx| match result {
@@ -878,10 +979,21 @@ impl Home {
                 return;
             }
         };
-        let mode = self.default_mode(cx).for_agent(agent);
+        let mode = self.new_mode(agent, cx).for_agent(agent);
+        let worktree = self.use_worktree(cx).then(|| WorktreeRequest { base: self.worktree_base.clone() });
         self.remember(cx);
         // Attachments travel with the first message, so it goes as a prompt of its own.
-        let attachments: Vec<Attachment> = self.attachments.iter().map(|path| Attachment { mime: mime_for(path), path: path.clone() }).collect();
+        let hub = self.store.read(cx).hub.clone();
+        let mut attachments: Vec<Attachment> = vec![];
+        for path in &self.attachments {
+            match crate::repo::to_hub(&hub, path) {
+                Ok(sent) => attachments.push(Attachment { mime: mime_for(path), path: sent }),
+                Err(e) => {
+                    window.push_notification(Notification::error(format!("Couldn't send {}: {e:#}", path.display())), cx);
+                    return;
+                }
+            }
+        }
         let prompt = if attachments.is_empty() { Some(text.clone()) } else { None };
         let cmd = AppCommand::NewSession {
             agent,
@@ -894,6 +1006,7 @@ impl Home {
             prompt,
             workspace: self.store.read(cx).active_workspace_id(),
             extra_projects: if self.general { vec![] } else { self.extra.iter().map(|p| p.path.clone()).collect() },
+            worktree,
         };
         let id = self.store.update(cx, |s, cx| s.dispatch(cmd, window, cx));
         if let Some(id) = id {
@@ -924,9 +1037,9 @@ impl Home {
 }
 
 #[cfg(target_os = "macos")]
-const EDITOR_KEYS: &str = "⌘⇧E";
+pub(super) const EDITOR_KEYS: &str = "⌘⇧E";
 #[cfg(not(target_os = "macos"))]
-const EDITOR_KEYS: &str = "Ctrl+Shift+E";
+pub(super) const EDITOR_KEYS: &str = "Ctrl+Shift+E";
 
 /// Button that picks one of the detected agents.
 pub fn agent_menu<T: 'static>(
@@ -967,7 +1080,8 @@ pub fn agent_menu<T: 'static>(
 /// Permission-mode picker. In a composer it is a quiet chip (`chip`: no caret, and the mode's
 /// description as its tooltip); in Settings it reads as a form control.
 pub fn mode_menu<T: 'static>(
-    id: &'static str,
+    id: impl Into<ElementId>,
+    agent: AgentKind,
     modes: Vec<PermissionMode>,
     mode: PermissionMode,
     chip: Option<String>,
@@ -978,7 +1092,7 @@ pub fn mode_menu<T: 'static>(
     Button::new(id)
         .ghost()
         .icon(icon(mode_icon(mode)))
-        .label(mode.label())
+        .label(agent.mode_label(mode))
         .map(|b| match &chip {
             Some(tip) => b.tooltip(tip.clone()),
             None => b.dropdown_caret(true),
@@ -988,10 +1102,11 @@ pub fn mode_menu<T: 'static>(
             menu = menu.label("Permissions");
             for m in &modes {
                 let m = *m;
+                let spec = agent.mode_spec(m);
                 let weak = weak.clone();
                 let set = set.clone();
                 menu = menu.item(
-                    PopupMenuItem::new(format!("{} — {}", m.label(), m.description()))
+                    PopupMenuItem::new(format!("{} — {}", spec.label, spec.description))
                         .icon(icon(mode_icon(m)))
                         .checked(m == mode)
                         .on_click(move |_, window, cx| {
@@ -1005,6 +1120,12 @@ pub fn mode_menu<T: 'static>(
         })
 }
 
+/// The tooltip of a mode picker: what `agent` calls the mode, and what it does.
+pub fn mode_tip(agent: AgentKind, mode: PermissionMode) -> String {
+    let spec = agent.mode_spec(mode);
+    format!("{} — {}", spec.label, spec.description)
+}
+
 pub fn mode_icon(m: PermissionMode) -> &'static str {
     match m {
         PermissionMode::Ask => "shield-check",
@@ -1012,6 +1133,9 @@ pub fn mode_icon(m: PermissionMode) -> &'static str {
         PermissionMode::Auto => "zap",
         PermissionMode::Plan => "map",
         PermissionMode::AllowAll => "shield-alert",
+        PermissionMode::Autopilot => "plane",
+        PermissionMode::DontAsk => "file-check",
+        PermissionMode::ReadOnly => "eye",
     }
 }
 
@@ -1105,21 +1229,20 @@ impl Render for Home {
         let terminal_dir = self.terminal_dir();
         let pal = tokens::p(cx);
         let run_chip = self.run_settings_chip(cx);
+        let worktree_chip = self.worktree_chip(cx);
         let attachments = self.attachments.clone();
         let store = self.store.read(cx);
         let no_agents = store.agents_scanned && store.available_agents().is_empty();
         let general = self.general;
         let weak = cx.entity().downgrade();
         let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
-        let default_mode = self.default_mode(cx);
-        // What the chosen agent and model can run; without the default mode they run its nearest.
-        let modes = self.agent.map(|a| permission_modes(a, &store.known_models(a), self.model.as_deref())).unwrap_or_else(|| PermissionMode::ALL.to_vec());
-        let effective_mode = default_mode.closest_in(&modes);
-        let mode_tip = if effective_mode != default_mode {
-            format!("{} — {}. This agent and model run it as {}.", default_mode.label(), default_mode.description(), effective_mode.label())
-        } else {
-            format!("{} — {}", default_mode.label(), default_mode.description())
+        // What the chosen agent and model can run; the start mode falls back to its nearest.
+        let (mode_agent, modes) = match self.agent {
+            Some(a) => (a, permission_modes(a, &store.known_models(a), self.model.as_deref())),
+            None => (AgentKind::ClaudeCode, AgentKind::ClaudeCode.supported_modes()),
         };
+        let mode = self.new_mode(mode_agent, cx).closest_in(&modes);
+        let mode_tip = mode_tip(mode_agent, mode);
         let extra = if general { vec![] } else { self.extra.clone() };
         let project_label = match &self.project {
             _ if general => "General".to_string(),
@@ -1284,7 +1407,11 @@ impl Render for Home {
                                         .on_click(cx.listener(|this, _, window, cx| this.open_editor(window, cx))),
                                 ))
                             })
-                            .child(mode_menu("home-mode", modes, default_mode, Some(mode_tip), weak.clone(), |h: &mut Home, m, _, cx| h.set_default_mode(m, cx)))
+                            .child(mode_menu("home-mode", mode_agent, modes, mode, Some(mode_tip), weak.clone(), |h: &mut Home, m, _, cx| {
+                                h.mode = Some(m);
+                                cx.notify();
+                            }))
+                            .children(worktree_chip)
                             .child(div().flex_1())
                             .child(run_chip),
                     )

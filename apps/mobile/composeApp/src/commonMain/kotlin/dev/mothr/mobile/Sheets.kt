@@ -87,7 +87,7 @@ fun ComputersSheet(model: AppModel) {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("Unpair ${c.name}?", style = type.body, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Text("Unpair ${model.nameOf(c)}?", style = type.body, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                             Btn("Cancel", tone = Tone.Ghost) { unpairing = null }
                             Btn("Unpair", tone = Tone.Danger) {
                                 unpairing = null
@@ -96,6 +96,7 @@ fun ComputersSheet(model: AppModel) {
                         }
                         else -> ComputerRow(
                             c,
+                            twin = model.sharesName(c),
                             selected = c === model.current,
                             onSelect = { model.select(c) },
                             onRename = { unpairing = null; renaming = c.id },
@@ -111,7 +112,7 @@ fun ComputersSheet(model: AppModel) {
 }
 
 @Composable
-private fun ComputerRow(computer: Computer, selected: Boolean, onSelect: () -> Unit, onRename: () -> Unit, onUnpair: () -> Unit) {
+private fun ComputerRow(computer: Computer, twin: Boolean, selected: Boolean, onSelect: () -> Unit, onRename: () -> Unit, onUnpair: () -> Unit) {
     val (color, state) = connectionLook(computer)
     Row(
         Modifier.fillMaxWidth().tap(shape = Radius.lg, onClick = onSelect).padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
@@ -124,7 +125,8 @@ private fun ComputerRow(computer: Computer, selected: Boolean, onSelect: () -> U
                 Text(computer.name, style = type.label, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 if (selected) Ico(Res.drawable.ic_check, tint = pal.brand, size = 14.dp)
             }
-            Text(state ?: computer.address, style = type.caption.copy(color = pal.textFaint), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // Two computers with one name are told apart by their addresses, even while one is not connected.
+            Text(if (twin && state != null) "${computer.address} · $state" else state ?: computer.address, style = type.caption.copy(color = pal.textFaint), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (computer.needsYou > 0) Pill("${computer.needsYou} waiting", color = pal.warning)
         IconBtn(Res.drawable.ic_pencil, onClick = onRename)

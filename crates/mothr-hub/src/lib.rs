@@ -17,6 +17,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc};
 
 mod github;
+mod pr;
 mod skills;
 
 pub use mothr_skills::{POPULAR as POPULAR_SKILLS, SkillCatalog};
@@ -52,6 +53,7 @@ struct State {
     /// Skill installs running now.
     skills_installing: Vec<SkillSource>,
     github: github::GithubState,
+    pr: pr::PrWatch,
     /// Unsent new chats, most recently edited first (one file each in `drafts/`).
     drafts: Vec<Draft>,
 }
@@ -86,6 +88,8 @@ pub struct Hub {
     terminals_dirty: Arc<(parking_lot::Mutex<HashSet<TerminalId>>, tokio::sync::Notify)>,
     /// Wakes the GitHub poller early.
     github_wake: tokio::sync::Notify,
+    /// Things to tell whoever connects first: what went wrong before anyone was there to see it.
+    notices: parking_lot::Mutex<Vec<(NoticeLevel, String)>>,
 }
 
 impl Hub {
@@ -112,6 +116,7 @@ impl Hub {
             terminals,
             terminals_dirty,
             github_wake: tokio::sync::Notify::new(),
+            notices: Default::default(),
         });
         hub.load_sessions();
         hub.load_models();
@@ -131,11 +136,17 @@ impl Hub {
         rt.spawn(async move { h.github_loop().await });
         hub.rescan_agents();
         hub.rescan_projects();
+        hub.prune_worktrees();
         hub
     }
 
     pub fn settings(&self) -> Settings {
         self.settings.read().clone()
+    }
+
+    /// Show a toast to the first client that connects (a hub starts before any is there).
+    pub fn notify_on_connect(&self, level: NoticeLevel, text: String) {
+        self.notices.lock().push((level, text));
     }
 
     /// The terminals beside chats (the desktop paints them from here).
@@ -166,10 +177,10 @@ impl Hub {
         }
     }
 
-    /// Where a chat's terminal starts: its primary repo (home for a general chat).
+    /// Where a chat's terminal starts: its worktree or primary repo (home for a general chat).
     fn terminal_cwd(&self, id: TerminalId, cwd: Option<PathBuf>) -> PathBuf {
         cwd.filter(|c| c.is_dir())
-            .or_else(|| self.state.read().session(id).map(|s| s.meta.project.clone()).filter(|p| p.is_dir()))
+            .or_else(|| self.state.read().session(id).map(|s| s.meta.cwd().to_path_buf()).filter(|p| p.is_dir()))
             .unwrap_or_else(home_dir)
     }
 
@@ -181,6 +192,10 @@ impl Hub {
         }
         if old.agents != new.agents {
             self.rescan_agents();
+        }
+        let modes = new.new_chat_modes();
+        if modes != old.new_chat_modes() {
+            self.broadcast(HubEvent::NewChatModes { modes });
         }
         if old.project_roots != new.project_roots || old.scan_depth != new.scan_depth {
             self.rescan_projects();
@@ -345,6 +360,8 @@ impl Hub {
                     title: "model probe".into(),
                     skills: vec![],
                     skills_note: None,
+                    artifacts: false,
+                    general: false,
                 };
                 let (tx, mut rx) = mpsc::unbounded_channel();
                 let Ok(cmd) = mothr_agents::spawn(&transport, spec, tx) else { return };
@@ -580,6 +597,13 @@ impl Hub {
                 s.meta.status = SessionStatus::Ended;
             }
             s.meta.remote_control = RemoteControlState::default();
+            // A chat from before each agent had its own modes may hold one its agent lacks.
+            s.meta.permission_mode = s.meta.permission_mode.for_agent(s.meta.agent);
+            // Mothr was closed while the worktree was being made.
+            if let Some(w) = s.meta.worktree.as_mut().filter(|w| w.creating) {
+                w.creating = false;
+                w.removed = !w.path.join(".git").exists();
+            }
             // Older versions counted tokens billed across a whole turn as context; that can't
             // exceed the window, so it's unknown until the agent next reports it.
             let c = &mut s.meta.context;
@@ -646,6 +670,29 @@ impl Hub {
                     }
                 }
                 Err(e) => tracing::warn!("serialize session: {e}"),
+            }
+        }
+    }
+
+    /// The chats working or waiting for an answer (not subagents, not ones only ready for the
+    /// next message): what a background hub stays alive for.
+    pub fn busy_chats(&self) -> usize {
+        self.state.read().sessions.iter().filter(|s| s.meta.parent.is_none() && s.meta.status.is_busy()).count()
+    }
+
+    /// End the agent of every running chat. The chats stay, ended, and can be resumed.
+    pub fn stop_chats(&self) {
+        let running: Vec<SessionId> = {
+            let st = self.state.read();
+            for tx in st.drivers.values() {
+                let _ = tx.send(SessionCommand::Shutdown);
+            }
+            st.drivers.keys().copied().collect()
+        };
+        for id in running {
+            let live = self.state.read().session(id).is_some_and(|s| s.meta.status.is_live());
+            if live {
+                self.on_session_event(id, SessionEvent::Status { status: SessionStatus::Ended });
             }
         }
     }
@@ -832,6 +879,7 @@ impl Hub {
         meta.parent = Some(parent);
         meta.workspace = pm.workspace;
         meta.extra_projects = pm.extra_projects.clone();
+        meta.worktree = pm.worktree.clone();
         meta.model = pm.model.clone();
         meta.status = SessionStatus::Working;
         meta.subagent = Some(SubagentInfo {
@@ -987,9 +1035,13 @@ impl Hub {
 
     fn spawn_driver_at(&self, meta: &SessionMeta, resume: bool, resume_at: Option<String>) -> anyhow::Result<CommandTx> {
         let transport = self.transport_for(meta.agent)?;
-        let system_prompt = (meta.kind == SessionKind::Design).then(|| mothr_design::INSTRUCTIONS.to_string());
-        if meta.kind == SessionKind::Design {
+        let claude_design = meta.kind == SessionKind::Design && meta.design_engine == Some(DesignEngine::ClaudeDesign);
+        let system_prompt = (meta.kind == SessionKind::Design).then(|| if claude_design { mothr_design::CLAUDE_DESIGN_INSTRUCTIONS } else { mothr_design::INSTRUCTIONS }.to_string());
+        if meta.kind == SessionKind::Design && !claude_design {
             mothr_design::ensure_scaffold(&meta.project, &meta.project_name())?;
+        }
+        if let Some(w) = &meta.worktree {
+            anyhow::ensure!(!w.removed && w.path.is_dir(), "This chat's worktree is gone, so it can't go on. Start a new chat.");
         }
         let (default_model, skills_auto) = {
             let s = self.settings.read();
@@ -1004,7 +1056,7 @@ impl Hub {
             id: meta.id,
             agent: meta.agent,
             kind: meta.kind,
-            cwd: meta.project.clone(),
+            cwd: meta.cwd().to_path_buf(),
             mode: meta.permission_mode,
             model: meta.model.clone().or(default_model),
             effort: meta.effort.clone(),
@@ -1017,6 +1069,8 @@ impl Hub {
             title: meta.title.clone(),
             skills,
             skills_note,
+            artifacts: meta.kind == SessionKind::Chat,
+            general: meta.general,
         };
         let _guard = self.rt.enter();
         mothr_agents::spawn(&transport, spec, self.driver_tx.clone())
@@ -1035,6 +1089,7 @@ impl Hub {
         prompt: Option<String>,
         workspace: Option<WorkspaceId>,
         extra_projects: Vec<PathBuf>,
+        worktree: Option<WorktreeRequest>,
     ) -> anyhow::Result<SessionId> {
         let general = project.as_os_str().is_empty() && kind == SessionKind::Chat;
         if general {
@@ -1055,6 +1110,26 @@ impl Hub {
         meta.effort = effort.filter(|e| !e.is_empty());
         meta.context_limit = context.filter(|c| !c.is_empty());
         meta.general = general;
+        // A design is made in Claude Design when the agent has it and the user hasn't chosen
+        // otherwise; a Claude Code without `/design` (older, or not signed in to claude.ai) makes
+        // Mothr's design files instead, and says so.
+        let mut design_fallback = false;
+        if kind == SessionKind::Design {
+            let mut engine = self.settings.read().design_engine(agent);
+            if engine == DesignEngine::ClaudeDesign {
+                // The commands are learned when the agent first starts; until then, try it.
+                let missing = self.state.read().commands.get(&agent).is_some_and(|c| !c.iter().any(|c| c.name == "design"));
+                if missing {
+                    engine = DesignEngine::MothrFiles;
+                    design_fallback = true;
+                }
+            }
+            meta.design_engine = Some(engine);
+        }
+        let prompt = match (meta.design_engine, prompt) {
+            (Some(DesignEngine::ClaudeDesign), Some(p)) if !p.trim().is_empty() => Some(claude_design_prompt(&p)),
+            (_, p) => p,
+        };
         if kind == SessionKind::Chat && !general {
             meta.extra_projects = normalize_extra_projects(&project, extra_projects);
         }
@@ -1062,7 +1137,22 @@ impl Hub {
             let st = self.state.read();
             workspace.filter(|w| st.workspaces.iter().any(|x| x.id == *w)).or_else(|| st.default_workspace())
         };
-        let tx = self.spawn_driver(&meta, false)?;
+        // A chat in a worktree starts once the worktree is made; what's sent meanwhile waits.
+        let pending = match worktree.filter(|_| kind == SessionKind::Chat && !general) {
+            Some(request) => {
+                let slug = prompt.as_deref().map(mothr_git::worktree::slugify).unwrap_or_default();
+                let slug = if slug.is_empty() { format!("chat-{}", &meta.id.simple().to_string()[..6]) } else { slug };
+                let plan = mothr_git::worktree::plan(&project, &worktrees_dir(), &slug, request.base.as_deref())?;
+                meta.worktree = Some(Worktree { path: plan.path.clone(), branch: plan.branch.clone(), base: plan.base.clone(), creating: true, removed: false });
+                let (tx, rx) = mpsc::unbounded_channel();
+                Some((tx, plan, rx))
+            }
+            None => None,
+        };
+        let (tx, pending) = match pending {
+            Some((tx, plan, rx)) => (tx, Some((plan, rx))),
+            None => (self.spawn_driver(&meta, false)?, None),
+        };
         let id = meta.id;
         let extra = meta.extra_projects.clone();
         let mut state = SessionState::new(meta);
@@ -1075,6 +1165,14 @@ impl Hub {
             st.dirty.insert(id);
         }
         self.broadcast(HubEvent::SessionCreated { state: Box::new(state) });
+        if design_fallback {
+            self.on_session_event(
+                id,
+                SessionEvent::Upsert {
+                    entry: Entry::Notice { id: new_entry_id(), level: NoticeLevel::Warning, text: "This Claude Code has no /design (it needs a recent version signed in to claude.ai), so the design is made as Mothr design files.".into() },
+                },
+            );
+        }
         if !general {
             for p in extra.iter().rev().chain(std::iter::once(&project)) {
                 self.projects.touch_recent(p);
@@ -1084,7 +1182,159 @@ impl Hub {
         if let Some(text) = prompt.filter(|p| !p.trim().is_empty()) {
             let _ = tx.send(SessionCommand::Prompt { text, attachments: vec![], delivery: Delivery::Normal });
         }
+        if let Some((plan, rx)) = pending {
+            self.make_worktree(id, project, plan, rx);
+        }
         Ok(id)
+    }
+
+    /// Make a new chat's worktree in the background, then start its agent there and hand it
+    /// everything sent to the chat meanwhile (`waiting`). A failure ends the chat with a notice.
+    fn make_worktree(&self, id: SessionId, repo: PathBuf, plan: mothr_git::worktree::Plan, mut waiting: mpsc::UnboundedReceiver<SessionCommand>) {
+        let Some(hub) = self.me.upgrade() else { return };
+        self.rt.spawn(async move {
+            let made = {
+                let (repo, plan) = (repo.clone(), plan.clone());
+                tokio::task::spawn_blocking(move || mothr_git::worktree::create(&repo, &plan)).await.map_err(anyhow::Error::from).and_then(|r| r)
+            };
+            let started = made.and_then(|copied| {
+                if !copied.is_empty() {
+                    tracing::info!("copied {} .worktreeinclude entries into {}", copied.len(), plan.path.display());
+                }
+                let meta = hub.state.read().session(id).map(|s| s.meta.clone());
+                let Some(mut meta) = meta else {
+                    // The chat was deleted meanwhile: there is nobody to use it.
+                    let _ = mothr_git::worktree::remove(&repo, &plan.path, &plan.branch, true, true);
+                    return Ok(None);
+                };
+                if let Some(w) = meta.worktree.as_mut() {
+                    w.creating = false;
+                }
+                hub.spawn_driver(&meta, false).map(Some)
+            });
+            match started {
+                Ok(None) => {}
+                Ok(Some(tx)) => {
+                    let _ = hub.update_meta(id, |m| {
+                        if let Some(w) = m.worktree.as_mut() {
+                            w.creating = false;
+                        }
+                    });
+                    {
+                        // Hand over what arrived so far, and make the driver the one to send to.
+                        let mut st = hub.state.write();
+                        while let Ok(c) = waiting.try_recv() {
+                            let _ = tx.send(c);
+                        }
+                        st.drivers.insert(id, tx.clone());
+                    }
+                    // Whatever was sent to the placeholder just before it was replaced.
+                    tokio::spawn(async move {
+                        while let Some(c) = waiting.recv().await {
+                            let _ = tx.send(c);
+                        }
+                    });
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_dir(&plan.path);
+                    hub.state.write().drivers.remove(&id);
+                    let _ = hub.update_meta(id, |m| {
+                        if let Some(w) = m.worktree.as_mut() {
+                            w.creating = false;
+                            w.removed = true;
+                        }
+                    });
+                    hub.on_session_event(
+                        id,
+                        SessionEvent::Upsert { entry: Entry::Notice { id: new_entry_id(), level: NoticeLevel::Error, text: format!("Couldn't create the worktree: {e}") } },
+                    );
+                    hub.on_session_event(id, SessionEvent::Status { status: SessionStatus::Error("Couldn't create the worktree".into()) });
+                }
+            }
+        });
+    }
+
+    /// Forget worktrees whose folder is gone, in the repos chats made them in.
+    fn prune_worktrees(&self) {
+        let repos: HashSet<PathBuf> = self.state.read().sessions.iter().filter(|s| s.meta.worktree.as_ref().is_some_and(|w| !w.removed)).map(|s| s.meta.project.clone()).collect();
+        if repos.is_empty() {
+            return;
+        }
+        self.rt.spawn_blocking(move || {
+            for repo in repos {
+                if repo.is_dir()
+                    && let Err(e) = mothr_git::worktree::prune(&repo)
+                {
+                    tracing::warn!("pruning the worktrees of {}: {e:#}", repo.display());
+                }
+            }
+        });
+    }
+
+    /// What removing the chat's worktree would lose.
+    fn chat_worktree_status(&self, id: SessionId) -> anyhow::Result<WorktreeStatus> {
+        let meta = self.state.read().session(id).map(|s| s.meta.clone()).ok_or_else(|| anyhow::anyhow!("no such session"))?;
+        let w = meta.worktree.filter(|w| !w.creating).ok_or_else(|| anyhow::anyhow!("This chat has no worktree"))?;
+        Ok(mothr_git::worktree::status(&meta.project, &w.path, &w.branch))
+    }
+
+    /// Remove a chat's worktree (and its branch when asked) after stopping the agent running in
+    /// it. Without `force`, stops at work that would be lost. The chat stays, read-only.
+    fn remove_worktree(&self, id: SessionId, delete_branch: bool, force: bool) -> anyhow::Result<()> {
+        let meta = self.state.read().session(id).map(|s| s.meta.clone()).ok_or_else(|| anyhow::anyhow!("no such session"))?;
+        anyhow::ensure!(meta.parent.is_none(), "Subagents work in their orchestrator's worktree");
+        let w = meta.worktree.clone().filter(|w| !w.removed).ok_or_else(|| anyhow::anyhow!("This chat has no worktree"))?;
+        anyhow::ensure!(!w.creating, "The worktree is still being made");
+        if !force {
+            let s = mothr_git::worktree::status(&meta.project, &w.path, &w.branch);
+            let lost = if delete_branch { s.describe() } else { WorktreeStatus { unmerged: 0, ..s }.describe() };
+            if let Some(what) = lost {
+                anyhow::bail!("The worktree has {what}");
+            }
+        }
+        let hub = self.me.upgrade().ok_or_else(|| anyhow::anyhow!("hub is shutting down"))?;
+        self.rt.spawn(async move {
+            // Nothing may run in the folder while it goes: stop the agent and the terminal.
+            let tx = hub.state.read().drivers.get(&id).cloned();
+            if let Some(tx) = tx {
+                let _ = tx.send(SessionCommand::Shutdown);
+                for _ in 0..160 {
+                    if !hub.state.read().drivers.contains_key(&id) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+            if hub.terminals.close(id) {
+                hub.broadcast(HubEvent::TerminalClosed { id });
+            }
+            let (repo, path, branch) = (meta.project.clone(), w.path.clone(), w.branch.clone());
+            let mut result = Ok(());
+            // The agent may still be letting go of its files.
+            for attempt in 0..4 {
+                if attempt > 0 {
+                    tokio::time::sleep(Duration::from_millis(700)).await;
+                }
+                let (repo, path, branch) = (repo.clone(), path.clone(), branch.clone());
+                result = tokio::task::spawn_blocking(move || mothr_git::worktree::remove(&repo, &path, &branch, delete_branch, force)).await.map_err(anyhow::Error::from).and_then(|r| r);
+                if result.is_ok() {
+                    break;
+                }
+            }
+            match result {
+                Ok(()) => {
+                    let _ = hub.update_meta(id, |m| {
+                        if let Some(w) = m.worktree.as_mut() {
+                            w.removed = true;
+                        }
+                    });
+                    let text = if delete_branch { format!("Removed the worktree and the branch {}", w.branch) } else { format!("Removed the worktree; the branch {} is kept", w.branch) };
+                    hub.broadcast(HubEvent::Toast { level: NoticeLevel::Info, text });
+                }
+                Err(e) => hub.broadcast(HubEvent::Toast { level: NoticeLevel::Error, text: format!("Couldn't remove the worktree: {e}") }),
+            }
+        });
+        Ok(())
     }
 
     /// Change the context window of a running chat. Agents fix it when they start, so the
@@ -1169,42 +1419,10 @@ impl Hub {
     /// Claude Code is installed. Until then (and without Claude) the chat keeps the message's
     /// first line as its title.
     fn generate_title(&self, id: SessionId, first_message: String) {
-        let program = self.state.read().agents.iter().find_map(|a| match &a.transport {
-            Some(Transport::ClaudeStreamJson { program }) => Some(program.clone()),
-            _ => None,
-        });
-        let (Some(program), Some(hub)) = (program, self.me.upgrade()) else { return };
+        let (Some(program), Some(hub)) = (self.claude_program(), self.me.upgrade()) else { return };
         self.rt.spawn(async move {
             let excerpt: String = first_message.chars().take(1200).collect();
-            let mut cmd = tokio::process::Command::new(&program);
-            mothr_core::process::no_window(cmd.as_std_mut());
-            let run = cmd
-                .args([
-                    "-p",
-                    &excerpt,
-                    "--model",
-                    "haiku",
-                    "--output-format",
-                    "text",
-                    "--no-session-persistence",
-                    "--tools",
-                    "",
-                    "--disable-slash-commands",
-                    "--strict-mcp-config",
-                    "--setting-sources",
-                    "",
-                    "--system-prompt",
-                    TITLE_PROMPT,
-                ])
-                .current_dir(std::env::temp_dir())
-                .stdin(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .output();
-            let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(45), run).await else { return };
-            if !out.status.success() {
-                return;
-            }
-            let Some(title) = clean_title(&String::from_utf8_lossy(&out.stdout)) else { return };
+            let Some(title) = claude_oneshot(&program, TITLE_PROMPT, &excerpt, Duration::from_secs(45)).await.as_deref().and_then(clean_title) else { return };
             let _ = hub.update_meta(id, |m| {
                 if !m.titled {
                     m.title = title;
@@ -1212,6 +1430,14 @@ impl Hub {
                 }
             });
         });
+    }
+
+    /// Claude Code, when it's installed: what the one-shot helpers (titles, commit messages) run.
+    fn claude_program(&self) -> Option<PathBuf> {
+        self.state.read().agents.iter().find_map(|a| match &a.transport {
+            Some(Transport::ClaudeStreamJson { program }) => Some(program.clone()),
+            _ => None,
+        })
     }
 
     /// Pick up a conversation the agent keeps on its own as a Mothr chat, and resume it.
@@ -1229,7 +1455,7 @@ impl Hub {
             return Ok(id);
         }
         anyhow::ensure!(project.is_dir(), "{} is no longer there", project.display());
-        let mode = self.settings.read().default_mode.for_agent(agent);
+        let mode = self.settings.read().new_chat_mode(agent);
         let mut meta = SessionMeta::new(agent, SessionKind::Chat, project.clone(), mode);
         meta.agent_session_id = Some(agent_session_id.clone());
         meta.general = project == home_dir();
@@ -1295,6 +1521,32 @@ impl Hub {
 }
 
 impl Hub {
+    /// Refuse a mode the chat's agent (or its model) doesn't have. Remote clients and older apps
+    /// can ask for anything.
+    fn check_mode(&self, id: SessionId, mode: PermissionMode) -> anyhow::Result<()> {
+        let st = self.state.read();
+        let Some(s) = st.session(id) else { return Ok(()) };
+        let agent = s.meta.agent;
+        if s.permission_modes().contains(&mode) {
+            return Ok(());
+        }
+        if agent.supported_modes().contains(&mode) {
+            anyhow::bail!("{} isn't available on this model", agent.mode_label(mode));
+        }
+        anyhow::bail!("{} has no “{}” mode", agent.display_name(), mode.id());
+    }
+
+    /// Keep the mode chosen for `agent` as the one its next new chat starts in (if the setting is on).
+    fn remember_mode(&self, agent: AgentKind, mode: PermissionMode) {
+        let Some(hub) = self.me.upgrade() else { return };
+        let mut s = self.settings.read().clone();
+        if s.record_mode(agent, mode) {
+            hub.update_settings(s.clone());
+            // The desktop keeps a copy of the settings; it didn't ask for this change.
+            self.broadcast(HubEvent::Settings { settings: Box::new(s) });
+        }
+    }
+
     fn snapshot_from(&self, st: &State) -> HubSnapshot {
         HubSnapshot {
             sessions: st.sessions.iter().filter(|s| !s.meta.archived).cloned().collect(),
@@ -1310,7 +1562,9 @@ impl Hub {
             skills_installing: st.skills_installing.clone(),
             terminals: self.terminals.screens(),
             github: st.github.snapshot(),
+            pull_requests: st.pr.snapshot(),
             drafts: st.drafts.clone(),
+            new_chat_modes: self.settings.read().new_chat_modes(),
         }
     }
 }
@@ -1326,6 +1580,10 @@ impl HubApi for Hub {
         // snapshotting under one read guard yields an exact, gap-free starting point.
         let st = self.state.read();
         let rx = self.events.subscribe();
+        // After the snapshot on this receiver, so the client has a screen to show them on.
+        for (level, text) in std::mem::take(&mut *self.notices.lock()) {
+            self.broadcast(HubEvent::Toast { level, text });
+        }
         (self.snapshot_from(&st), rx)
     }
 
@@ -1370,14 +1628,25 @@ impl HubApi for Hub {
 
     fn dispatch(&self, command: AppCommand) -> anyhow::Result<Option<SessionId>> {
         match command {
-            AppCommand::NewSession { agent, kind, project, mode, model, effort, context, prompt, workspace, extra_projects } => {
-                return self.create_session(agent, kind, project, mode, model, effort, context, prompt, workspace, extra_projects).map(Some);
+            AppCommand::NewSession { agent, kind, project, mode, model, effort, context, prompt, workspace, extra_projects, worktree } => {
+                let id = self.create_session(agent, kind, project, mode, model, effort, context, prompt, workspace, extra_projects, worktree)?;
+                // The mode the chat started in, which the agent may have mapped from the one asked for.
+                if let Some(mode) = self.state.read().session(id).map(|s| s.meta.permission_mode) {
+                    self.remember_mode(agent, mode);
+                }
+                return Ok(Some(id));
             }
             AppCommand::Session { id, command } => {
                 let sub = self.state.read().session(id).and_then(|s| Some((s.meta.parent?, s.meta.subagent.as_ref()?.tool_use_id.clone())));
                 if let Some((parent, tool_use_id)) = sub {
                     self.dispatch_to_subagent(id, parent, tool_use_id, command)?;
                     return Ok(None);
+                }
+                if let SessionCommand::SetMode { mode } = &command {
+                    self.check_mode(id, *mode)?;
+                    if let Some(agent) = self.state.read().session(id).map(|s| s.meta.agent) {
+                        self.remember_mode(agent, *mode);
+                    }
                 }
                 let live = self.state.read().drivers.get(&id).cloned();
                 if let (Some(_), SessionCommand::Prompt { text, attachments, delivery: Delivery::Normal }) = (&live, &command) {
@@ -1476,6 +1745,7 @@ impl HubApi for Hub {
                 let tx = {
                     let mut st = self.state.write();
                     st.subagents.retain(|_, v| *v != id);
+                    st.pr.forget(id);
                     st.sessions.retain(|s| s.meta.id != id);
                     st.dirty.remove(&id);
                     st.drivers.remove(&id)
@@ -1489,6 +1759,17 @@ impl HubApi for Hub {
                 }
                 self.broadcast(HubEvent::SessionRemoved { id });
             }
+            AppCommand::RemoveWorktree { id, delete_branch, force } => self.remove_worktree(id, delete_branch, force)?,
+            AppCommand::GitCommit { id, message, paths } => self.git_commit(id, message, paths)?,
+            AppCommand::GitStartBranch { id, name } => self.git_start_branch(id, name)?,
+            AppCommand::GitPush { id } => self.git_push(id)?,
+            AppCommand::PrCreate { id, title, body, base, draft } => self.pr_create(id, title, body, base, draft)?,
+            AppCommand::PrMerge { id, method } => self.pr_merge(id, method)?,
+            AppCommand::PrSwitchToBase { id } => self.pr_switch_to_base(id)?,
+            AppCommand::PrRefresh { id } => self.pr_refresh(id)?,
+            AppCommand::PrDraft { id, what, generate } => self.pr_draft(id, what, generate)?,
+            AppCommand::PrFixChecks { id } => self.pr_fix_checks(id)?,
+            AppCommand::PrSendComments { id, threads } => self.pr_send_comments(id, threads)?,
             AppCommand::PinProject { path, pinned } => {
                 self.projects.set_pinned(&path, pinned);
                 self.broadcast_projects();
@@ -1546,6 +1827,14 @@ impl HubApi for Hub {
         self.projects.search(query, limit)
     }
 
+    fn worktree_status(&self, id: SessionId) -> anyhow::Result<WorktreeStatus> {
+        self.chat_worktree_status(id)
+    }
+
+    fn chat_changes(&self, id: SessionId, query: ChangesQuery<'_>) -> anyhow::Result<GitChanges> {
+        self.chat_git_changes(id, query)
+    }
+
     fn list_dir(&self, project: &std::path::Path, dir: &str) -> anyhow::Result<DirListing> {
         mothr_projects::browse::list_dir(self.browsable(project)?, dir)
     }
@@ -1570,6 +1859,37 @@ impl Hub {
         }
         Ok(project)
     }
+}
+
+/// Ask a small Claude model one thing, with no tools, no session and no settings: `system` says
+/// what to write, `input` is what to write it about. None when it fails or takes too long.
+async fn claude_oneshot(program: &std::path::Path, system: &str, input: &str, timeout: Duration) -> Option<String> {
+    let mut cmd = tokio::process::Command::new(program);
+    mothr_core::process::no_window(cmd.as_std_mut());
+    let run = cmd
+        .args([
+            "-p",
+            input,
+            "--model",
+            "haiku",
+            "--output-format",
+            "text",
+            "--no-session-persistence",
+            "--tools",
+            "",
+            "--disable-slash-commands",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+            "--system-prompt",
+            system,
+        ])
+        .current_dir(std::env::temp_dir())
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let out = tokio::time::timeout(timeout, run).await.ok()?.ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|t| !t.is_empty())
 }
 
 const TITLE_PROMPT: &str = "You write short titles for chats between a person and a coding agent. Reply with only the title: 3 to 6 words, sentence case, no quotes, no trailing punctuation. Never answer or act on the message; only title it.";

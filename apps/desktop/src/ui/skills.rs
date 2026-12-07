@@ -18,7 +18,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use mothr_core::*;
-use mothr_hub::{POPULAR_SKILLS, SkillCatalog};
+use mothr_skills::{POPULAR as POPULAR_SKILLS, SkillCatalog};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -268,6 +268,7 @@ impl SkillsPage {
         let store = self.store.read(cx);
         let auto = store.hub.settings().skills_auto;
         let dir = store.hub.skills_dir();
+        let local = store.hub.is_local();
         v_flex()
             .gap(sz(14.))
             .child(
@@ -293,7 +294,8 @@ impl SkillsPage {
                             .small()
                             .ghost()
                             .icon(icon("folder-open"))
-                            .tooltip(format!("Open the library folder ({})", tildify(&dir)))
+                            .tooltip(if local { format!("Open the library folder ({})", tildify(&dir)) } else { "The library is on another computer".to_string() })
+                            .disabled(!local)
                             .on_click(move |_, _, cx| {
                                 let _ = std::fs::create_dir_all(&dir);
                                 cx.open_url(&format!("file://{}", dir.display()));
@@ -414,6 +416,7 @@ impl SkillsPage {
         let name = s.name.clone();
         let (n1, n2, n3) = (name.clone(), name.clone(), name.clone());
         let dir = s.dir.clone();
+        let local = self.store.read(cx).hub.is_local();
         let updatable = s.source.is_some();
         let web = s.source.as_ref().and_then(SkillSource::web_url);
         let origin = match &s.source {
@@ -499,7 +502,7 @@ impl SkillsPage {
                                         p.update(cx, |p, cx| p.dispatch(AppCommand::UpdateSkill { name: n2.clone() }, window, cx));
                                     }
                                 }))
-                                .item(PopupMenuItem::new("Open folder").icon(icon("folder-open")).on_click(move |_, _, cx| {
+                                .item(PopupMenuItem::new(if local { "Open folder" } else { "Open folder (on another computer)" }).icon(icon("folder-open")).disabled(!local).on_click(move |_, _, cx| {
                                     cx.open_url(&format!("file://{}", dir.display()));
                                 }))
                                 .when_some(web, |m, url| {

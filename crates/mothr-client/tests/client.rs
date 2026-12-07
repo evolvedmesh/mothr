@@ -74,6 +74,32 @@ impl HubApi for FakeHub {
     fn find_files(&self, _project: &std::path::Path, _query: &str, _limit: usize) -> anyhow::Result<Vec<FileHit>> {
         Ok(vec![FileHit { path: "src/ui/sidebar.rs".into(), indices: vec![7, 9, 10] }])
     }
+    fn worktree_status(&self, _id: SessionId) -> anyhow::Result<mothr_core::WorktreeStatus> {
+        Ok(mothr_core::WorktreeStatus { exists: true, uncommitted: 1, unmerged: 2 })
+    }
+    fn chat_changes(&self, _id: SessionId, query: ChangesQuery<'_>) -> anyhow::Result<GitChanges> {
+        let file = |path: &str, status, added, removed| GitFile {
+            path: path.into(),
+            old_path: None,
+            status,
+            added,
+            removed,
+            binary: false,
+            untracked: false,
+            mode: None,
+            clipped: false,
+            patch: if query.patches || query.only.is_some() { format!("diff --git a/{path} b/{path}\nindex 1..2 100644\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-old\n+new\n") } else { String::new() },
+        };
+        let mut files = vec![file("src/lib.rs", GitFileStatus::Modified, 1, 1), file("gen/out.txt", GitFileStatus::Added, 4, 0)];
+        files[1].untracked = true;
+        if let Some(only) = query.only {
+            files.retain(|f| f.path == only);
+        }
+        if query.uncommitted {
+            files.truncate(1);
+        }
+        Ok(GitChanges { against: "main".into(), worktree: true, files, omitted: 2 })
+    }
 }
 
 fn wait_until(client: &MothrClient, what: &str, mut ok: impl FnMut(&MothrClient) -> bool) {
@@ -132,7 +158,7 @@ fn pairs_streams_and_sends_commands() {
 
     // Commands reach the hub as AppCommands.
     client.send(id.to_string(), "hello".into(), Delivery::Steer).unwrap();
-    let new_id = client.new_chat("copilot".into(), String::new(), "plan".into(), Some("claude-opus-5.5".into()), Some("high".into()), Some("long_context".into()), Some("hi".into()), false, None).unwrap();
+    let new_id = client.new_chat("copilot".into(), String::new(), "plan".into(), Some("claude-opus-5.5".into()), Some("high".into()), Some("long_context".into()), Some("hi".into()), false, None, false).unwrap();
     assert!(uuid::Uuid::parse_str(&new_id).is_ok());
     let hits = client.search_projects("web".into()).unwrap();
     assert_eq!(hits[0].display_path, "~/web");
@@ -152,6 +178,10 @@ fn pairs_streams_and_sends_commands() {
         assert!(matches!(&d[2], AppCommand::Session { id: s, command: SessionCommand::SetMode { mode: PermissionMode::AllowAll } } if *s == id));
     }
     assert!(matches!(client.send(id.to_string(), "  ".into(), Delivery::Normal), Err(ClientError::Invalid { .. })));
+
+    // A chat can ask for a worktree of its own.
+    client.new_chat("codex".into(), "/home/u/web".into(), "ask".into(), None, None, None, Some("hi".into()), false, None, true).unwrap();
+    assert!(matches!(hub.dispatched.lock().unwrap().last(), Some(AppCommand::NewSession { worktree: Some(_), .. })));
 
     // Drafts: written on the phone, shown at once, saved through the hub; deleting can be undone.
     let draft_id = client.save_draft(None, "# Plan\n\nFix the upload test".into(), Some("codex".into()), Some("/home/u/web".into()), None, None, None).unwrap();
@@ -180,6 +210,27 @@ fn pairs_streams_and_sends_commands() {
     wait_until(&client, "desktop draft", |c| c.drafts().first().is_some_and(|d| d.text == "From the desktop"));
     let _ = hub.tx.send(HubEvent::DraftRemoved { id: desk.id });
     wait_until(&client, "desktop draft removed", |c| c.drafts().iter().all(|d| d.text != "From the desktop"));
+
+    // What changed in the checkout, read from git on the desktop: the list, one patch, and what a
+    // commit would take.
+    let changes = client.chat_changes(id.to_string()).unwrap();
+    assert_eq!((changes.against.as_str(), changes.worktree, changes.omitted), ("main", true, 2));
+    assert_eq!((changes.files.len(), changes.added, changes.removed), (2, 5, 1));
+    assert!(changes.files[1].untracked);
+    assert_eq!((changes.files[0].name.as_str(), changes.files[0].folder.as_str()), ("lib.rs", "src"));
+    let patch = client.chat_change_patch(id.to_string(), "src/lib.rs".into()).unwrap();
+    assert_eq!(patch.patch, "@@ -1 +1 @@\n-old\n+new");
+    assert!(matches!(client.chat_change_patch(id.to_string(), "nope.rs".into()), Err(ClientError::Rejected { .. })));
+    assert_eq!(client.chat_uncommitted(id.to_string()).unwrap().files.len(), 1);
+    // What removing the chat's worktree would lose, and removing it.
+    assert_eq!(client.worktree_risk(id.to_string()).unwrap(), "1 uncommitted file and 2 commits not merged or pushed");
+    client.remove_worktree(id.to_string(), true, false).unwrap();
+    assert!(matches!(hub.dispatched.lock().unwrap().last(), Some(AppCommand::RemoveWorktree { delete_branch: true, force: false, .. })));
+    // A commit of some of the files.
+    client.commit_changes(id.to_string(), "feat: some".into(), Some(vec!["src/lib.rs".into()])).unwrap();
+    assert!(matches!(hub.dispatched.lock().unwrap().last(), Some(AppCommand::GitCommit { paths: Some(p), .. }) if p == &["src/lib.rs".to_string()]));
+    client.commit_changes(id.to_string(), "feat: all".into(), None).unwrap();
+    assert!(matches!(hub.dispatched.lock().unwrap().last(), Some(AppCommand::GitCommit { paths: None, .. })));
 
     // Project files.
     let dir = client.list_dir("/home/u/web".into(), String::new()).unwrap();

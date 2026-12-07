@@ -7,6 +7,8 @@ description = "Mothr remote control: an authenticated HTTP/WebSocket server plus
 
 [dependencies]
 mothr-core.workspace = true
+mothr-artifacts.workspace = true
+mothr-design.workspace = true
 axum.workspace = true
 gethostname = "1"
 tokio.workspace = true

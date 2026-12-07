@@ -3,10 +3,12 @@
 
 pub mod export;
 pub mod model;
+pub mod studio;
 
 pub use model::*;
 
 use notify::{RecursiveMode, Watcher};
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -117,41 +119,59 @@ pub fn design_root(project: &Path) -> PathBuf {
 /// Design folder name used before Shepherd was renamed to Mothr.
 pub const LEGACY_DESIGN_DIR: &str = "shepherd-design";
 
-/// Load `system.json` and `screens/*.json` (sorted by file name).
-pub fn load(project: &Path) -> DesignDoc {
+/// The raw files of a design folder: what a hub on another computer sends, so the desktop parses
+/// them as it would its own.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DesignFiles {
+    /// `system.json`, if there is one.
+    pub system: Option<String>,
+    /// `screens/*.json` by file name, sorted.
+    pub screens: Vec<(String, String)>,
+}
+
+/// Read `system.json` and `screens/*.json` (sorted by file name) of a project.
+pub fn read_files(project: &Path) -> DesignFiles {
     let root = design_root(project);
+    let mut files = DesignFiles { system: std::fs::read_to_string(root.join("system.json")).ok(), screens: vec![] };
+    if let Ok(read) = std::fs::read_dir(root.join("screens")) {
+        let mut paths: Vec<PathBuf> = read.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+        paths.sort();
+        for path in paths {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            files.screens.push((name, text));
+        }
+    }
+    files
+}
+
+/// Parse a design's files; what doesn't parse lands in [`DesignDoc::errors`].
+pub fn parse_files(files: &DesignFiles) -> DesignDoc {
     let mut doc = DesignDoc::default();
-    let sys_path = root.join("system.json");
-    if let Ok(text) = std::fs::read_to_string(&sys_path) {
-        match serde_json::from_str::<DesignSystem>(&text) {
+    if let Some(text) = &files.system {
+        match serde_json::from_str::<DesignSystem>(text) {
             Ok(s) => doc.system = Some(s),
             Err(e) => doc.errors.push(format!("system.json: {e}")),
         }
     }
-    let screens_dir = root.join("screens");
-    if let Ok(read) = std::fs::read_dir(&screens_dir) {
-        let mut files: Vec<PathBuf> = read
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|x| x == "json"))
-            .collect();
-        files.sort();
-        for path in files {
-            let fname = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| {
-                serde_json::from_str::<Screen>(&t).map_err(|e| e.to_string())
-            }) {
-                Ok(mut s) => {
-                    if s.name.is_empty() {
-                        s.name = fname.trim_end_matches(".json").replace(['-', '_'], " ");
-                    }
-                    s.file = fname;
-                    doc.screens.push(s);
+    for (fname, text) in &files.screens {
+        match serde_json::from_str::<Screen>(text) {
+            Ok(mut s) => {
+                if s.name.is_empty() {
+                    s.name = fname.trim_end_matches(".json").replace(['-', '_'], " ");
                 }
-                Err(e) => doc.errors.push(format!("screens/{fname}: {e}")),
+                s.file = fname.clone();
+                doc.screens.push(s);
             }
+            Err(e) => doc.errors.push(format!("screens/{fname}: {e}")),
         }
     }
     doc
+}
+
+/// Load `system.json` and `screens/*.json` (sorted by file name).
+pub fn load(project: &Path) -> DesignDoc {
+    parse_files(&read_files(project))
 }
 
 /// A design found on disk.
@@ -174,23 +194,46 @@ pub fn workspaces_in(dir: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()
 }
 
-/// Load every candidate project that has a design, newest first. Each project appears once.
-pub fn discover(candidates: impl IntoIterator<Item = PathBuf>) -> Vec<FoundDesign> {
+/// A design found on disk, as files (see [`DesignFiles`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FoundFiles {
+    pub project: PathBuf,
+    pub files: DesignFiles,
+    /// When its files last changed, in ms since the epoch.
+    pub modified_ms: Option<u64>,
+}
+
+impl FoundFiles {
+    pub fn into_found(self) -> FoundDesign {
+        let doc = parse_files(&self.files);
+        let modified = self.modified_ms.map(|ms| SystemTime::UNIX_EPOCH + Duration::from_millis(ms));
+        FoundDesign { project: self.project, doc, modified }
+    }
+}
+
+/// The designs among the candidate projects, newest first, as files. Each project appears once.
+pub fn discover_files(candidates: impl IntoIterator<Item = PathBuf>) -> Vec<FoundFiles> {
     let mut seen = HashSet::new();
-    let mut found: Vec<FoundDesign> = candidates
+    let mut found: Vec<FoundFiles> = candidates
         .into_iter()
         .filter(|p| seen.insert(p.canonicalize().unwrap_or_else(|_| p.clone())))
         .filter_map(|project| {
-            let root = design_root(&project);
-            let doc = load(&project);
+            let files = read_files(&project);
+            let doc = parse_files(&files);
             if doc.is_empty() && doc.errors.is_empty() {
                 return None;
             }
-            Some(FoundDesign { modified: last_modified(&root), project, doc })
+            let modified_ms = last_modified(&design_root(&project)).and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64);
+            Some(FoundFiles { project, files, modified_ms })
         })
         .collect();
-    found.sort_by_key(|d| std::cmp::Reverse(d.modified));
+    found.sort_by_key(|d| std::cmp::Reverse(d.modified_ms));
     found
+}
+
+/// Load every candidate project that has a design, newest first. Each project appears once.
+pub fn discover(candidates: impl IntoIterator<Item = PathBuf>) -> Vec<FoundDesign> {
+    discover_files(candidates).into_iter().map(FoundFiles::into_found).collect()
 }
 
 /// Placeholder description in a new design's `system.json`.
@@ -318,6 +361,36 @@ text_align, opacity, overflow ("hidden").
 1. Ask the user clarifying questions when the brief is vague (product, audience, mood, platforms).
 2. Establish tokens and core components in system.json first, then build screens from components.
 3. Keep JSON valid. After each change, briefly tell the user what changed and what to look at.
+
+## A consistent system
+Mothr turns these files into a live Storybook (a tokens page, a story for every component
+variant, a story for every screen) and shows it in a window beside this chat, updating as you
+save. The user fine-tunes by prompting, so the files are the only source of truth:
+- Define every color, type style, spacing step, radius and shadow as a token. Screens and
+  components use `$token` references, never raw hex or pixel values the system already names.
+- Build each screen from components with `ref`. When a pattern appears twice, make it a
+  component with a variant per state (Default, Hover, Disabled, ...).
+- Name things the way a developer would (`Button / Primary`, `Card / Product`), so the Storybook
+  reads like a component library.
+- Make small edits: a changed token or variant updates the whole design and the Storybook at once.
+- Don't edit anything Mothr generates (the Storybook project and exports live outside the repo).
+"##;
+
+/// Guide given to Claude Code at the start of a design made in Claude Design.
+pub const CLAUDE_DESIGN_INSTRUCTIONS: &str = r##"# Mothr Design mode, with Claude Design
+
+You are working inside Mothr's Design mode, and this design is made in Claude Design: the
+user's first message starts with `/design`, which publishes the design as an artifact on
+claude.ai. Mothr shows that page in its own window beside this chat, so the user can watch it
+and ask for changes while they look.
+
+- Follow `/design` to make the design. Don't write `mothr-design/` JSON, and don't add files to
+  the project unless the user asks for them.
+- For every later request ("make the header taller", "try a darker theme"), change the same
+  artifact by its link instead of making a new one. Make a new artifact only when asked.
+- Finish each reply with the claude.ai link of the page you changed, as `[title](link)`, and one
+  or two plain sentences on what changed. Mothr turns links into cards.
+- Ask one short question when the brief is too vague to start (product, audience, mood).
 "##;
 
 #[cfg(test)]
@@ -329,6 +402,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_design_sent_as_files_reads_the_same_as_one_loaded_from_disk() {
+        let p = temp_project("files");
+        ensure_scaffold(&p, "Acme").unwrap();
+        std::fs::write(design_root(&p).join("screens/01-home.json"), "{ not json").unwrap();
+        let sent = serde_json::to_string(&discover_files([p.clone()])).unwrap();
+        let found: Vec<FoundFiles> = serde_json::from_str(&sent).unwrap();
+        let (remote, local) = (found[0].clone().into_found(), load(&p));
+        assert_eq!(remote.doc, local);
+        assert_eq!(remote.doc.errors.len(), 1, "a broken screen is reported, not dropped");
+        assert_eq!(parse_files(&read_files(&p)), local);
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! through the same reducer ([`SessionState::apply`]) the desktop and web client use, plus
 //! flattened, UI-friendly views of it for the mobile app.
 
+use crate::pages::Pages;
 use crate::views::*;
 use chrono::{DateTime, Local, Utc};
 use mothr_core::{
@@ -10,7 +11,7 @@ use mothr_core::{
     ToolStatus, Unloaded, UsageLevel,
 };
 use serde::Deserialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// Messages the remote server pushes over the WebSocket.
 #[derive(Debug, Deserialize)]
@@ -46,12 +47,7 @@ pub enum ServerMsg {
     },
 }
 
-/// A transcript page to ask the desktop for: the newest, or the one ending before an entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PageRequest {
-    pub session_id: SessionId,
-    pub before: Option<String>,
-}
+pub use crate::pages::PageRequest;
 
 /// Longest tool output / diff shown on the phone; the desktop has the rest.
 const MAX_OUTPUT: usize = 6_000;
@@ -65,6 +61,8 @@ pub struct Store {
     pub recent_projects: Vec<ProjectRef>,
     /// Models each agent offers, so a new chat can pick one before any session exists.
     pub agent_models: std::collections::BTreeMap<AgentKind, Vec<ModelInfo>>,
+    /// The permission mode a new chat starts in, per agent.
+    pub new_chat_modes: std::collections::BTreeMap<AgentKind, PermissionMode>,
     pub toasts: Vec<Toast>,
     /// True once the first snapshot arrived.
     pub loaded: bool,
@@ -74,22 +72,13 @@ pub struct Store {
     pub terminals: HashMap<SessionId, mothr_core::TerminalScreen>,
     /// Unsent new chats, most recently edited first.
     pub drafts: Vec<mothr_core::Draft>,
-    /// The desktop sends chats as outlines, and a transcript when asked.
-    on_demand: bool,
-    /// This connection takes transcript requests (its snapshot has arrived and said so).
-    serving: bool,
-    /// The chat last looked at, whose transcript is wanted.
-    open: Option<SessionId>,
-    /// Chats whose transcript this connection has asked for.
-    asked: HashSet<SessionId>,
-    /// Chats whose newest transcript page has arrived, with what's above the entries held
-    /// (`None`: nothing, the transcript is whole).
-    shown: HashMap<SessionId, Option<Unloaded>>,
-    /// Chats waiting for an older page.
-    paging: HashSet<SessionId>,
-    /// The open chat as it was before a reconnect, shown until its transcript is back, and
-    /// whether it was whole. Only for the screen: `sessions` has what the desktop says now.
-    previous: Option<(SessionState, bool)>,
+    /// What the desktop knows of each chat's pull request and checkout.
+    pub pull_requests: HashMap<SessionId, mothr_core::PrStatus>,
+    /// The last commit message or pull request text the desktop drafted for each chat; its
+    /// `seq` goes up each time, so the screen notices a new one.
+    pub pr_drafts: HashMap<SessionId, crate::pr::PrDraftView>,
+    /// Which transcripts are held, when the desktop sends chats as outlines.
+    pages: Pages,
 }
 
 impl Store {
@@ -100,8 +89,10 @@ impl Store {
         self.pinned_projects = snap.pinned_projects;
         self.recent_projects = snap.recent_projects;
         self.agent_models = snap.agent_models;
+        self.new_chat_modes = snap.new_chat_modes;
         self.terminals = snap.terminals.into_iter().map(|t| (t.id, t)).collect();
         self.drafts = snap.drafts;
+        self.pull_requests = snap.pull_requests.into_iter().map(|p| (p.chat, p)).collect();
         self.loaded = true;
     }
 
@@ -110,51 +101,17 @@ impl Store {
         match msg {
             ServerMsg::Snapshot { data, computer, on_demand } => {
                 // The chat on screen stays readable while its transcript is fetched again.
-                let previous = self.open.and_then(|id| match self.shown.get(&id).map(Option::is_none) {
-                    _ if !self.on_demand => self.sessions.remove(&id).map(|s| (s, true)),
-                    Some(whole) => self.sessions.remove(&id).map(|s| (s, whole)),
-                    None => self.previous.take().filter(|(p, _)| p.meta.id == id),
-                });
+                let taken = self.pages.open_ids().iter().filter_map(|id| self.sessions.remove(id)).collect();
                 self.load(*data);
                 self.computer = computer;
-                self.on_demand = on_demand;
-                self.serving = on_demand;
-                self.asked.clear();
-                self.shown.clear();
-                self.paging.clear();
-                self.previous = previous.filter(|_| on_demand);
+                self.pages.snapshot(on_demand, taken);
                 None
             }
             ServerMsg::Event { data } => self.apply_event(*data),
-            ServerMsg::Transcript { session_id, state, mut entries, mut unloaded } => {
+            ServerMsg::Transcript { session_id, state, entries, unloaded } => {
                 // A chat that has since been removed stays removed.
                 let s = self.sessions.get_mut(&session_id)?;
-                // Only an older page that was waited for continues what's held.
-                let waited = self.paging.remove(&session_id);
-                match state {
-                    Some(state) => {
-                        *s = SessionState { entries, ..*state };
-                        // After a reconnect, the older pages already read stay.
-                        if let Some((before, whole)) = self.previous.take_if(|(p, _)| p.meta.id == session_id)
-                            && s.keep_earlier(before)
-                            && whole
-                        {
-                            unloaded = None;
-                        }
-                    }
-                    None if waited => {
-                        // An entry that changed while it was up there may have been added at
-                        // the end; the page has it where it belongs.
-                        let ids: HashSet<&str> = entries.iter().map(Entry::id).collect();
-                        s.entries.retain(|e| !ids.contains(e.id()));
-                        drop(ids);
-                        entries.append(&mut s.entries);
-                        s.entries = entries;
-                    }
-                    None => return None,
-                }
-                self.shown.insert(session_id, unloaded);
-                Some(session_id)
+                self.pages.transcript(s, state, entries, unloaded).then_some(session_id)
             }
             ServerMsg::Ack { .. } => None,
         }
@@ -162,56 +119,37 @@ impl Store {
 
     /// `id` is on screen: its transcript is the one to fetch.
     pub fn open(&mut self, id: SessionId) {
-        self.open = Some(id);
+        self.pages.open(id);
     }
 
     /// The newest page to ask the desktop for now, if any: the open chat's, once a connection.
     pub fn next_request(&mut self) -> Option<PageRequest> {
-        let id = self.open.filter(|id| self.serving && self.sessions.contains_key(id))?;
-        self.asked.insert(id).then_some(PageRequest { session_id: id, before: None })
+        let sessions = &self.sessions;
+        self.pages.next_requests(|id| sessions.contains_key(&id)).into_iter().next()
     }
 
     /// The page above what's held of a chat, if there is one and it isn't on its way.
     pub fn earlier_request(&mut self, id: SessionId) -> Option<PageRequest> {
-        if !self.serving || !matches!(self.shown.get(&id), Some(Some(_))) {
-            return None;
-        }
-        let before = self.sessions.get(&id)?.entries.first()?.id().to_string();
-        self.paging.insert(id).then_some(PageRequest { session_id: id, before: Some(before) })
+        let first = self.sessions.get(&id)?.entries.first()?.id().to_string();
+        self.pages.earlier_request(id, Some(first))
     }
 
     /// The connection is gone: nothing can be asked until the next snapshot.
     pub fn disconnected(&mut self) {
-        self.serving = false;
-    }
-
-    /// An outline replaced whatever was known of this chat.
-    fn forget_transcript(&mut self, id: SessionId) {
-        self.asked.remove(&id);
-        self.shown.remove(&id);
-        self.paging.remove(&id);
+        self.pages.disconnected();
     }
 
     pub fn apply_event(&mut self, ev: HubEvent) -> Option<SessionId> {
         match ev {
             HubEvent::SessionCreated { state } => {
                 let id = state.meta.id;
-                self.forget_transcript(id);
+                self.pages.forget(id);
                 self.sessions.insert(id, *state);
                 Some(id)
             }
             HubEvent::Session { id, event } => {
-                let mut rewritten = false;
                 if let Some(s) = self.sessions.get_mut(&id) {
-                    match self.shown.get(&id) {
-                        Some(Some(unloaded)) => rewritten = !s.apply_partial(&event, unloaded),
-                        _ => {
-                            s.apply(&event);
-                        }
-                    }
-                }
-                if rewritten {
-                    self.forget_transcript(id);
+                    self.pages.apply(s, &event);
                 }
                 Some(id)
             }
@@ -226,7 +164,7 @@ impl Store {
                 Some(id)
             }
             HubEvent::SessionRemoved { id } => {
-                self.forget_transcript(id);
+                self.pages.forget(id);
                 self.sessions.remove(&id);
                 Some(id)
             }
@@ -256,7 +194,23 @@ impl Store {
             | HubEvent::Skills { .. }
             | HubEvent::GithubStatus { .. }
             | HubEvent::Github { .. }
-            | HubEvent::GithubAuth { .. } => None,
+            | HubEvent::GithubAuth { .. }
+            // Only the desktop's own connection gets these.
+            | HubEvent::Settings { .. } => None,
+            HubEvent::NewChatModes { modes } => {
+                self.new_chat_modes = modes;
+                None
+            }
+            HubEvent::PrStatus { status } => {
+                let id = status.chat;
+                self.pull_requests.insert(id, status);
+                Some(id)
+            }
+            HubEvent::PrDraft { id, what, title, body, generated, error } => {
+                let seq = self.pr_drafts.get(&id).map_or(1, |d| d.seq + 1);
+                self.pr_drafts.insert(id, crate::pr::draft_view(seq, what, title, body, generated, error));
+                Some(id)
+            }
             HubEvent::Draft { draft } => {
                 self.drafts.retain(|d| d.id != draft.id);
                 self.drafts.insert(0, draft);
@@ -339,8 +293,9 @@ impl Store {
             project_path: m.project.display().to_string(),
             general: m.general,
             design: m.kind == SessionKind::Design,
+            design_files: m.kind == SessionKind::Design && m.design_engine != Some(mothr_core::DesignEngine::ClaudeDesign),
             status: chat_status(&m.status),
-            status_label: m.status.label().into(),
+            status_label: if m.worktree.as_ref().is_some_and(|w| w.creating) { "Creating worktree".into() } else { m.status.label().into() },
             error: match &m.status {
                 SessionStatus::Error(e) => Some(e.clone()),
                 _ => None,
@@ -354,6 +309,14 @@ impl Store {
             subagents_total: total as u32,
             queued: m.queue.len() as u32,
             parent_id: m.parent.map(|p| p.to_string()),
+            pr: m.pr.as_ref().map(crate::pr::chip),
+            worktree: m.worktree.as_ref().map(|w| WorktreeView {
+                branch: w.branch.clone(),
+                base: w.base.clone(),
+                path: w.path.display().to_string(),
+                creating: w.creating,
+                removed: w.removed,
+            }),
         }
     }
 
@@ -488,27 +451,25 @@ impl Store {
         let s = self.sessions.get(&id)?;
         let m = &s.meta;
         // An outline's few entries aren't the chat.
-        let transcript = if !self.on_demand || self.shown.contains_key(&id) {
-            Some(s)
-        } else {
-            self.previous.as_ref().map(|(p, _)| p).filter(|p| p.meta.id == id)
-        };
+        let transcript = if self.pages.has_transcript(id) { Some(s) } else { self.pages.previous(id) };
         let own_models = transcript.map(|t| t.models.as_slice()).unwrap_or_default();
         let models = if own_models.is_empty() { self.agent_models.get(&m.agent).map(Vec::as_slice).unwrap_or_default() } else { own_models };
         let ctx = m.context;
         let (efforts, contexts) = model_settings(models, m.model.as_deref());
+        // Subagents still running: the ones waiting on the user first, then working, then idle;
+        // newest first within each. Finished ones aren't listed.
         let subagents = {
-            let mut subs: Vec<&SessionState> = self.sessions.values().filter(|c| c.meta.parent == Some(id)).collect();
-            subs.sort_by_key(|c| c.meta.created_at);
+            let mut subs: Vec<&SessionState> = self.sessions.values().filter(|c| c.meta.parent == Some(id) && c.meta.status.is_live()).collect();
+            subs.sort_by_key(|c| (subagent_rank(&c.meta.status), std::cmp::Reverse(c.meta.created_at)));
             subs.into_iter().map(|c| self.summary(c)).collect()
         };
-        let entries: Vec<EntryView> = transcript.map(|t| t.entries.iter().map(entry_view).collect()).unwrap_or_default();
+        let entries: Vec<EntryView> = transcript.map(|t| entry_views(&t.entries)).unwrap_or_default();
         let steps = transcript.map(|t| steps_views(&t.entries, &entries)).unwrap_or_default();
         Some(ChatDetail {
             summary: self.summary(s),
-            mode: mode_option(m.permission_mode),
+            mode: mode_option(m.agent, m.permission_mode),
             // Only what the chat's model can run (Claude's auto mode needs a model with it).
-            modes: permission_modes(m.agent, models, m.model.as_deref()).into_iter().map(mode_option).collect(),
+            modes: permission_modes(m.agent, models, m.model.as_deref()).into_iter().map(|p| mode_option(m.agent, p)).collect(),
             model: m.model.clone(),
             model_name: m.model.as_deref().map(|id| mothr_core::model_name(models, id)),
             models: model_options(models),
@@ -526,7 +487,7 @@ impl Store {
             entries,
             steps,
             loading: transcript.is_none(),
-            has_earlier: matches!(self.shown.get(&id), Some(Some(_))),
+            has_earlier: self.pages.has_earlier(id),
             context_fraction: ctx.fraction(),
             context_label: if ctx.window_tokens > 0 {
                 format!(
@@ -561,7 +522,8 @@ impl Store {
                     available: install.is_some_and(|a| a.available()),
                     version: install.and_then(|a| a.version.clone()),
                     note: install.and_then(|a| a.note.clone()),
-                    modes: k.supported_modes().iter().map(|&p| mode_option(p)).collect(),
+                    modes: k.supported_modes().into_iter().map(|p| mode_option(k, p)).collect(),
+                    default_mode: self.new_chat_modes.get(&k).copied().unwrap_or_default().for_agent(k).id().to_string(),
                     models: self.agent_models.get(&k).map(|m| model_options(m)).unwrap_or_default(),
                 }
             })
@@ -682,8 +644,10 @@ fn draft_view(d: &mothr_core::Draft, now: DateTime<Utc>) -> DraftView {
     }
 }
 
-pub fn mode_option(p: PermissionMode) -> ModeOption {
-    ModeOption { id: p.id().into(), label: p.label().into(), description: p.description().into(), dangerous: p.is_dangerous() }
+/// `mode` as `agent` presents it: its own name and description.
+pub fn mode_option(agent: AgentKind, mode: PermissionMode) -> ModeOption {
+    let spec = agent.mode_spec(mode);
+    ModeOption { id: spec.mode.id().into(), label: spec.label.into(), description: spec.description.into(), dangerous: spec.mode.is_dangerous() }
 }
 
 fn project_view(p: &ProjectRef) -> ProjectView {
@@ -760,6 +724,15 @@ fn chat_status(s: &SessionStatus) -> ChatStatus {
         SessionStatus::NeedsInput => ChatStatus::NeedsYou,
         SessionStatus::Error(_) => ChatStatus::Error,
         SessionStatus::Ended => ChatStatus::Ended,
+    }
+}
+
+/// Where a live subagent sits in its orchestrator's list: waiting on the user, busy, then idle.
+fn subagent_rank(s: &SessionStatus) -> u8 {
+    match s {
+        SessionStatus::NeedsInput => 0,
+        SessionStatus::Starting | SessionStatus::Working => 1,
+        _ => 2,
     }
 }
 
@@ -883,6 +856,28 @@ pub fn steps_views(entries: &[Entry], views: &[EntryView]) -> Vec<StepsView> {
         .collect()
 }
 
+/// The views of a transcript. A permission request says what its tool call would do, so that
+/// call is `covered` (the phone doesn't show it) until the request is answered.
+pub fn entry_views(entries: &[Entry]) -> Vec<EntryView> {
+    let waiting: std::collections::HashSet<&str> = entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Permission(p) if p.resolved.is_none() => p.tool_call_id.as_deref(),
+            _ => None,
+        })
+        .collect();
+    entries
+        .iter()
+        .map(|e| {
+            let mut view = entry_view(e);
+            if let EntryView::Tool { id, covered, .. } = &mut view {
+                *covered = waiting.contains(id.as_str());
+            }
+            view
+        })
+        .collect()
+}
+
 pub fn entry_view(e: &Entry) -> EntryView {
     match e {
         Entry::User { id, text, attachments, at, .. } => EntryView::User {
@@ -929,6 +924,7 @@ pub fn entry_view(e: &Entry) -> EntryView {
                     ToolStatus::Pending => ToolState::Pending,
                     ToolStatus::Running => ToolState::Running,
                     ToolStatus::Completed => ToolState::Done,
+                    ToolStatus::Failed if t.declined => ToolState::Declined,
                     ToolStatus::Failed => ToolState::Failed,
                 },
                 input: t.input.clone(),
@@ -936,6 +932,7 @@ pub fn entry_view(e: &Entry) -> EntryView {
                 added,
                 removed,
                 diff: (!diff.is_empty()).then_some(diff),
+                covered: false,
             }
         }
         Entry::Plan { id, items } => EntryView::Plan {
@@ -995,6 +992,14 @@ pub fn entry_view(e: &Entry) -> EntryView {
             name: stored_image(path),
             label: format!("Image: {}", file_name(path)),
         },
+        Entry::Artifact { id, title, kind, versions, url, .. } => EntryView::Artifact {
+            id: id.clone(),
+            title: title.clone(),
+            kind: serde_json::to_value(kind).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "other".into()),
+            versions: versions.len() as u32,
+            formats: kind.formats().iter().map(|f| ArtifactFormatView { id: f.id().into(), label: f.label(*kind).into() }).collect(),
+            url: url.clone(),
+        },
         Entry::TurnEnd { id, stop_reason, duration_ms, cost_usd } => {
             let mut parts = Vec::new();
             if let Some(ms) = duration_ms {
@@ -1004,9 +1009,7 @@ pub fn entry_view(e: &Entry) -> EntryView {
             if let Some(c) = cost_usd {
                 parts.push(format!("${c:.3}"));
             }
-            if stop_reason != "end_turn" && !stop_reason.is_empty() {
-                parts.push(stop_reason.replace('_', " "));
-            }
+            parts.extend(mothr_core::session::stop_reason_label(stop_reason));
             EntryView::TurnEnd { id: id.clone(), summary: parts.join(" · ") }
         }
     }
@@ -1074,8 +1077,37 @@ mod tests {
         assert_eq!(stored_image(Path::new("/home/u/project/out.png")), None);
         assert_eq!(stored_image(Path::new("/x/images/notes.txt")), None);
         assert_eq!(stored_image(Path::new("/x/images/.hidden.png")), None);
+        let art = Entry::Artifact { id: "a".into(), title: "Deck".into(), kind: mothr_core::ArtifactKind::Slides, path: "/p/deck.md".into(), versions: vec![], at: chrono::Utc::now(), url: None };
+        let EntryView::Artifact { kind, formats, .. } = entry_view(&art) else { panic!("not an artifact") };
+        assert_eq!(kind, "slides");
+        assert_eq!(formats.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["pdf", "pptx", "html", "source"]);
+        let link = mothr_core::link_entry(&mothr_core::ClaudeLink { url: "https://claude.ai/artifact/x".into(), title: Some("Card".into()) });
+        let EntryView::Artifact { kind, formats, url, .. } = entry_view(&link) else { panic!("not an artifact") };
+        assert_eq!((kind.as_str(), formats.len(), url.as_deref()), ("link", 0, Some("https://claude.ai/artifact/x")));
         let e = entry_view(&Entry::Image { id: "i".into(), path: "/home/u/project/plot.png".into(), mime: None });
         assert_eq!(e, EntryView::Image { id: "i".into(), name: None, label: "Image: plot.png".into() });
+    }
+
+    #[test]
+    fn each_agent_lists_its_own_modes_and_where_a_new_chat_starts() {
+        let mut st = store(vec![]);
+        let agents = st.agents();
+        let modes = |st: &Store, k: AgentKind| {
+            let a = st.agents().into_iter().find(|a| a.agent.id == k.id()).unwrap();
+            (a.modes.iter().map(|m| m.label.clone()).collect::<Vec<_>>(), a.default_mode)
+        };
+        assert_eq!(agents.len(), AgentKind::ALL.len());
+        assert_eq!(modes(&st, AgentKind::ClaudeCode).0, ["Manual", "Accept edits", "Plan", "Auto", "Bypass Permissions"]);
+        assert_eq!(modes(&st, AgentKind::Copilot).0, ["Agent", "Plan", "Assisted", "Allow All", "Autopilot"]);
+        assert_eq!(modes(&st, AgentKind::Copilot).1, "ask");
+        // The desktop says where each agent's next chat starts; a mode the agent lacks maps to its nearest.
+        st.apply_event(HubEvent::NewChatModes {
+            modes: [(AgentKind::Copilot, PermissionMode::Plan), (AgentKind::OpenCode, PermissionMode::AllowAll)].into(),
+        });
+        assert_eq!(modes(&st, AgentKind::Copilot).1, "plan");
+        assert_eq!(modes(&st, AgentKind::OpenCode).1, "ask");
+        let danger: Vec<_> = st.agents().into_iter().flat_map(|a| a.modes).filter(|m| m.dangerous).map(|m| m.label).collect();
+        assert!(danger.contains(&"Bypass Permissions".to_string()) && danger.contains(&"Autopilot".to_string()));
     }
 
     fn session(title: &str, status: SessionStatus) -> SessionState {
@@ -1178,7 +1210,7 @@ mod tests {
         // A cut above what's held means fetching again.
         st.disconnected();
         st.apply_msg(outline(&full));
-        st.previous = None;
+        st.pages.drop_previous();
         assert!(st.next_request().is_some());
         st.apply_msg(page(&full, 1, 3, true));
         st.apply_event(HubEvent::Session { id, event: SessionEvent::Truncate { from_entry_id: "a1".into() } });
@@ -1206,6 +1238,33 @@ mod tests {
         assert_eq!((busy.subagents_running, busy.subagents_total), (1, 1));
         assert_eq!(st.groups("approv").len(), 1);
         assert_eq!(st.needs_you_count(), 1);
+    }
+
+    #[test]
+    fn a_chat_lists_its_running_subagents_most_urgent_first() {
+        let parent = session("Orchestrator", SessionStatus::Working);
+        let pid = parent.meta.id;
+        let mut sessions = vec![parent];
+        let start = chrono::Utc::now();
+        for (i, (title, status)) in [
+            ("old working", SessionStatus::Working),
+            ("done", SessionStatus::Ended),
+            ("idle", SessionStatus::Idle),
+            ("failed", SessionStatus::Error("boom".into())),
+            ("new working", SessionStatus::Working),
+            ("asking", SessionStatus::NeedsInput),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut s = session(title, status);
+            s.meta.parent = Some(pid);
+            s.meta.created_at = start + chrono::Duration::seconds(i as i64);
+            sessions.push(s);
+        }
+        let st = store(sessions);
+        let titles: Vec<_> = st.detail(pid).unwrap().subagents.into_iter().map(|s| s.title).collect();
+        assert_eq!(titles, ["asking", "new working", "old working", "idle"]);
     }
 
     #[test]
@@ -1274,6 +1333,7 @@ mod tests {
             output: None,
             diffs: vec![FileDiff { path: "lib.rs".into(), old_text: Some("a\nb\n".into()), new_text: "a\nc\nd\n".into(), start_line: None }],
             locations: vec![],
+            declined: false,
         });
         match entry_view(&tool) {
             EntryView::Tool { added, removed, diff, .. } => {
@@ -1302,6 +1362,43 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_tool_call_is_covered_while_its_permission_waits() {
+        use mothr_core::{PermissionOption, PermissionRequest, ToolCall};
+        let tool = |id: &str| {
+            Entry::Tool(ToolCall {
+                id: id.into(),
+                name: "Write".into(),
+                title: "Write TWO.md".into(),
+                kind: ToolKind::Edit,
+                status: ToolStatus::Pending,
+                input: None,
+                output: None,
+                diffs: vec![],
+                locations: vec![],
+                declined: false,
+            })
+        };
+        let perm = |resolved: Option<&str>| {
+            Entry::Permission(PermissionRequest {
+                id: "p".into(),
+                tool_call_id: Some("t1".into()),
+                title: "Write TWO.md".into(),
+                detail: None,
+                kind: ToolKind::Edit,
+                options: vec![PermissionOption { id: "y".into(), label: "Allow".into(), kind: PermissionOptionKind::AllowOnce }],
+                resolved: resolved.map(Into::into),
+                diffs: vec![],
+            })
+        };
+        let covered = |entries: &[Entry]| -> Vec<bool> {
+            entry_views(entries).iter().filter_map(|v| if let EntryView::Tool { covered, .. } = v { Some(*covered) } else { None }).collect()
+        };
+        // Only the call the request is for hides, and only until it is answered.
+        assert_eq!(covered(&[tool("t0"), tool("t1"), perm(None)]), [false, true]);
+        assert_eq!(covered(&[tool("t0"), tool("t1"), perm(Some("y"))]), [false, false]);
     }
 
     #[test]

@@ -63,6 +63,19 @@ impl DesignComposer {
         }
     }
 
+    /// Switch what Claude designs in (Claude Design or Mothr's files); remembered in settings.
+    fn toggle_engine(&mut self, agent: AgentKind, cx: &mut Context<Self>) {
+        let hub = self.store.read(cx).hub.clone();
+        let mut s = hub.settings();
+        let next = match s.design_engine(agent) {
+            DesignEngine::ClaudeDesign => DesignEngine::MothrFiles,
+            DesignEngine::MothrFiles => DesignEngine::ClaudeDesign,
+        };
+        s.agents.entry(agent).or_default().design_engine = Some(next);
+        hub.update_settings(s);
+        cx.notify();
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |i, cx| i.focus(window, cx));
     }
@@ -81,7 +94,7 @@ impl DesignComposer {
     }
 
     /// A readable folder for a design that isn't part of a project.
-    fn new_workspace(text: &str) -> std::io::Result<PathBuf> {
+    fn new_workspace(git: &crate::repo::Repo, text: &str) -> anyhow::Result<PathBuf> {
         let slug: String = derive_title(if text.is_empty() { "design" } else { text })
             .chars()
             .filter(|c| c.is_alphanumeric() || *c == ' ')
@@ -90,9 +103,7 @@ impl DesignComposer {
             .trim()
             .replace(' ', "-")
             .to_lowercase();
-        let dir = designs_dir().join(format!("{}-{}", slug, chrono::Local::now().format("%m%d-%H%M%S")));
-        std::fs::create_dir_all(&dir)?;
-        Ok(dir)
+        git.design_workspace(&format!("{}-{}", slug, chrono::Local::now().format("%m%d-%H%M%S")))
     }
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -103,7 +114,7 @@ impl DesignComposer {
         };
         let project = match &self.project {
             Some(p) => p.path.clone(),
-            None => match Self::new_workspace(&text) {
+            None => match Self::new_workspace(&crate::repo::Repo::new(self.store.read(cx).hub.clone()), &text) {
                 Ok(dir) => dir,
                 Err(e) => {
                     window.push_notification(Notification::error(format!("Couldn't create a folder for the design: {e}")), cx);
@@ -121,13 +132,14 @@ impl DesignComposer {
             agent,
             kind: SessionKind::Design,
             project: project.clone(),
-            mode: settings.default_mode.for_agent(agent),
+            mode: settings.new_chat_mode(agent),
             model,
             effort,
             context,
             prompt: (!text.is_empty()).then_some(text),
             workspace: None,
             extra_projects: vec![],
+            worktree: None,
         };
         if let Some(session) = self.store.update(cx, |s, cx| s.dispatch(cmd, window, cx)) {
             self.input.update(cx, |i, cx| i.set_value("", window, cx));
@@ -141,7 +153,8 @@ impl Render for DesignComposer {
         let pal = tokens::p(cx);
         let store = self.store.read(cx);
         let agents = store.agents.clone();
-        let mode = self.agent.map(|a| store.hub.settings().default_mode.for_agent(a)).unwrap_or_default();
+        let mode_agent = self.agent.unwrap_or(AgentKind::ClaudeCode);
+        let mode = store.hub.settings().new_chat_mode(mode_agent);
         let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
         let ready = self.agent.is_some();
         let weak = cx.entity().downgrade();
@@ -176,6 +189,18 @@ impl Render for DesignComposer {
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::PickProject))),
                         )
                     })
+                    .when(self.agent.is_some_and(|a| a.supports_claude_design()), |d| {
+                        let agent = self.agent.unwrap_or(AgentKind::ClaudeCode);
+                        let engine = self.store.read(cx).hub.settings().design_engine(agent);
+                        d.child(
+                            Button::new("design-engine")
+                                .ghost()
+                                .icon(icon(if engine == DesignEngine::ClaudeDesign { "palette" } else { "braces" }))
+                                .label(engine.label())
+                                .tooltip(format!("{} Click to switch.", engine.detail()))
+                                .on_click(cx.listener(move |this, _, _, cx| this.toggle_engine(agent, cx))),
+                        )
+                    })
                     .child(
                         h_flex()
                             .id("design-mode")
@@ -183,9 +208,9 @@ impl Render for DesignComposer {
                             .px(sz(6.))
                             .text_size(sz(tokens::text::XS))
                             .text_color(pal.text_faint)
-                            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Your default permission mode").build(window, cx))
+                            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("The permission mode new chats start in").build(window, cx))
                             .child(icon(mode_icon(mode)).size(sz(12.)))
-                            .child(mode.label()),
+                            .child(mode_agent.mode_label(mode)),
                     ))
                     .child(
                         div()

@@ -13,12 +13,19 @@ uniffi::setup_scaffolding!();
 mod update;
 pub use update::{AppUpdate, check_app_update, download_app_update};
 
+mod changes;
+pub mod local;
 pub mod model;
+pub mod pages;
 mod pairing;
+mod pr;
 mod socket;
+pub mod ssh;
 mod views;
 
+pub use changes::*;
 pub use pairing::Pairing;
+pub use pr::*;
 pub use views::*;
 
 use futures::{SinkExt, StreamExt};
@@ -51,6 +58,12 @@ pub enum ClientError {
 
 fn invalid(message: impl Into<String>) -> ClientError {
     ClientError::Invalid { reason: message.into() }
+}
+
+/// The slides of a deck's Markdown (a line holding only `---` starts the next one).
+#[uniffi::export]
+pub fn split_slides(markdown: String) -> Vec<SlideView> {
+    mothr_core::split_deck(&markdown).1.into_iter().map(|s| SlideView { markdown: s.markdown, notes: s.notes }).collect()
 }
 
 /// Server reply to `/api/command`.
@@ -333,6 +346,65 @@ impl MothrClient {
         })
     }
 
+    /// What the agent made in a chat: the file itself (`format` None, `version` None for the
+    /// newest), an earlier state of it (`version` from 1), or an export (`format`: one of the
+    /// ids an [`EntryView::Artifact`] lists).
+    pub fn artifact(&self, session_id: String, entry_id: String, format: Option<String>, version: Option<u32>) -> Result<ArtifactFile, ClientError> {
+        let mut url = reqwest::Url::parse(&self.pairing.base).map_err(|e| invalid(e.to_string()))?;
+        url.path_segments_mut().map_err(|_| invalid("Bad server address"))?.pop_if_empty().extend(["api", "sessions", &session_id, "artifacts", &entry_id]);
+        {
+            let mut q = url.query_pairs_mut();
+            q.append_pair("download", "true");
+            if let Some(f) = &format {
+                q.append_pair("format", f);
+            }
+            if let Some(v) = version {
+                q.append_pair("version", &v.to_string());
+            }
+        }
+        self.rt.block_on(async {
+            let res = self.http.get(url).bearer_auth(&self.pairing.token).send().await.map_err(net)?;
+            match res.status() {
+                reqwest::StatusCode::UNAUTHORIZED => return Err(ClientError::Unauthorized),
+                reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::BAD_REQUEST => {
+                    let reason = res.json::<serde_json::Value>().await.ok().and_then(|v| v["error"].as_str().map(str::to_string)).unwrap_or_else(|| "That file isn't available".into());
+                    return Err(ClientError::Rejected { reason });
+                }
+                _ => {}
+            }
+            let res = res.error_for_status().map_err(net)?;
+            let mime = res.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();
+            let name = res
+                .headers()
+                .get(reqwest::header::CONTENT_DISPOSITION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.split("filename=\"").nth(1))
+                .and_then(|v| v.split('"').next())
+                .unwrap_or("artifact")
+                .to_string();
+            Ok(ArtifactFile { name, mime, bytes: res.bytes().await.map_err(net)?.to_vec() })
+        })
+    }
+
+    /// A design made as Mothr design files, as one self-contained web page to show in a web view.
+    pub fn design_page(&self, session_id: String) -> Result<ArtifactFile, ClientError> {
+        let mut url = reqwest::Url::parse(&self.pairing.base).map_err(|e| invalid(e.to_string()))?;
+        url.path_segments_mut().map_err(|_| invalid("Bad server address"))?.pop_if_empty().extend(["api", "sessions", &session_id, "design"]);
+        self.rt.block_on(async {
+            let res = self.http.get(url).bearer_auth(&self.pairing.token).send().await.map_err(net)?;
+            match res.status() {
+                reqwest::StatusCode::UNAUTHORIZED => return Err(ClientError::Unauthorized),
+                reqwest::StatusCode::NOT_FOUND => {
+                    let reason = res.json::<serde_json::Value>().await.ok().and_then(|v| v["error"].as_str().map(str::to_string)).unwrap_or_else(|| "The design isn't available".into());
+                    return Err(ClientError::Rejected { reason });
+                }
+                _ => {}
+            }
+            let res = res.error_for_status().map_err(net)?;
+            Ok(ArtifactFile { name: "design.html".into(), mime: "text/html".into(), bytes: res.bytes().await.map_err(net)?.to_vec() })
+        })
+    }
+
     /// Fuzzy-find files of a project by name or path.
     pub fn find_files(&self, project_path: String, query: String) -> Result<Vec<FileHitView>, ClientError> {
         if query.trim().is_empty() {
@@ -431,7 +503,8 @@ impl MothrClient {
 
     #[allow(clippy::too_many_arguments)]
     /// Start a chat. An empty `project_path` starts a general chat. With `draft_id`, that draft
-    /// is done once the chat starts and goes away. Returns the new chat id.
+    /// is done once the chat starts and goes away. With `worktree`, the chat runs in a git
+    /// worktree of its own (the project must be a git repo). Returns the new chat id.
     pub fn new_chat(
         &self,
         agent_id: String,
@@ -443,6 +516,7 @@ impl MothrClient {
         prompt: Option<String>,
         design: bool,
         draft_id: Option<String>,
+        worktree: bool,
     ) -> Result<String, ClientError> {
         let agent = AgentKind::from_id(&agent_id).ok_or_else(|| invalid(format!("Unknown agent “{agent_id}”")))?;
         let mode = PermissionMode::from_id(&mode_id).ok_or_else(|| invalid(format!("Unknown mode “{mode_id}”")))?;
@@ -457,6 +531,7 @@ impl MothrClient {
             prompt: prompt.filter(|p| !p.trim().is_empty()),
             workspace: None,
             extra_projects: vec![],
+            worktree: worktree.then(mothr_core::WorktreeRequest::default),
         })?;
         let chat = reply.map(|id| id.to_string()).ok_or_else(|| ClientError::Rejected { reason: "Mothr didn't return the new chat".into() })?;
         if let Some(id) = draft_id.and_then(|d| mothr_core::DraftId::parse_str(&d).ok()) {
@@ -577,6 +652,121 @@ impl MothrClient {
     pub fn close_terminal(&self, chat_id: String) -> Result<(), ClientError> {
         let id = parse_id(&chat_id)?;
         self.command(&AppCommand::TerminalClose { id }).map(|_| ())
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Pull request of a chat (commit, push, open, watch, send feedback, merge)
+
+    /// What the desktop knows of the chat's pull request and checkout.
+    pub fn pr_panel(&self, chat_id: String) -> Option<PrPanelView> {
+        let id = SessionId::parse_str(&chat_id).ok()?;
+        self.shared.store.lock().pr_panel(id)
+    }
+
+    /// The last commit message or pull request text the desktop drafted for the chat.
+    pub fn pr_draft(&self, chat_id: String) -> Option<PrDraftView> {
+        let id = SessionId::parse_str(&chat_id).ok()?;
+        self.shared.store.lock().pr_draft(id)
+    }
+
+    /// Read the chat's checkout and pull request now, and keep them watched while it is on screen.
+    pub fn refresh_pr(&self, chat_id: String) -> Result<(), ClientError> {
+        let id = parse_id(&chat_id)?;
+        self.command(&AppCommand::PrRefresh { id }).map(|_| ())
+    }
+
+    /// Ask the desktop to draft a commit message or pull request text; it arrives as
+    /// [`MothrClient::pr_draft`]. `generate` has a small model write it from the changes;
+    /// without it the desktop fills in what it can at once (the repo's template).
+    pub fn draft_pr_text(&self, chat_id: String, kind: PrDraftKindView, generate: bool) -> Result<(), ClientError> {
+        let id = parse_id(&chat_id)?;
+        let what = match kind {
+            PrDraftKindView::Commit => mothr_core::PrDraftKind::Commit,
+            PrDraftKindView::PullRequest => mothr_core::PrDraftKind::PullRequest,
+        };
+        self.command(&AppCommand::PrDraft { id, what, generate }).map(|_| ())
+    }
+
+    /// Commit changes in the chat's checkout: the files in `paths` (a rename lists both of its
+    /// paths), or everything when `paths` is None.
+    pub fn commit_changes(&self, chat_id: String, message: String, paths: Option<Vec<String>>) -> Result<(), ClientError> {
+        let id = parse_id(&chat_id)?;
+        self.command(&AppCommand::GitCommit { id, message, paths }).map(|_| ())
+    }
+
+    /// The files that changed in the chat's checkout, read from git on the desktop (what a
+    /// script or formatter did too, not only the agent's edit tool): the checkout's own
+    /// worktree against where its branch started, else the checkout against its last commit.
+    pub fn chat_changes(&self, chat_id: String) -> Result<ChangesView, ClientError> {
+        let id = parse_id(&chat_id)?;
+        let changes: mothr_core::GitChanges = self.get(&format!("/api/sessions/{id}/changes"), &[])?;
+        Ok(changes_view(changes))
+    }
+
+    /// Only the files a commit would take: what isn't committed yet, even in a worktree.
+    pub fn chat_uncommitted(&self, chat_id: String) -> Result<ChangesView, ClientError> {
+        let id = parse_id(&chat_id)?;
+        let changes: mothr_core::GitChanges = self.get(&format!("/api/sessions/{id}/changes"), &[("uncommitted", "true")])?;
+        Ok(changes_view(changes))
+    }
+
+    /// One changed file of the chat's checkout with its patch (`path` as [`ChangedFileView::path`]).
+    pub fn chat_change_patch(&self, chat_id: String, path: String) -> Result<PatchView, ClientError> {
+        let id = parse_id(&chat_id)?;
+        let changes: mothr_core::GitChanges = self.get(&format!("/api/sessions/{id}/changes"), &[("path", &path)])?;
+        changes.files.into_iter().next().map(patch_view).ok_or_else(|| ClientError::Rejected { reason: "That file has no changes any more".into() })
+    }
+
+    /// What removing the chat's worktree would lose, in a sentence ("1 uncommitted file and 2
+    /// commits not merged or pushed"); empty when nothing would be lost.
+    pub fn worktree_risk(&self, chat_id: String) -> Result<String, ClientError> {
+        let id = parse_id(&chat_id)?;
+        let status: mothr_core::WorktreeStatus = self.get(&format!("/api/sessions/{id}/worktree"), &[])?;
+        Ok(status.describe().unwrap_or_default())
+    }
+
+    /// Remove the chat's worktree folder, and its branch with `delete_branch`. `force` goes on
+    /// despite what [`Self::worktree_risk`] says would be lost.
+    pub fn remove_worktree(&self, chat_id: String, delete_branch: bool, force: bool) -> Result<(), ClientError> {
+        let id = parse_id(&chat_id)?;
+        self.command(&AppCommand::RemoveWorktree { id, delete_branch, force }).map(|_| ())
+    }
+
+    /// Start a branch from the checkout and switch to it.
+    pub fn start_branch(&self, chat_id: String, name: String) -> Result<(), ClientError> {
+        let id = parse_id(&chat_id)?;
+        self.command(&AppCommand::GitStartBranch { id, name }).map(|_| ())
+    }
+
+    /// Publish the chat's branch to `origin`.
+    pub fn push_branch(&self, chat_id: String) -> Result<(), ClientError> {
+        let id = parse_id(&chat_id)?;
+        self.command(&AppCommand::GitPush { id }).map(|_| ())
+    }
+
+    /// Open a pull request for the chat's pushed branch. `base` None = where it started.
+    pub fn create_pr(&self, chat_id: String, title: String, body: String, base: Option<String>, draft: bool) -> Result<(), ClientError> {
+        let id = parse_id(&chat_id)?;
+        self.command(&AppCommand::PrCreate { id, title, body, base, draft }).map(|_| ())
+    }
+
+    /// Merge the chat's pull request; `method` is a [`MergeMethodView::id`].
+    pub fn merge_pr(&self, chat_id: String, method: String) -> Result<(), ClientError> {
+        let id = parse_id(&chat_id)?;
+        let method = pr::parse_method(&method).ok_or_else(|| ClientError::Rejected { reason: format!("unknown way to merge: {method}") })?;
+        self.command(&AppCommand::PrMerge { id, method }).map(|_| ())
+    }
+
+    /// Send the agent the chat's failing checks and the end of their logs, as a message.
+    pub fn fix_failing_checks(&self, chat_id: String) -> Result<(), ClientError> {
+        let id = parse_id(&chat_id)?;
+        self.command(&AppCommand::PrFixChecks { id }).map(|_| ())
+    }
+
+    /// Send the agent these review threads ([`ReviewThreadView::id`]), as a message.
+    pub fn send_review_comments(&self, chat_id: String, thread_ids: Vec<String>) -> Result<(), ClientError> {
+        let id = parse_id(&chat_id)?;
+        self.command(&AppCommand::PrSendComments { id, threads: thread_ids }).map(|_| ())
     }
 }
 

@@ -10,12 +10,13 @@ pub mod acp;
 mod ask_mcp;
 pub mod claude;
 mod edits;
+mod links;
 pub mod detect;
 pub mod history;
 mod policy;
 
 use mothr_core::{
-    AgentKind, PermissionMode, ProviderUsage, SessionCommand, SessionEvent, SessionId, SessionKind, Transport,
+    AgentKind, PermissionMode, ProviderUsage, SessionCommand, SessionEvent, SessionId, SessionKind, ToolCall, ToolStatus, Transport,
 };
 use std::path::PathBuf;
 use tokio::sync::mpsc;
@@ -52,6 +53,10 @@ pub struct SessionSpec {
     pub skills: Vec<mothr_core::Skill>,
     /// The enabled skills, listed for the agent to pick from on its own (None: don't).
     pub skills_note: Option<String>,
+    /// Offer the agent Mothr's `present_artifact` tool (and tell it how to use it).
+    pub artifacts: bool,
+    /// A chat that isn't tied to a project: deliverables go in Mothr's own folder.
+    pub general: bool,
 }
 
 /// Output of a driver.
@@ -115,6 +120,56 @@ impl Emitter {
     }
 }
 
+/// Why a tool call never ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Decline {
+    /// The user stopped the turn (Stop, or Send now) while it waited or was about to run.
+    Stopped,
+    /// The user turned the request down.
+    Denied,
+}
+
+impl Decline {
+    /// What the tool card says instead of the agent's own rejection text.
+    pub(crate) fn note(self) -> &'static str {
+        match self {
+            Decline::Stopped => "Not run: stopped",
+            Decline::Denied => "Not run: denied",
+        }
+    }
+
+    /// The reason behind a rejection message an agent CLI wrote into a tool result (Claude
+    /// Code's own, or the ones Mothr answered a permission with).
+    fn from_message(text: &str) -> Option<Self> {
+        let t = text.trim_start();
+        if t.starts_with("The user doesn't want to proceed with this tool use") || t.starts_with("[Request interrupted by user") || t.starts_with("The user interrupted") {
+            Some(Decline::Stopped)
+        } else if t.starts_with("The user denied ") || t.starts_with("The user wants to keep planning") {
+            Some(Decline::Denied)
+        } else {
+            None
+        }
+    }
+}
+
+/// Record a tool's result on its call. A call the user turned down (known to the driver, or
+/// recognized by the agent's rejection text) is `Failed` and marked `declined`, with a short
+/// note; anything else that errored is `Failed` with its own output.
+pub(crate) fn settle_tool(call: &mut ToolCall, is_error: bool, text: &str, declined: Option<Decline>) {
+    let declined = declined.or_else(|| is_error.then(|| Decline::from_message(text)).flatten());
+    match declined.filter(|_| is_error) {
+        Some(why) => {
+            call.status = ToolStatus::Failed;
+            call.declined = true;
+            call.output = Some(why.note().to_string());
+        }
+        None => {
+            call.status = if is_error { ToolStatus::Failed } else { ToolStatus::Completed };
+            call.output = Some(claude::truncate(text, 20_000));
+        }
+    }
+}
+
 /// Short single-line preview of a JSON tool input.
 pub(crate) fn summarize_input(name: &str, input: &serde_json::Value) -> (String, Option<String>) {
     let s = |k: &str| input.get(k).and_then(|v| v.as_str()).map(str::to_string);
@@ -152,4 +207,64 @@ pub(crate) fn summarize_input(name: &str, input: &serde_json::Value) -> (String,
 fn short_path(p: &str) -> String {
     let path = std::path::Path::new(p);
     path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mothr_core::ToolKind;
+
+    fn call() -> ToolCall {
+        ToolCall {
+            id: "t".into(),
+            name: "Write".into(),
+            title: "Write NOTES.md".into(),
+            kind: ToolKind::Edit,
+            status: ToolStatus::Running,
+            input: None,
+            output: None,
+            diffs: vec![],
+            locations: vec![],
+            declined: false,
+        }
+    }
+
+    const REJECTED: &str = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.";
+
+    #[test]
+    fn a_tool_the_driver_declined_shows_a_short_note_not_the_agents_text() {
+        let mut c = call();
+        settle_tool(&mut c, true, REJECTED, Some(Decline::Stopped));
+        assert_eq!((c.declined, c.output.as_deref()), (true, Some("Not run: stopped")));
+        let mut c = call();
+        settle_tool(&mut c, true, "The user denied Write.", Some(Decline::Denied));
+        assert_eq!((c.declined, c.output.as_deref()), (true, Some("Not run: denied")));
+    }
+
+    #[test]
+    fn the_agents_own_rejection_text_is_recognized_without_a_record() {
+        let mut c = call();
+        settle_tool(&mut c, true, REJECTED, None);
+        assert_eq!((c.declined, c.output.as_deref()), (true, Some("Not run: stopped")));
+        let mut c = call();
+        settle_tool(&mut c, true, "[Request interrupted by user for tool use]", None);
+        assert!(c.declined);
+        let mut c = call();
+        settle_tool(&mut c, true, "The user denied Bash.", None);
+        assert_eq!((c.declined, c.output.as_deref()), (true, Some("Not run: denied")));
+    }
+
+    #[test]
+    fn real_errors_and_results_are_untouched() {
+        let mut c = call();
+        settle_tool(&mut c, true, "EACCES: permission denied", None);
+        assert_eq!((c.status, c.declined, c.output.as_deref()), (ToolStatus::Failed, false, Some("EACCES: permission denied")));
+        let mut c = call();
+        settle_tool(&mut c, false, "wrote 3 lines", None);
+        assert_eq!((c.status, c.output.as_deref()), (ToolStatus::Completed, Some("wrote 3 lines")));
+        // A call the user stopped after it already finished stays finished.
+        let mut c = call();
+        settle_tool(&mut c, false, "ok", Some(Decline::Stopped));
+        assert_eq!((c.status, c.declined), (ToolStatus::Completed, false));
+    }
 }

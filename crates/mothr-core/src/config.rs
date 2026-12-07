@@ -171,6 +171,13 @@ pub struct AgentOverride {
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     pub default_model: Option<String>,
+    /// The permission mode new chats with this agent start in (one the agent has).
+    #[serde(default)]
+    pub default_mode: Option<PermissionMode>,
+    /// What a new design with this agent is made in, where the agent has both (see
+    /// [`AgentKind::supports_claude_design`]). Unset: Claude Design.
+    #[serde(default)]
+    pub design_engine: Option<crate::DesignEngine>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -372,7 +379,15 @@ pub struct Settings {
     pub project_roots: Vec<PathBuf>,
     pub scan_depth: usize,
     pub default_agent: Option<AgentKind>,
+    /// The mode new chats start in for an agent that has no `default_mode` of its own (the
+    /// nearest mode it has). Older versions kept one for every agent.
     pub default_mode: PermissionMode,
+    /// New chats start in the permission mode you last chose for their agent.
+    pub remember_permission_mode: bool,
+    /// Last permission mode chosen per agent.
+    #[serde(deserialize_with = "lenient_map")]
+    pub last_modes: BTreeMap<AgentKind, PermissionMode>,
+    #[serde(deserialize_with = "lenient_map")]
     pub agents: BTreeMap<AgentKind, AgentOverride>,
     pub remote: RemoteSettings,
     /// Seconds between account-limit refreshes.
@@ -391,10 +406,13 @@ pub struct Settings {
     pub remember_last_selection: bool,
     pub last_agent: Option<AgentKind>,
     /// Last model chosen per agent.
+    #[serde(deserialize_with = "lenient_map")]
     pub last_models: BTreeMap<AgentKind, String>,
     /// Last reasoning effort chosen per agent.
+    #[serde(deserialize_with = "lenient_map")]
     pub last_efforts: BTreeMap<AgentKind, String>,
     /// Last context window chosen per agent.
+    #[serde(deserialize_with = "lenient_map")]
     pub last_contexts: BTreeMap<AgentKind, String>,
     /// Whether the sidebar was open when the app last ran.
     pub sidebar_open: bool,
@@ -412,9 +430,18 @@ pub struct Settings {
     pub warn_off_base_branch: bool,
     /// The branches new chats should start from, in order of preference. Empty: never ask.
     pub base_branches: Vec<String>,
-    /// Watch the GitHub Actions runs of your repos through the `gh` CLI, and tell the chats
-    /// working in a repo when a run finishes.
+    /// Start new chats in a git worktree of their own (a branch beside the repo's checkout) unless
+    /// the new-chat box says otherwise. Off: chats run in the repo's checkout.
+    pub worktree_by_default: bool,
+    /// Watch the GitHub Actions runs of your repos and the pull requests of running chats
+    /// through the `gh` CLI, and tell the chats working in a repo when a run finishes.
     pub github_actions: bool,
+    /// Quitting Mothr leaves the background hub and the chats working in it running, so they
+    /// carry on (and a paired phone keeps working). Off, quitting stops them, as closing an app
+    /// does.
+    pub keep_chats_running: bool,
+    /// Other computers this desktop works with (no secrets: see [`crate::computers::Tokens`]).
+    pub computers: Vec<crate::computers::SavedComputer>,
 }
 
 impl Default for Settings {
@@ -437,6 +464,8 @@ impl Default for Settings {
             scan_depth: 4,
             default_agent: None,
             default_mode: PermissionMode::Ask,
+            remember_permission_mode: false,
+            last_modes: BTreeMap::new(),
             agents: BTreeMap::new(),
             remote: RemoteSettings::default(),
             usage_poll_secs: 120,
@@ -456,7 +485,10 @@ impl Default for Settings {
             auto_update: false,
             warn_off_base_branch: true,
             base_branches: vec!["main".into(), "master".into(), "dev".into(), "develop".into()],
+            worktree_by_default: false,
             github_actions: true,
+            keep_chats_running: true,
+            computers: vec![],
         }
     }
 }
@@ -469,6 +501,44 @@ impl Settings {
         } else {
             self.default_agent
         }
+    }
+
+    /// The permission mode a new chat with `agent` starts in: the one chosen last when
+    /// remembering is on, else the agent's configured default. Always a mode the agent has, and
+    /// never a remembered one that approves everything (see [`Self::record_mode`]: a file edited
+    /// by hand or by another version may hold one).
+    pub fn new_chat_mode(&self, agent: AgentKind) -> PermissionMode {
+        let fixed = self.agents.get(&agent).and_then(|o| o.default_mode).unwrap_or(self.default_mode).for_agent(agent);
+        if self.remember_permission_mode {
+            self.last_modes.get(&agent).map(|m| m.for_agent(agent)).filter(|m| !m.is_dangerous()).unwrap_or(fixed)
+        } else {
+            fixed
+        }
+    }
+
+    /// What a new design with `agent` is made in: the engine chosen for it where it has both,
+    /// else Mothr's own design files.
+    pub fn design_engine(&self, agent: AgentKind) -> crate::DesignEngine {
+        if !agent.supports_claude_design() {
+            return crate::DesignEngine::MothrFiles;
+        }
+        self.agents.get(&agent).and_then(|o| o.design_engine).unwrap_or_default()
+    }
+
+    /// [`Self::new_chat_mode`] for every agent.
+    pub fn new_chat_modes(&self) -> BTreeMap<AgentKind, PermissionMode> {
+        AgentKind::ALL.into_iter().map(|a| (a, self.new_chat_mode(a))).collect()
+    }
+
+    /// Record the permission mode chosen for `agent` (no-op unless remembering is enabled, and for
+    /// modes that approve everything, which never become the start of every new chat). Returns
+    /// whether it changed.
+    pub fn record_mode(&mut self, agent: AgentKind, mode: PermissionMode) -> bool {
+        let mode = mode.for_agent(agent);
+        if !self.remember_permission_mode || mode.is_dangerous() {
+            return false;
+        }
+        self.last_modes.insert(agent, mode) != Some(mode)
     }
 
     /// Model new chats with `agent` should start with (None = the agent's own default).
@@ -544,15 +614,69 @@ impl Settings {
         a | b
     }
 
+    /// The settings on disk, or the defaults. Whatever in the file can't be used is left out and
+    /// logged; use [`Self::load_checked`] where the file may be written back.
     pub fn load() -> Self {
         let path = settings_path();
         match std::fs::read_to_string(&path) {
-            Ok(s) => toml::from_str(&s).unwrap_or_else(|e| {
-                tracing::warn!("invalid settings at {}: {e}", path.display());
-                Settings::default()
-            }),
+            Ok(text) => {
+                let (settings, dropped) = Self::parse(&text);
+                if !dropped.is_empty() {
+                    tracing::warn!("settings at {}: can't use {}", path.display(), dropped.join(", "));
+                }
+                settings
+            }
             Err(_) => Settings::default(),
         }
+    }
+
+    /// Like [`Self::load`], for the owner of the file (the hub, which saves it again): when
+    /// anything in it can't be used, the file is first kept as `settings.toml.bak-<time>` and what
+    /// went wrong comes back for the user to be told. Nothing is ever dropped without a copy.
+    pub fn load_checked() -> (Self, Option<SettingsIssue>) {
+        let path = settings_path();
+        let (settings, dropped) = match std::fs::read_to_string(&path) {
+            Ok(text) => Self::parse(&text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Settings::default(), None),
+            Err(e) => (Settings::default(), vec![format!("the whole file ({e})")]),
+        };
+        if dropped.is_empty() {
+            return (settings, None);
+        }
+        tracing::warn!("settings at {}: can't use {}", path.display(), dropped.join(", "));
+        let backup = keep_a_copy(&path);
+        (settings, Some(SettingsIssue { dropped, backup }))
+    }
+
+    /// Read settings from text, leaving out what can't be used rather than everything: a key
+    /// that doesn't fit its type (a theme this version doesn't have) goes back to its default,
+    /// and an entry of a map keyed by agent or mode that isn't known (`opencode` for `open_code`)
+    /// is skipped. The second part names what was left out.
+    fn parse(text: &str) -> (Settings, Vec<String>) {
+        let table: toml::Table = match text.parse() {
+            Ok(t) => t,
+            Err(e) => return (Settings::default(), vec![format!("the whole file ({})", e.message())]),
+        };
+        let whole = toml::Value::Table(table.clone()).try_into::<Settings>();
+        let (settings, table, mut dropped) = match whole {
+            Ok(settings) => (settings, table, vec![]),
+            Err(_) => {
+                // One key at a time: the ones that parse stay.
+                let (mut kept, mut dropped) = (toml::Table::new(), vec![]);
+                for (key, value) in &table {
+                    let one = toml::Table::from_iter([(key.clone(), value.clone())]);
+                    if toml::Value::Table(one).try_into::<Settings>().is_ok() {
+                        kept.insert(key.clone(), value.clone());
+                    } else {
+                        dropped.push(key.clone());
+                    }
+                }
+                let settings = toml::Value::Table(kept.clone()).try_into::<Settings>().unwrap_or_default();
+                (settings, kept, dropped)
+            }
+        };
+        dropped.extend(skipped_entries(&table, &settings));
+        (settings, dropped)
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
@@ -562,6 +686,108 @@ impl Settings {
         }
         write_atomic(&path, toml::to_string_pretty(self)?.as_bytes())
     }
+}
+
+/// What was wrong with `settings.toml` when the hub read it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettingsIssue {
+    /// The keys (or `map.entry`s) that couldn't be used and went back to their defaults.
+    pub dropped: Vec<String>,
+    /// Where the file as it was is kept, if that worked.
+    pub backup: Option<PathBuf>,
+}
+
+impl SettingsIssue {
+    /// What to tell the user.
+    pub fn message(&self) -> String {
+        let shown: Vec<&str> = self.dropped.iter().take(4).map(String::as_str).collect();
+        let more = self.dropped.len() - shown.len();
+        let what = format!("{}{}", shown.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() });
+        match self.backup.as_deref().and_then(Path::file_name) {
+            Some(name) => format!("Mothr couldn't use some settings ({what}) and went back to the defaults for them. Your file is kept as {}.", name.to_string_lossy()),
+            None => format!("Mothr couldn't use some settings ({what}) and went back to the defaults for them. It couldn't keep a copy of the file."),
+        }
+    }
+}
+
+/// Copy `path` to `<path>.bak-<time>` and say where, so a file Mothr can't fully read is never
+/// lost when it writes settings again.
+fn keep_a_copy(path: &Path) -> Option<PathBuf> {
+    let (dir, base) = (path.parent()?, path.file_name()?.to_string_lossy());
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    // Two copies in one second don't replace each other.
+    let backup = std::iter::once(dir.join(format!("{base}.bak-{stamp}"))).chain((2..).map(|n| dir.join(format!("{base}.bak-{stamp}-{n}")))).find(|p| !p.exists())?;
+    match std::fs::copy(path, &backup) {
+        Ok(_) => Some(backup),
+        Err(e) => {
+            tracing::warn!("couldn't keep a copy of {}: {e}", path.display());
+            None
+        }
+    }
+}
+
+/// A map that skips an entry whose key or value this version doesn't know (a typo, or an agent or
+/// mode from another version) instead of refusing the whole file.
+fn lenient_map<'de, D, K, V>(deserializer: D) -> Result<BTreeMap<K, V>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    K: Deserialize<'de> + Ord,
+    V: Deserialize<'de>,
+{
+    struct Entries<K, V>(std::marker::PhantomData<(K, V)>);
+
+    impl<'de, K: Deserialize<'de> + Ord, V: Deserialize<'de>> serde::de::Visitor<'de> for Entries<K, V> {
+        type Value = BTreeMap<K, V>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a table")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut out = BTreeMap::new();
+            while let Some(Lenient(key)) = map.next_key::<Lenient<K>>()? {
+                // The value is read either way, to get past it.
+                let value = map.next_value::<Lenient<V>>()?.0;
+                if let (Some(key), Some(value)) = (key, value) {
+                    out.insert(key, value);
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    deserializer.deserialize_map(Entries(std::marker::PhantomData))
+}
+
+/// Reads a `T`, or nothing when the text doesn't fit.
+struct Lenient<T>(Option<T>);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Lenient<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Lenient(T::deserialize(deserializer).ok()))
+    }
+}
+
+/// The entries of the maps keyed by agent that the file has and `settings` doesn't (see
+/// [`lenient_map`]), as `map.entry`.
+fn skipped_entries(table: &toml::Table, settings: &Settings) -> Vec<String> {
+    fn known<K: Serialize, V>(map: &BTreeMap<K, V>) -> Vec<String> {
+        map.keys().filter_map(|k| serde_json::to_value(k).ok()?.as_str().map(String::from)).collect()
+    }
+    let maps = [
+        ("last_modes", known(&settings.last_modes)),
+        ("agents", known(&settings.agents)),
+        ("last_models", known(&settings.last_models)),
+        ("last_efforts", known(&settings.last_efforts)),
+        ("last_contexts", known(&settings.last_contexts)),
+    ];
+    let mut skipped = vec![];
+    for (name, known) in maps {
+        if let Some(toml::Value::Table(entries)) = table.get(name) {
+            skipped.extend(entries.keys().filter(|k| !known.contains(k)).map(|k| format!("{name}.{k}")));
+        }
+    }
+    skipped
 }
 
 /// Write via temp file + rename so a crash never leaves a half-written file.
@@ -587,6 +813,22 @@ mod tests {
         assert_eq!(mine.base_branches, vec!["trunk", "release/next"]);
         let none: Settings = toml::from_str("base_branches = []").unwrap();
         assert!(none.base_branches.is_empty());
+    }
+
+    #[test]
+    fn chats_keep_running_unless_told_not_to() {
+        let old: Settings = toml::from_str("theme = \"dark\"").unwrap();
+        assert!(old.keep_chats_running);
+        let off: Settings = toml::from_str("keep_chats_running = false").unwrap();
+        assert!(!off.keep_chats_running);
+    }
+
+    #[test]
+    fn worktrees_are_off_unless_asked_for() {
+        let old: Settings = toml::from_str("theme = \"dark\"").unwrap();
+        assert!(!old.worktree_by_default);
+        let on: Settings = toml::from_str("worktree_by_default = true").unwrap();
+        assert!(on.worktree_by_default);
     }
 
     #[test]
@@ -661,9 +903,86 @@ mod tests {
     #[test]
     fn default_mode_falls_back_per_agent() {
         assert_eq!(PermissionMode::Auto.for_agent(AgentKind::ClaudeCode), PermissionMode::Auto);
-        assert_eq!(PermissionMode::Auto.for_agent(AgentKind::Hermes), PermissionMode::Ask);
-        assert_eq!(PermissionMode::Plan.for_agent(AgentKind::Codex), PermissionMode::Ask);
+        assert_eq!(PermissionMode::Auto.for_agent(AgentKind::Hermes), PermissionMode::AcceptEdits);
+        assert_eq!(PermissionMode::Plan.for_agent(AgentKind::Codex), PermissionMode::ReadOnly);
         assert_eq!(PermissionMode::AcceptEdits.for_agent(AgentKind::Copilot), PermissionMode::Ask);
-        assert_eq!(PermissionMode::AllowAll.for_agent(AgentKind::OpenCode), PermissionMode::AllowAll);
+        assert_eq!(PermissionMode::AllowAll.for_agent(AgentKind::OpenCode), PermissionMode::Ask);
+    }
+
+    #[test]
+    fn new_chats_start_in_the_remembered_mode() {
+        let mut s = Settings::default();
+        // Off by default: older settings files behave as before.
+        let old: Settings = toml::from_str("default_mode = \"plan\"").unwrap();
+        assert!(!old.remember_permission_mode && old.last_modes.is_empty());
+        assert_eq!(old.new_chat_mode(AgentKind::ClaudeCode), PermissionMode::Plan);
+        assert_eq!(old.new_chat_mode(AgentKind::Hermes), PermissionMode::Ask);
+
+        assert!(!s.record_mode(AgentKind::Copilot, PermissionMode::Plan), "not remembering yet");
+        assert_eq!(s.new_chat_mode(AgentKind::Copilot), PermissionMode::Ask);
+
+        s.remember_permission_mode = true;
+        assert!(s.record_mode(AgentKind::Copilot, PermissionMode::Plan));
+        assert!(!s.record_mode(AgentKind::Copilot, PermissionMode::Plan), "unchanged");
+        assert!(s.record_mode(AgentKind::ClaudeCode, PermissionMode::AcceptEdits));
+        // Each agent keeps its own.
+        assert_eq!(s.new_chat_mode(AgentKind::Copilot), PermissionMode::Plan);
+        assert_eq!(s.new_chat_mode(AgentKind::ClaudeCode), PermissionMode::AcceptEdits);
+        assert_eq!(s.new_chat_mode(AgentKind::Hermes), PermissionMode::Ask);
+        // Modes that approve everything aren't carried into the next chat.
+        assert!(!s.record_mode(AgentKind::ClaudeCode, PermissionMode::AllowAll));
+        assert_eq!(s.new_chat_mode(AgentKind::ClaudeCode), PermissionMode::AcceptEdits);
+        // A stored mode its agent no longer has maps to the nearest one.
+        s.last_modes.insert(AgentKind::OpenCode, PermissionMode::AllowAll);
+        assert_eq!(s.new_chat_mode(AgentKind::OpenCode), PermissionMode::Ask);
+        // Switched off, the agent's own default applies again.
+        s.remember_permission_mode = false;
+        s.agents.entry(AgentKind::Copilot).or_default().default_mode = Some(PermissionMode::Auto);
+        assert_eq!(s.new_chat_mode(AgentKind::Copilot), PermissionMode::Auto);
+        let back: Settings = toml::from_str(&toml::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.last_modes.get(&AgentKind::Copilot), Some(&PermissionMode::Plan));
+    }
+
+    #[test]
+    fn a_remembered_mode_that_approves_everything_is_never_a_start_mode() {
+        // Recording refuses them; a file edited by hand (or by another version) may still hold one.
+        let mut s = Settings { remember_permission_mode: true, ..Settings::default() };
+        s.last_modes.insert(AgentKind::ClaudeCode, PermissionMode::AllowAll);
+        s.last_modes.insert(AgentKind::Copilot, PermissionMode::Autopilot);
+        s.last_modes.insert(AgentKind::Hermes, PermissionMode::AcceptEdits);
+        assert_eq!(s.new_chat_mode(AgentKind::ClaudeCode), PermissionMode::Ask);
+        assert_eq!(s.new_chat_mode(AgentKind::Copilot), PermissionMode::Ask);
+        assert_eq!(s.new_chat_mode(AgentKind::Hermes), PermissionMode::AcceptEdits);
+        // The agent's own configured default is what takes its place.
+        s.default_mode = PermissionMode::Plan;
+        assert_eq!(s.new_chat_mode(AgentKind::ClaudeCode), PermissionMode::Plan);
+        assert_eq!(s.new_chat_modes()[&AgentKind::Copilot], PermissionMode::Plan);
+    }
+
+    #[test]
+    fn an_unknown_agent_or_mode_in_a_map_is_skipped_not_fatal() {
+        let text = "theme = \"light\"\n[last_modes]\nopencode = \"plan\"\nclaude_code = \"plan\"\ncopilot = \"bogus\"\n[last_models]\ncodex = \"gpt\"\nnope = \"x\"\n[agents.hermes]\ndefault_mode = \"plan\"\n[agents.nobody]\ndefault_mode = \"plan\"\n";
+        assert!(toml::from_str::<Settings>(text).is_ok());
+        let (s, dropped) = Settings::parse(text);
+        assert_eq!(s.theme, ThemePreference::Light);
+        assert_eq!(s.last_modes.len(), 1);
+        assert_eq!(s.last_modes.get(&AgentKind::ClaudeCode), Some(&PermissionMode::Plan));
+        assert_eq!(s.last_models.get(&AgentKind::Codex).map(String::as_str), Some("gpt"));
+        assert!(s.agents.contains_key(&AgentKind::Hermes) && s.agents.len() == 1);
+        let mut dropped = dropped;
+        dropped.sort();
+        assert_eq!(dropped, ["agents.nobody", "last_models.nope", "last_modes.copilot", "last_modes.opencode"]);
+    }
+
+    #[test]
+    fn a_bad_key_resets_only_itself() {
+        let (s, dropped) = Settings::parse("theme = \"purple\"\nscan_depth = 7\n[appearance]\naccent = \"nope\"\n");
+        assert_eq!(s.scan_depth, 7);
+        assert_eq!(s.theme, Settings::default().theme);
+        assert_eq!(dropped, ["appearance", "theme"]);
+        let (s, dropped) = Settings::parse("theme = ");
+        assert_eq!(s, Settings::default());
+        assert!(dropped[0].starts_with("the whole file"));
+        assert!(Settings::parse("scan_depth = 2\n").1.is_empty());
     }
 }

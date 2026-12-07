@@ -19,15 +19,26 @@ export MOTHR_HOME=$(mktemp -d)
 cargo run                       # binary `mothr` (default member: apps/desktop)
 ```
 
+The chats run in a background hub, `mothr-hubd`, that the app starts (detached) and connects to
+(`hub.json` in `$MOTHR_HOME/data` says where; `hub.log` is its log). A debug `cargo run` builds
+`mothr-hubd` first (`MOTHR_HUB_NO_BUILD=1` skips it). **The hub outlives the app**, with its
+chats: when you are done, stop it so nothing lingers (it also exits by itself a few minutes after
+its last chat ends and no app is connected): `kill $(sed -n 's/.*"pid": *\([0-9]*\).*/\1/p' $MOTHR_HOME/data/hub.json)`.
+`MOTHR_HUB_IDLE_SECS=10` makes that wait short. To try "quit leaves chats running" and "quit
+stops them" by hand, start a chat that takes a while, quit the app, and look at
+`ps -p <pid from hub.json>`; Settings → Background hub has the switch.
+`ui-shot.sh stop` stops the hub of its profile. Never kill hubs by name: other runs have their own.
+
 Jump straight to what you changed instead of clicking there:
 
 | Hook | Effect |
 | --- | --- |
 | `MOTHR_OPEN=settings\|remote\|picker\|resume\|terminal\|usage\|latest\|changes\|designs\|design\|subagent\|projects\|workspaces\|skills` | open a view at startup (`MOTHR_OPEN_DELAY_MS` delays it) |
 | `MOTHR_OPEN=project:<path>[:<file>[:full]]`, `image:<path>`, `resume:<agent>:<session id>`, `skills:discover[:<owner/repo>]`, `skills:search:<q>` | deeper targets |
-| `MOTHR_DEV_PROMPT="<agent_id>\|<mode>\|<model>\|<chat\|design>\|<prompt>"` | start a real chat in the current directory |
+| `MOTHR_DEV_PROMPT="<agent_id>\|<mode>\|<model>\|<chat\|design\|worktree>\|<prompt>"` | start a real chat in the current directory (`worktree`: in a git worktree of it) |
+| `MOTHR_OPEN=newchat` | the new-chat box with the current directory as its repo |
 | `MOTHR_PREFILL=<text>` | type into the open chat's composer |
-| `MOTHR_DEV_REVIEW=accept\|reject`, `MOTHR_DIFF_MODE=split` | drive the Changes panel |
+| `MOTHR_DEV_REVIEW=accept\|reject`, `MOTHR_DIFF_MODE=split`, `MOTHR_DEV_CHANGES=all` | drive the Changes panel |
 | `MOTHR_DESIGN_PAGE=…`, `MOTHR_DESIGN_EXPORT=menu\|html\|storybook`, `MOTHR_EXPORT_DIR=<dir>` | Design mode |
 | `MOTHR_TRACE=<file>` | append every agent protocol line (Claude Code and ACP) to a file |
 

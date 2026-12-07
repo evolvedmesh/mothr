@@ -53,6 +53,12 @@ impl SessionStatus {
             SessionStatus::Starting | SessionStatus::Idle | SessionStatus::Working | SessionStatus::NeedsInput
         )
     }
+
+    /// Doing something, or waiting for an answer: what a background hub stays alive for. A chat
+    /// that is only ready for the next message isn't.
+    pub fn is_busy(&self) -> bool {
+        matches!(self, SessionStatus::Starting | SessionStatus::Working | SessionStatus::NeedsInput)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -113,7 +119,7 @@ impl ModelInfo {
 pub fn permission_modes(agent: AgentKind, models: &[ModelInfo], model: Option<&str>) -> Vec<PermissionMode> {
     let info = model.and_then(|m| models.iter().find(|x| x.id == m)).or_else(|| models.iter().find(|x| x.id == "default"));
     let unsupported = info.map(|i| i.unsupported_modes.as_slice()).unwrap_or_default();
-    agent.supported_modes().iter().copied().filter(|m| !unsupported.contains(m)).collect()
+    agent.supported_modes().into_iter().filter(|m| !unsupported.contains(m)).collect()
 }
 
 /// The reasoning levels and context sizes a chat on `model` (`None`: the agent's default) can
@@ -310,6 +316,16 @@ pub struct SessionMeta {
     /// directory). The agent may read and edit files in them too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_projects: Vec<PathBuf>,
+    /// The chat's own git worktree of `project`, where the agent runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<crate::worktree::Worktree>,
+    /// The pull request the chat opened (or that Mothr found for its branch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<crate::pr::PullRequest>,
+    /// What a design chat makes the design in; unset on chats and on designs from before Claude
+    /// Design (those are Mothr design files).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design_engine: Option<crate::DesignEngine>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -383,6 +399,9 @@ impl SessionMeta {
             queue: Vec::new(),
             workspace: None,
             extra_projects: Vec::new(),
+            worktree: None,
+            pr: None,
+            design_engine: None,
         }
     }
 
@@ -430,9 +449,15 @@ impl SessionMeta {
         std::iter::once(&self.project).chain(self.extra_projects.iter())
     }
 
-    /// Whether `path` is one of the chat's projects.
+    /// Where the agent, the terminal and the changes panel run: the chat's worktree, else its
+    /// primary project.
+    pub fn cwd(&self) -> &std::path::Path {
+        self.worktree.as_ref().map_or(self.project.as_path(), |w| w.path.as_path())
+    }
+
+    /// Whether `path` is one of the chat's projects (or its worktree).
     pub fn has_project(&self, path: &std::path::Path) -> bool {
-        self.projects().any(|p| p == path)
+        self.projects().any(|p| p == path) || self.worktree.as_ref().is_some_and(|w| w.path == path)
     }
 }
 
@@ -537,6 +562,11 @@ pub struct ToolCall {
     pub output: Option<String>,
     pub diffs: Vec<FileDiff>,
     pub locations: Vec<PathBuf>,
+    /// Never ran: the user stopped the turn or turned the request down. The status stays
+    /// `Failed` so older apps still read the message, and the output is a short note ("Not run:
+    /// stopped"), not the agent's own rejection text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub declined: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -657,6 +687,23 @@ pub enum Entry {
         #[serde(default)]
         mime: Option<String>,
     },
+    /// Something the agent made for the user (a document, slides, a page, a picture): the chat
+    /// shows a card for it and the side panel opens it. Showing the same file again updates the
+    /// entry in place; `versions` lists the copies kept of its earlier states.
+    Artifact {
+        id: EntryId,
+        title: String,
+        kind: crate::ArtifactKind,
+        /// The file; empty for a link.
+        #[serde(default)]
+        path: PathBuf,
+        #[serde(default)]
+        versions: Vec<crate::ArtifactVersion>,
+        at: DateTime<Utc>,
+        /// A page on the web (kind `link`): a Claude artifact or design the agent published.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+    },
     Plan {
         id: EntryId,
         items: Vec<PlanItem>,
@@ -743,6 +790,7 @@ impl Entry {
                 output: None,
                 diffs: vec![],
                 locations: vec![],
+                declined: t.declined,
             }),
             Entry::Permission(p) => Entry::Permission(PermissionRequest {
                 id: p.id.clone(),
@@ -766,6 +814,7 @@ impl Entry {
             | Entry::Plan { id, .. }
             | Entry::Notice { id, .. }
             | Entry::Image { id, .. }
+            | Entry::Artifact { id, .. }
             | Entry::TurnEnd { id, .. } => id,
             Entry::Tool(t) => &t.id,
             Entry::Permission(p) => &p.id,
@@ -779,6 +828,16 @@ impl Entry {
             Entry::Question(q) => q.answers.is_none(),
             _ => false,
         }
+    }
+}
+
+/// What a turn end says about how the turn ended: nothing for a normal finish, "Stopped" when
+/// the user stopped it, the agent's own reason otherwise.
+pub fn stop_reason_label(stop_reason: &str) -> Option<String> {
+    match stop_reason {
+        "" | "end_turn" | "success" => None,
+        "cancelled" => Some("Stopped".into()),
+        other => Some(other.replace('_', " ")),
     }
 }
 
@@ -1183,6 +1242,14 @@ pub enum SessionCommand {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stop_reasons_read_plainly() {
+        assert_eq!(stop_reason_label("end_turn"), None);
+        assert_eq!(stop_reason_label("success"), None);
+        assert_eq!(stop_reason_label("cancelled").as_deref(), Some("Stopped"));
+        assert_eq!(stop_reason_label("max_tokens").as_deref(), Some("max tokens"));
+    }
+
     use super::*;
 
     #[test]
@@ -1275,7 +1342,7 @@ mod tests {
         let mut haiku = ModelInfo::new("claude-haiku-4-5", "Haiku 4.5", None);
         haiku.unsupported_modes = vec![PermissionMode::Auto];
         let models = vec![ModelInfo::new("default", "Default", None), haiku];
-        let all = AgentKind::ClaudeCode.supported_modes().to_vec();
+        let all = AgentKind::ClaudeCode.supported_modes();
         assert_eq!(permission_modes(AgentKind::ClaudeCode, &models, None), all);
         assert_eq!(permission_modes(AgentKind::ClaudeCode, &models, Some("claude-opus-5-5")), all);
         let modes = permission_modes(AgentKind::ClaudeCode, &models, Some("claude-haiku-4-5"));
@@ -1459,7 +1526,7 @@ mod tests {
 
     fn tool(id: &str, status: ToolStatus) -> SessionEvent {
         SessionEvent::Upsert {
-            entry: Entry::Tool(ToolCall { id: id.into(), name: "Bash".into(), title: "Run".into(), kind: ToolKind::Execute, status, input: None, output: None, diffs: vec![], locations: vec![] }),
+            entry: Entry::Tool(ToolCall { id: id.into(), name: "Bash".into(), title: "Run".into(), kind: ToolKind::Execute, status, input: None, output: None, diffs: vec![], locations: vec![], declined: false }),
         }
     }
 
@@ -1559,6 +1626,32 @@ mod tests {
     }
 
     #[test]
+    fn artifact_entries_update_in_place_and_roundtrip() {
+        let mut s = state();
+        let art = |title: &str, versions: usize| Entry::Artifact {
+            id: "art-1".into(),
+            title: title.into(),
+            kind: crate::ArtifactKind::Slides,
+            path: "/tmp/deck.md".into(),
+            versions: (0..versions).map(|i| crate::ArtifactVersion { at: Utc::now(), file: format!("/tmp/{i}.md").into() }).collect(),
+            at: Utc::now(),
+            url: None,
+        };
+        assert!(s.apply(&SessionEvent::Upsert { entry: art("Deck", 1) }));
+        s.apply(&SessionEvent::Upsert { entry: art("Deck v2", 2) });
+        assert_eq!(s.entries.len(), 1);
+        assert!(matches!(&s.entries[0], Entry::Artifact { title, versions, .. } if title == "Deck v2" && versions.len() == 2));
+        let json = serde_json::to_string(&s.entries[0]).unwrap();
+        assert!(json.contains(r#""type":"artifact""#) && json.contains(r#""kind":"slides""#));
+        assert_eq!(serde_json::from_str::<Entry>(&json).unwrap(), s.entries[0]);
+        // An artifact that was saved without versions still loads.
+        let old = r#"{"type":"artifact","id":"a","title":"T","kind":"document","path":"/x.md","at":"2026-01-01T00:00:00Z"}"#;
+        assert!(matches!(serde_json::from_str::<Entry>(old), Ok(Entry::Artifact { versions, .. }) if versions.is_empty()));
+        // The outline of a long chat keeps it whole.
+        assert_eq!(s.entries[0].outline(), s.entries[0]);
+    }
+
+    #[test]
     fn image_types_map_to_extensions() {
         assert_eq!(crate::image_ext("image/jpeg"), Some("jpg"));
         assert_eq!(crate::image_ext("image/png"), Some("png"));
@@ -1578,5 +1671,28 @@ mod tests {
         assert!(serde_json::from_str::<Entry>(legacy).is_ok());
         let cmd: SessionCommand = serde_json::from_str(r#"{"command":"prompt","text":"hi"}"#).unwrap();
         assert!(matches!(cmd, SessionCommand::Prompt { delivery: Delivery::Normal, .. }));
+    }
+
+    #[test]
+    fn a_declined_tool_is_a_failed_one_older_apps_can_read() {
+        let mut s = state();
+        s.apply(&tool("w", ToolStatus::Running));
+        let SessionEvent::Upsert { entry: Entry::Tool(mut call) } = tool("w", ToolStatus::Failed) else { unreachable!() };
+        call.declined = true;
+        call.output = Some("Not run: stopped".into());
+        s.apply(&SessionEvent::Upsert { entry: Entry::Tool(call.clone()) });
+        assert_eq!(s.entries.len(), 1);
+        assert!(matches!(&s.entries[0], Entry::Tool(t) if t.declined && t.status == ToolStatus::Failed));
+        assert!(!s.entries[0].may_change());
+        // On the wire it is one more field; a tool that wasn't declined doesn't carry it.
+        let json = serde_json::to_value(&call).unwrap();
+        assert_eq!(json["status"], "failed");
+        assert_eq!(json["declined"], true);
+        assert_eq!(serde_json::from_value::<ToolCall>(json).unwrap(), call);
+        call.declined = false;
+        let plain = serde_json::to_value(&call).unwrap();
+        assert!(plain.get("declined").is_none());
+        // A call saved (or sent) before the field existed still loads.
+        assert!(!serde_json::from_value::<ToolCall>(plain).unwrap().declined);
     }
 }

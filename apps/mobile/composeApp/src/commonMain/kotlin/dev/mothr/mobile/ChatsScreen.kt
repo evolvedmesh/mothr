@@ -215,7 +215,7 @@ private fun ComputerSwitcher(model: AppModel) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Box(Modifier.size(6.dp).clip(Radius.full).background(color))
             Text(
-                if (state == null) computer.name else "${computer.name} · $state",
+                model.nameOf(computer).let { name -> if (state == null) name else "$name · $state" },
                 style = type.caption.copy(color = pal.textMuted),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -224,7 +224,7 @@ private fun ComputerSwitcher(model: AppModel) {
             Ico(Res.drawable.ic_chevron_down, size = 12.dp)
         }
         if (waiting.isNotEmpty()) {
-            val where = waiting.singleOrNull()?.name ?: "other computers"
+            val where = waiting.singleOrNull()?.let { model.nameOf(it) } ?: "other computers"
             Text(
                 "${waiting.sumOf { it.needsYou }} waiting on $where",
                 style = type.caption.copy(color = pal.warning),
@@ -375,6 +375,8 @@ fun ChatRow(chat: ChatSummary, onClick: () -> Unit) {
                 Text(
                     buildString {
                         append(chat.projectName)
+                        // A chat in its own worktree says which branch, quietly.
+                        chat.worktree?.takeIf { !it.removed }?.let { append(" · ").append(it.branch.removePrefix("mothr/")) }
                         if (chat.preview.isNotEmpty()) append(" · ").append(chat.preview)
                     },
                     style = type.body.copy(color = if (chat.status == ChatStatus.NEEDS_YOU) pal.warning else pal.textMuted, fontSize = 14.sp),

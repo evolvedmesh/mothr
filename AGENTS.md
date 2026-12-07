@@ -7,7 +7,8 @@ is in [DESIGN.md](DESIGN.md); the phone app is in [apps/mobile/README.md](apps/m
 ## What this is
 
 Mothr is a Rust desktop app (GPUI via `gpui-kit`) that runs coding agents behind its own chat
-UI. It talks to Claude Code over its native stream-json control protocol and to the other agents
+UI. The chats live in a background hub process (`mothr-hubd`) the desktop is a client of, so they
+keep running when the app closes. It talks to Claude Code over its native stream-json control protocol and to the other agents
 (Codex via `codex-acp`, Copilot, OpenCode, Hermes) over the Agent Client Protocol (ACP). It
 never embeds an agent's terminal UI. A remote-control server lets a browser (embedded web
 client) and the Kotlin Multiplatform phone app drive the same chats.
@@ -50,7 +51,11 @@ workspace's `package.json` just calls cargo or gradle.
 ```
 apps/desktop        mothr-app: GPUI desktop app, binary `mothr`
   src/main.rs         startup, dev hooks (MOTHR_OPEN, MOTHR_DEV_PROMPT, …)
-  src/store.rs        GPUI-side mirror of the hub: applies HubEvents, dispatches AppCommands
+  src/hub_link.rs     finds or starts the background hub, quitting, the "keep running" notice
+  src/terminal_link.rs a shell in the hub as the terminal view sees it (a Mirror fed by its bytes)
+  src/store.rs        GPUI-side mirror of one hub: applies HubEvents, dispatches AppCommands
+  src/computers.rs    the computers (this one, saved SSH/link ones): connecting, status, "needs you"
+  src/repo.rs         reads repos and files by path on the hub's computer (direct when local)
   src/update.rs       in-app updates (Settings → Updates)
   src/ui/             views: workspace (shell), chat, sidebar, home, settings, changes, diff,
                       terminal, skills, projects/, design/, tokens.rs + theme.rs (design system)
@@ -63,17 +68,34 @@ crates/
                     JSON-RPC), past chats (history.rs), ask_mcp.rs, policy.rs, edits.rs
   mothr-hub         orchestrator implementing HubApi: sessions, persistence, queue, edit &
                     resend, subagents, usage polling, skills
+  mothr-hubd        the background hub process: Hub + remote server + the desktop's own endpoint
+                    (admin.rs routes, repo.rs: git/watch/file routes), single instance (lock.rs),
+                    idle exit (idle.rs); no GPUI. Runs standalone on a server too: cli.rs
+                    (`start`, `status`, `pair`, `--listen`, `--service`), pair.rs (link + QR)
   mothr-projects    project discovery, fuzzy search (nucleo), pins/recents, repo browsing
   mothr-usage       account limits: Claude OAuth usage, Codex logs, Copilot quotas, Hermes
-  mothr-git         the git graph's git: history + lane layout, commit details and diffs, actions, a repo watcher
-  mothr-github      the gh CLI: sign-in state, auth helpers (`gh auth login --web`), workflow runs
-  mothr-design      Design-mode JSON DSL, loader, watcher, exporters, agent instructions
+  mothr-git         the git graph's git: history + lane layout, commit details and diffs, actions, a repo watcher;
+                    a chat's checkout changes (changes.rs: what differs from the branch's base, patches clipped
+                    to limits) and its working-tree watcher; committing (ship.rs);
+                    worktree.rs: a git worktree per chat (create, `.worktreeinclude`, status, remove);
+                    ship.rs: commit, push, branch state and the diffs a commit message is written from
+  mothr-github      the gh CLI: sign-in state, auth helpers (`gh auth login --web`), workflow runs;
+                    pr.rs: pull requests (find, read checks/reviews, create, merge, failed logs, prompts for the agent)
+  mothr-design      Design-mode JSON DSL, loader, watcher, exporters, the live Storybook / preview
+                    servers (studio.rs), agent instructions
   mothr-skills      skill library: install from GitHub/git/links/folders, discovery (skills.sh)
   mothr-terminal    terminals beside chats: user's login shell on a pty, screens for remote
+  mothr-webview     helper binary `mothr-webview` (wry + tao, `--features window`): one page in
+                    a window with a persistent profile; ships next to `mothr` in every build
   mothr-remote      axum server (server.rs) + embedded web client (assets/index.html),
-                    auth, tunnels (Tailscale, Dev Tunnels), QR
+                    auth, tunnels (Tailscale, Dev Tunnels), QR; LocalServer = the hub's loopback
+                    endpoint for the desktop
   mothr-client      remote-API client exported to Kotlin via UniFFI: model.rs (state +
-                    entry_view), views.rs (flat uniffi records), pairing.rs, update.rs
+                    entry_view), views.rs (flat uniffi records), pairing.rs, update.rs;
+                    local.rs (plain Rust) = the desktop's link to the background hub
+  mothr-artifacts   what agents make: slide format, Markdown → PDF / DOCX / PPTX / HTML (own PDF
+                    writer, hand-written Office XML), headless-Chromium printing of web pages
+  mothr-webview     one page in a window of its own (wry + tao), behind the `window` feature
   mothr-update      updates: newest GitHub release, SHA256SUMS-checked downloads, the Linux,
                     Windows and macOS install layouts (install.rs); used by the desktop app
                     and mothr-client
@@ -97,23 +119,75 @@ scripts/            set-version.sh (sets the version), changes.sh (next version 
 - **Remote transcripts are fetched per chat.** The web client and phone connect with
   `?transcripts=on_demand`: the snapshot holds `SessionState::outline`s, opening a chat fetches
   the newest page of its transcript, and scrolling up fetches the pages before it (`server.rs`;
-  `Store` in `mothr-client/src/model.rs` and `loadTranscript` in `index.html`). Never put whole
-  transcripts in one message again. Events reach a partly loaded chat through
+  `Store` in `mothr-client/src/model.rs` and `loadTranscript` in `index.html`). The bookkeeping
+  (what was asked for, what is held, what's above it, surviving a reconnect) is
+  `mothr-client/src/pages.rs`, shared by the phone's `Store` and the desktop's: the desktop asks
+  for outlines when its hub isn't on this computer (`HubClient::request_transcript`, chats on
+  screen get their pages through `Store::show_chats`). Never put whole transcripts in one
+  message again. Events reach a partly loaded chat through
   `SessionState::apply_partial` (`applyPartial` in JS). If `apply`, a chat list or notifications
   start to depend on more entries, `outline`, `Unloaded` and `apply_partial` must cover them.
 - **Drivers only translate.** Agent-protocol specifics stay in `mothr-agents`; the hub and UI
   speak only `SessionCommand` / `SessionEvent` / `AppCommand` / `HubEvent`.
-- **The hub is reached only through `HubApi`.** The desktop `Store` and the remote server both
-  go through it; the server turns `POST /api/command` bodies into `AppCommand`s verbatim, so a
-  new `AppCommand` is remote-callable as soon as the hub handles it.
+- **The hub is reached only through `HubApi`.** The remote server goes through it; the server
+  turns `POST /api/command` bodies into `AppCommand`s verbatim, so a new `AppCommand` is
+  remote-callable as soon as the hub handles it.
+- **The desktop is a client of hub processes, one per computer.** It never holds a `Hub`: it
+  uses a `HubClient` (`mothr-client/src/local.rs`) per computer: this one's over the hub's own
+  loopback endpoint (`hub.json` in the data folder says where and with which token), another's
+  by pairing link (an address and a token) or over SSH (`mothr-client/src/ssh.rs`: the system's
+  `ssh` installs and starts `mothr-hubd` there and forwards its port). Routes: the remote API
+  plus `mothr-hubd/src/admin.rs`, which the phone server of a hub serves too, so a pairing link
+  works for desktops. Settings are cached in the client and written through
+  (`HubEvent::Settings` goes to desktops only: they hold the remote token). A new thing the
+  desktop needs from the hub is a route there, not a shortcut to a crate. Raise `PROTOCOL`
+  (`mothr-core/src/daemon.rs`) when a change would break an older hub or desktop. Chats must not
+  depend on the desktop being open: keep hub-side state in the hub.
+  Each computer is a `Workspace` over its own `Store` (`ui/shell.rs` shows the one on screen,
+  `computers.rs` keeps the list, connects the saved ones and counts "needs you"); desktop-wide
+  settings (theme, size, updates, the saved computers) always live in this computer's hub
+  (`Store::desktop`). Anything the desktop reads from the hub's computer **by path** goes
+  through `apps/desktop/src/repo.rs`: git (`mothr_git::rpc::Call` over `POST /api/git`), watches
+  (`/api/watch`: the git graph, the Changes panel), files (`/api/fs/file`, `/api/fs/upload`:
+  chat pictures, attachments), `is_repo`; each keeps the direct fast path when
+  `HubClient::is_local()`. Never call `mothr_git`, `std::fs` or a file dialog on a path that
+  belongs to the hub from a view. Design files come as raw files (`/api/design/*`,
+  `mothr_design::DesignFiles`, watch kind `design`) and are parsed here; the artifact panel
+  fetches the file it shows (`/api/fs/file`, `/api/fs/stat`) into a local copy. What still
+  assumes the hub is on this computer: the design studio's servers (Storybook and the live
+  preview run beside the desktop, from the design as loaded; the repo's own Storybook only
+  starts for a repo on this disk, and so does the web window of `mothr-webview`), the actions
+  that open or reveal a folder in the file manager and "Download archive" (disabled or refused
+  for another computer).
+- **Terminals stream raw bytes.** The hub keeps each shell's bytes (`mothr-terminal` stream.rs)
+  and a viewer feeds them to its own `Mirror`; phones and the web client get screen snapshots.
+- **Updates must not trip over a running hub.** The hub outlives the app, so every install
+  layout ships `mothr-hubd` next to `mothr` and `mothr-update` swaps it like the app (Windows
+  renames both aside). The app replaces an idle hub of another version when it starts.
 - **Capabilities are explicit.** Per-agent features are gated by `AgentKind::supports_*`
-  (`supports_edit`, `supports_steering`, `supports_remote_control`) and `supported_modes`.
+  (`supports_edit`, `supports_steering`, `supports_remote_control`) and `AgentKind::modes`: each
+  agent offers exactly its own permission modes under its own names (`ModeSpec` labels), never
+  another agent's. The hub refuses a mode the chat's agent lacks, and `PermissionMode::for_agent`
+  maps stored ones to the nearest. Don't hard-code mode names in a view.
   Don't branch on the agent kind in the UI for something a capability should say.
 - **Windows is a release target.** Start child processes through
   `mothr_core::process::no_window` (tokio: `no_window(cmd.as_std_mut())`), or every agent,
   `git` or probe flashes a console window from the GUI app. Get the home directory from
   `mothr_core::config::home_dir()`, never `$HOME` (Windows doesn't set it), and gate
   Unix-only code with `cfg(unix)`.
+- **The hub starts through `mothr_core::process::spawn_background`.** Never `Command::spawn` it
+  yourself: a plain child, even after `setsid`, stays in the control group of the app's launcher
+  (on Linux usually an `app-*.scope`), and a session manager or reaper that stops the scope takes
+  the hub and the chats with it. With a systemd user manager it becomes a transient user unit
+  (`mothr-hubd-<hash of the data folder>`, `systemd-run --user --collect`, the app's environment
+  passed on, output appended to `hub.log`); without one, or on macOS and Windows, it is the
+  detached child it always was. Stop it with `systemctl --user stop mothr-hubd-*` (or Settings →
+  Background hub) when testing; `ui-shot.sh stop` does it for its profile.
+- **Settings are never dropped silently.** `Settings::load_checked` (the hub's read) keeps what
+  it can read, copies a file with anything unusable to `settings.toml.bak-<time>` and has the hub
+  tell the first client that connects (`Hub::notify_on_connect`). Maps keyed by agent skip an
+  entry they don't know instead of failing the file (`lenient_map`); give a new map of that kind
+  the same attribute.
 - **macOS is a release target too.** The app ships as `Mothr.app` (`apps/desktop/macos/`), so
   it starts from Launchpad with launchd's minimal `PATH`; agent detection adds the usual bin
   folders (`detect.rs`). Keyboard shortcuts use `cmd` there (`k!` in `main.rs`). From Linux,
@@ -133,8 +207,11 @@ Most features cross layers. Before you call something done, walk its row:
 | New/changed `SessionCommand` | `session.rs`; both drivers (`claude.rs`, `acp.rs`), or a capability gate; desktop UI; web client sender; `mothr-client/src/lib.rs` method + Kotlin caller |
 | New `AppCommand` | `hub.rs` enum; `Hub::dispatch` in `mothr-hub/src/lib.rs`; desktop caller via `Store::dispatch`; web client / `mothr-client` if remote users need it |
 | New `HubEvent` | `hub.rs`; hub broadcast; `apps/desktop/src/store.rs::on_event`; web client handler; `mothr-client/src/model.rs` |
+| New or renamed permission mode of an agent | `agent.rs` (`AgentKind::modes`, and a `PermissionMode` variant only for a policy no existing one covers, with `closest_in`); `policy.rs::wire` for ACP agents (`claude.rs::claude_mode` for Claude Code); the web client's `AGENTS[...].modes`; `home.rs::mode_icon`; a test in `agent.rs` |
+| New artifact kind or export format | `ArtifactKind` / `ArtifactFormat` in `mothr-core/src/artifact.rs`; `mothr-artifacts` (`export`, tests that open the output); desktop panel (`ui/artifact.rs`); the web client's `ART_FORMATS` / `ART_KIND` and renderer in `index.html`; `mothr-client` (`EntryView::Artifact`) and `Artifacts.kt` |
+| New thing the desktop reads or does by path on the hub's computer (a repo, a folder, a file) | a route in `mothr-hubd/src/repo.rs` (or a `Call` in `mothr-git/src/rpc.rs`), a method on `apps/desktop/src/repo.rs` that keeps the direct path for a local hub, and the view calls that; disable "Open in file manager" style actions when `!hub.is_local()` |
 | New setting | `config.rs` `Settings` with a serde default; `ui/settings.rs`; a `config.rs` test if it has logic |
-| New agent or agent capability | `agent.rs` (`AgentKind`, `ALL`, names, `supported_modes`, `supports_*`); `detect.rs` (binary candidates, `Transport`); logo in `apps/desktop/assets/logos` + `assets.rs` + `NOTICE.md`; the web client's `AGENTS` table in `index.html` (names, color, modes, mirrors `supported_modes`); `crates/mothr-remote/examples/demo.rs` |
+| New agent or agent capability | `agent.rs` (`AgentKind`, `ALL`, names, `modes`, `supports_*`); `detect.rs` (binary candidates, `Transport`); logo in `apps/desktop/assets/logos` + `assets.rs` + `NOTICE.md`; the web client's `AGENTS` table in `index.html` (names, color, modes with their labels, mirrors `modes`); `crates/mothr-remote/examples/demo.rs` |
 | Design token / color | `ui/tokens.rs` (+ `theme.rs::tune` for component colors); `DESIGN.md`; `mothr-design/system.json`. The web client (`:root` CSS vars) and the phone (`Theme.kt`) have their own palettes; update them when the change should show there too |
 
 ## Building and checking
@@ -163,7 +240,9 @@ cargo clippy --workspace --all-targets        # keep it warning-free
   (CI's `windows` job runs the same, but only on pull requests into `main`); the `release` skill
   has the Wine recipe.
 - Linux needs the GPUI system libraries: Vulkan, xkbcommon (+x11), wayland, x11-xcb,
-  fontconfig, freetype (the release workflow's apt list is the reference).
+  fontconfig, freetype (the release workflow's apt list is the reference), and GTK 3 with
+  WebKitGTK 4.1 (`libgtk-3-dev`, `libwebkit2gtk-4.1-dev`) for the `mothr-webview` helper, which
+  is built apart: `cargo build -p mothr-webview --features window`. CI lints it too.
 - **Mobile** needs JDK 17, the Android SDK and NDK r28. Gotchas:
   - Gobley 0.3.7 can't read Cargo 1.100+'s build-dir layout; build with
     `RUSTUP_TOOLCHAIN=1.93.0 ./gradlew …` (CI pins the same).

@@ -18,6 +18,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use mothr_core::NoticeLevel;
+use crate::repo::{Repo, Watch};
 use mothr_git::{Action, Commit, Details, FileChange, FileStatus, Filter, GraphRow, PatchOf, RefKind, ResetMode, Snapshot};
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -95,6 +96,8 @@ struct OpenFile {
 
 pub struct GitGraph {
     store: Entity<Store>,
+    /// Where its repo is read: here, or on the computer of the hub.
+    git: Repo,
     repo: PathBuf,
     name: String,
     /// In a side panel (with close and expand buttons), or taking a whole page.
@@ -120,13 +123,14 @@ pub struct GitGraph {
     matches: Vec<usize>,
     match_at: usize,
     scroll: UniformListScrollHandle,
-    _watch: Option<notify::RecommendedWatcher>,
+    _watch: Option<Watch>,
     _tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
 }
 
 impl GitGraph {
     pub fn new(store: Entity<Store>, repo: PathBuf, panel: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let store_hub = store.read(cx).hub.clone();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a commit, author or hash"));
         let subs = vec![cx.subscribe_in(&search, window, |this, input, ev: &InputEvent, _, cx| match ev {
             InputEvent::Change => {
@@ -140,6 +144,7 @@ impl GitGraph {
         let mut this = Self {
             store,
             repo: repo.clone(),
+            git: Repo::new(store_hub),
             name,
             panel,
             full: false,
@@ -185,9 +190,9 @@ impl GitGraph {
             return;
         }
         self.loading = true;
-        let (repo, filter) = (self.repo.clone(), self.filter.clone());
+        let (repo, git, filter) = (self.repo.clone(), self.git.clone(), self.filter.clone());
         let task = cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { mothr_git::snapshot(&repo, &filter) }).await;
+            let result = cx.background_executor().spawn(async move { git.snapshot(&repo, &filter) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 this.loaded = true;
@@ -238,9 +243,10 @@ impl GitGraph {
 
     /// Reload whenever the repo changes underneath (commits, checkouts, fetches, edits).
     fn watch_repo(&mut self, cx: &mut Context<Self>) {
-        match mothr_git::watch(&self.repo) {
-            Ok((watcher, rx)) => {
-                self._watch = Some(watcher);
+        match self.git.watch(&self.repo) {
+            Ok(watch) => {
+                let rx = watch.rx.clone();
+                self._watch = Some(watch);
                 let task = cx.spawn(async move |this, cx| {
                     while rx.recv().await.is_ok() {
                         if this.update(cx, |this, cx| this.reload(cx)).is_err() {
@@ -271,9 +277,9 @@ impl GitGraph {
         }
         self.fetching = true;
         LAST_FETCH.lock().insert(self.repo.clone(), Instant::now());
-        let repo = self.repo.clone();
+        let (repo, git) = (self.repo.clone(), self.git.clone());
         let task = cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { mothr_git::fetch(&repo) }).await;
+            let result = cx.background_executor().spawn(async move { git.fetch(&repo) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.fetching = false;
                 if let Err(e) = result {
@@ -341,14 +347,14 @@ impl GitGraph {
     }
 
     fn select(&mut self, what: Selected, compare: bool, cx: &mut Context<Self>) {
-        let repo = self.repo.clone();
+        let (repo, git) = (self.repo.clone(), self.git.clone());
         if compare && let (Some(Selected::Commit(a)), Selected::Commit(b)) = (self.selected.clone(), what.clone()) {
             // Two commits: what changed from the first to the second.
             self.compare = Some(b.clone());
             let (older, newer) = self.order(&a, &b);
             self.detail = Some(Panel { title: format!("{} … {}", short(&older), short(&newer)), details: None, files: vec![], loading: true, error: None, open: None });
             let task = cx.spawn(async move |this, cx| {
-                let files = cx.background_executor().spawn(async move { mothr_git::compare(&repo, &older, &newer) }).await;
+                let files = cx.background_executor().spawn(async move { git.compare(&repo, &older, &newer) }).await;
                 let _ = this.update(cx, |this, cx| this.fill_panel(files, None, cx));
             });
             self._tasks.push(task);
@@ -361,7 +367,7 @@ impl GitGraph {
             Selected::Uncommitted => {
                 self.detail = Some(Panel { title: "Uncommitted changes".into(), details: None, files: vec![], loading: true, error: None, open: None });
                 let task = cx.spawn(async move |this, cx| {
-                    let files = cx.background_executor().spawn(async move { mothr_git::uncommitted_files(&repo) }).await;
+                    let files = cx.background_executor().spawn(async move { git.uncommitted_files(&repo) }).await;
                     let _ = this.update(cx, |this, cx| this.fill_panel(files, None, cx));
                 });
                 self._tasks.push(task);
@@ -369,7 +375,7 @@ impl GitGraph {
             Selected::Commit(hash) => {
                 self.detail = Some(Panel { title: short(&hash), details: None, files: vec![], loading: true, error: None, open: None });
                 let task = cx.spawn(async move |this, cx| {
-                    let d = cx.background_executor().spawn(async move { mothr_git::details(&repo, &hash) }).await;
+                    let d = cx.background_executor().spawn(async move { git.details(&repo, &hash) }).await;
                     let _ = this.update(cx, |this, cx| match d {
                         Ok(d) => {
                             let files = d.files.clone();
@@ -411,7 +417,7 @@ impl GitGraph {
     fn open_file(&mut self, change: FileChange, cx: &mut Context<Self>) {
         let Some(panel) = &mut self.detail else { return };
         panel.open = Some(OpenFile { change: change.clone(), state: None, error: None });
-        let repo = self.repo.clone();
+        let (repo, git) = (self.repo.clone(), self.git.clone());
         let what = match (&self.selected, &self.compare) {
             (Some(Selected::Uncommitted), _) => (None, None),
             (Some(Selected::Commit(a)), Some(b)) => {
@@ -427,9 +433,9 @@ impl GitGraph {
                 .background_executor()
                 .spawn(async move {
                     let patch = match &what {
-                        (None, _) => mothr_git::file_patch(&repo, PatchOf::WorkingTree, &c),
-                        (Some(h), None) => mothr_git::file_patch(&repo, PatchOf::Commit(h), &c),
-                        (Some(a), Some(b)) => mothr_git::file_patch(&repo, PatchOf::Between(a, b), &c),
+                        (None, _) => git.file_patch(&repo, PatchOf::WorkingTree, &c),
+                        (Some(h), None) => git.file_patch(&repo, PatchOf::Commit(h), &c),
+                        (Some(a), Some(b)) => git.file_patch(&repo, PatchOf::Between(a, b), &c),
                     };
                     // Parsing a big patch takes a while too; keep it off the UI thread.
                     patch.map(|p| if p.trim().is_empty() { None } else { Some(DiffFile::parse(&p)) })
@@ -465,9 +471,9 @@ impl GitGraph {
         }
         self.prompt = None;
         self.busy = Some(describe(&action, &self.snap));
-        let repo = self.repo.clone();
+        let (repo, git) = (self.repo.clone(), self.git.clone());
         let task = cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { mothr_git::perform(&repo, &action) }).await;
+            let result = cx.background_executor().spawn(async move { git.perform(&repo, &action) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = None;
                 match result {
@@ -527,12 +533,12 @@ impl GitGraph {
 
     /// Delete a local branch: plain when it's merged; otherwise say what would be lost.
     fn ask_delete_branch(&mut self, name: String, cx: &mut Context<Self>) {
-        let repo = self.repo.clone();
+        let (repo, git) = (self.repo.clone(), self.git.clone());
         let remote = self.remote().filter(|r| self.snap.branches.contains(&format!("{r}/{name}")));
         let here = self.here();
         let task = cx.spawn(async move |this, cx| {
             let n = name.clone();
-            let unmerged = cx.background_executor().spawn(async move { mothr_git::unmerged_count(&repo, &n) }).await.unwrap_or(0);
+            let unmerged = cx.background_executor().spawn(async move { git.unmerged_count(&repo, &n) }).await.unwrap_or(0);
             let _ = this.update(cx, |this, cx| {
                 let force = unmerged > 0;
                 let text = if force {
@@ -557,10 +563,10 @@ impl GitGraph {
             return;
         }
         self.busy = Some("Looking for merged and stale branches…".into());
-        let repo = self.repo.clone();
+        let (repo, git) = (self.repo.clone(), self.git.clone());
         let here = self.here();
         let task = cx.spawn(async move |this, cx| {
-            let found = cx.background_executor().spawn(async move { mothr_git::cleanup_candidates(&repo) }).await;
+            let found = cx.background_executor().spawn(async move { git.cleanup_candidates(&repo) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = None;
                 let found = match found {
@@ -632,14 +638,14 @@ impl GitGraph {
     fn switch_to(&mut self, branch: String, cx: &mut Context<Self>) {
         self.prompt = None;
         self.busy = Some(format!("Checking out {branch}…"));
-        let repo = self.repo.clone();
+        let (repo, git) = (self.repo.clone(), self.git.clone());
         let task = cx.spawn(async move |this, cx| {
             let b = branch.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let out = mothr_git::perform(&repo, &Action::Checkout(b.clone()))?;
-                    anyhow::Ok((out, mothr_git::tracking(&repo, &b)))
+                    let out = git.perform(&repo, &Action::Checkout(b.clone()))?;
+                    anyhow::Ok((out, git.tracking(&repo, &b)))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {

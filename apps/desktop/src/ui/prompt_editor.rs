@@ -1,6 +1,6 @@
-//! The prompt editor: a new chat's first message written full screen, as Markdown, with a live
-//! preview beside it or instead of it. It belongs to a [`super::home::Home`] draft, which keeps
-//! the text and saves it as you type.
+//! The prompt editor: a message written full screen, as Markdown, with a live preview beside it
+//! or instead of it. It belongs to a [`super::home::Home`] draft (a new chat's first message,
+//! which keeps the text and saves it as you type) or to a running chat's composer.
 
 use super::kit::*;
 use super::tokens::{self, sz};
@@ -23,8 +23,12 @@ pub enum PromptEditorEvent {
     Changed,
     /// Back to the new-chat box.
     Close,
-    /// Start the chat with this text.
+    /// Start the chat with this text, or send it the way Enter would in the chat's composer.
     Send,
+    /// Send it after the agent finishes this turn (a running chat).
+    Queue,
+    /// Stop the current turn and send it now (a running chat).
+    SendNow,
     /// Delete the whole draft.
     Delete,
 }
@@ -44,13 +48,20 @@ pub enum SaveState {
 }
 
 /// What the editor shows about its draft, kept up to date by the draft.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct EditorInfo {
     pub agent: Option<AgentKind>,
+    /// "New chat", or the running chat's title.
+    pub title: String,
     /// "mothr", "mothr +1", "General" or "".
     pub place: String,
     pub attachments: usize,
-    pub save: SaveState,
+    /// Where the draft is on disk; `None` for a running chat's message, which isn't saved.
+    pub save: Option<SaveState>,
+    /// The chat's agent is mid-turn, so a message queues or steers and can also go out now.
+    pub running: bool,
+    /// ... and takes a message into the running turn (else Enter queues it).
+    pub steer: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -115,8 +126,10 @@ impl PromptEditor {
     }
 
     pub fn set_info(&mut self, info: EditorInfo, cx: &mut Context<Self>) {
-        self.info = info;
-        cx.notify();
+        if self.info != info {
+            self.info = info;
+            cx.notify();
+        }
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -145,6 +158,8 @@ impl PromptEditor {
         match k.key.as_str() {
             "escape" if !k.modifiers.modified() => cx.emit(PromptEditorEvent::Close),
             "enter" if k.modifiers.secondary(cx) && !k.modifiers.shift && !k.modifiers.alt => cx.emit(PromptEditorEvent::Send),
+            "enter" if self.info.running && k.modifiers.secondary(cx) && k.modifiers.shift && !k.modifiers.alt => cx.emit(PromptEditorEvent::Queue),
+            "enter" if self.info.running && k.modifiers.alt && !k.modifiers.shift && !k.modifiers.secondary(cx) => cx.emit(PromptEditorEvent::SendNow),
             _ => return,
         }
         cx.stop_propagation();
@@ -155,6 +170,21 @@ impl PromptEditor {
         let layout = self.layout;
         let can_send = !self.text(cx).trim().is_empty() || self.info.attachments > 0;
         let place = self.info.place.clone();
+        let draft = self.info.save.is_some();
+        let running = self.info.running;
+        let steer = self.info.steer;
+        let back = if draft { "Back to the new-chat box  (Esc)" } else { "Back to the chat  (Esc)" };
+        let send_tip = match (draft, running, steer) {
+            (true, ..) => format!("Start the chat  ({SEND_KEYS})"),
+            (_, true, true) => format!("Steer: the agent reads it at its next step  ({SEND_KEYS})"),
+            (_, true, false) => format!("Queue: sends when the agent finishes  ({SEND_KEYS})"),
+            _ => format!("Send  ({SEND_KEYS})"),
+        };
+        let send_label = match (running, steer) {
+            (true, true) => "Steer",
+            (true, false) => "Queue",
+            _ => "Send",
+        };
         TitleBar::new()
             .h(sz(tokens::layout::TITLEBAR_H + 8.))
             .bg(pal.bg)
@@ -171,12 +201,12 @@ impl PromptEditor {
                             .ghost()
                             .small()
                             .icon(icon("minimize-2"))
-                            .tooltip("Back to the new-chat box  (Esc)")
+                            .tooltip(back)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(PromptEditorEvent::Close))),
                     )
                     .child(div().w(px(1.)).h(sz(16.)).bg(pal.border))
                     .when_some(self.info.agent, |d, a| d.child(agent_logo(a).size(sz(15.))))
-                    .child(div().flex_none().text_size(sz(tokens::text::BASE)).font_weight(FontWeight::MEDIUM).child("New chat"))
+                    .child(div().flex_none().text_size(sz(tokens::text::BASE)).font_weight(FontWeight::MEDIUM).child(self.info.title.clone()))
                     .when(!place.is_empty(), |d| d.child(div().min_w_0().truncate().text_size(sz(tokens::text::BASE)).text_color(pal.text_faint).child(place))),
             )
             .child(
@@ -191,14 +221,39 @@ impl PromptEditor {
                             .child(segment("prompt-split", "Split", layout == Layout::Split, &pal).on_click(cx.listener(|this, _, window, cx| this.set_layout(Layout::Split, window, cx))))
                             .child(segment("prompt-preview", "Preview", layout == Layout::Preview, &pal).on_click(cx.listener(|this, _, window, cx| this.set_layout(Layout::Preview, window, cx)))),
                     )
-                    .child(
-                        Button::new("prompt-delete")
-                            .ghost()
-                            .small()
-                            .icon(icon("trash"))
-                            .tooltip("Delete draft")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(PromptEditorEvent::Delete))),
-                    )
+                    .when(draft, |d| {
+                        d.child(
+                            Button::new("prompt-delete")
+                                .ghost()
+                                .small()
+                                .icon(icon("trash"))
+                                .tooltip("Delete draft")
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(PromptEditorEvent::Delete))),
+                        )
+                    })
+                    // A running chat also takes the message after this turn, or right now.
+                    .when(running && can_send, |d| {
+                        d.when(steer, |d| {
+                            d.child(
+                                Button::new("prompt-queue")
+                                    .ghost()
+                                    .small()
+                                    .icon(icon("list-plus"))
+                                    .label("Queue")
+                                    .tooltip(format!("Send when the agent finishes this turn  ({QUEUE_KEYS})"))
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PromptEditorEvent::Queue))),
+                            )
+                        })
+                        .child(
+                            Button::new("prompt-now")
+                                .ghost()
+                                .small()
+                                .icon(icon("zap"))
+                                .label("Send now")
+                                .tooltip(format!("Stop the current turn and send this immediately  ({NOW_KEYS})"))
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(PromptEditorEvent::SendNow))),
+                        )
+                    })
                     .child(
                         h_flex()
                             .id("prompt-send")
@@ -213,9 +268,9 @@ impl PromptEditor {
                             .bg(if can_send { pal.text } else { pal.surface_hover })
                             .text_color(if can_send { pal.bg } else { pal.text_faint })
                             .when(can_send, |d| d.cursor_pointer().hover(|d| d.opacity(0.85)))
-                            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("Start the chat  ({SEND_KEYS})")).build(window, cx))
+                            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(send_tip.clone()).build(window, cx))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(PromptEditorEvent::Send)))
-                            .child("Send")
+                            .child(send_label)
                             .child(icon("arrow-up").size(sz(14.))),
                     ),
             )
@@ -230,12 +285,12 @@ impl PromptEditor {
         if self.info.attachments > 0 {
             stats.push_str(&format!(" · {} sent with it", plural(self.info.attachments, "attachment")));
         }
-        let (save_icon, save_text, save_color) = match &self.info.save {
+        let save = self.info.save.as_ref().map(|save| match save {
             SaveState::Empty => (None, "Nothing to save yet".to_string(), pal.text_faint),
             SaveState::Pending => (Some("loader-circle"), "Saving…".to_string(), pal.text_faint),
             SaveState::Saved(at) => (Some("check"), format!("Saved {}", at.format("%H:%M")), pal.text_faint),
             SaveState::Failed(e) => (Some("triangle-alert"), format!("Couldn't save: {e}"), pal.danger),
-        };
+        });
         h_flex()
             .flex_none()
             .h(sz(30.))
@@ -247,16 +302,18 @@ impl PromptEditor {
             .text_size(sz(tokens::text::XS))
             .text_color(pal.text_faint)
             .child(div().flex_1().min_w_0().truncate().child(stats))
-            .child(
-                h_flex()
-                    .flex_none()
-                    .gap(sz(5.))
-                    .items_center()
-                    .text_color(save_color)
-                    .when_some(save_icon, |d, i| d.child(icon(i).size(sz(12.))))
-                    .child(save_text),
-            )
-            .child(div().w(px(1.)).h(sz(12.)).bg(pal.border))
+            .when_some(save, |d, (save_icon, save_text, save_color)| {
+                d.child(
+                    h_flex()
+                        .flex_none()
+                        .gap(sz(5.))
+                        .items_center()
+                        .text_color(save_color)
+                        .when_some(save_icon, |d, i| d.child(icon(i).size(sz(12.))))
+                        .child(save_text),
+                )
+                .child(div().w(px(1.)).h(sz(12.)).bg(pal.border))
+            })
             .child(h_flex().flex_none().gap(sz(5.)).items_center().child(kbd_hint(SEND_KEYS, cx)).child("send"))
             .child(h_flex().flex_none().gap(sz(5.)).items_center().child(kbd_hint("Esc", cx)).child("close"))
     }
@@ -301,6 +358,14 @@ impl PromptEditor {
 const SEND_KEYS: &str = "⌘↩";
 #[cfg(not(target_os = "macos"))]
 const SEND_KEYS: &str = "Ctrl+Enter";
+#[cfg(target_os = "macos")]
+const QUEUE_KEYS: &str = "⌘⇧↩";
+#[cfg(not(target_os = "macos"))]
+const QUEUE_KEYS: &str = "Ctrl+Shift+Enter";
+#[cfg(target_os = "macos")]
+const NOW_KEYS: &str = "⌥↩";
+#[cfg(not(target_os = "macos"))]
+const NOW_KEYS: &str = "Alt+Enter";
 
 fn plural(n: usize, word: &str) -> String {
     if n == 1 { format!("1 {word}") } else { format!("{n} {word}s") }

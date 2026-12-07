@@ -1,7 +1,7 @@
 //! Claude Code driver over the native `--input-format stream-json` control protocol.
 
 use crate::policy::{self, AutoDecision};
-use crate::{edits, summarize_input, CommandTx, Emitter, OutputTx, SessionSpec};
+use crate::{edits, settle_tool, summarize_input, CommandTx, Decline, Emitter, OutputTx, SessionSpec};
 use serde_json::{json, Value};
 use mothr_core::*;
 use std::collections::{HashMap, HashSet};
@@ -19,6 +19,8 @@ fn claude_mode(m: PermissionMode) -> &'static str {
         PermissionMode::Auto => "auto",
         PermissionMode::Plan => "plan",
         PermissionMode::AllowAll => "bypassPermissions",
+        // Modes of other agents; the hub only hands Claude Code its own.
+        PermissionMode::Autopilot | PermissionMode::DontAsk | PermissionMode::ReadOnly => "default",
     }
 }
 
@@ -31,7 +33,7 @@ fn mode_from_claude(m: &str) -> Option<PermissionMode> {
     Some(match m {
         "default" | "manual" => PermissionMode::Ask,
         "acceptEdits" => PermissionMode::AcceptEdits,
-        "auto" | "dontAsk" => PermissionMode::Auto,
+        "auto" => PermissionMode::Auto,
         "plan" => PermissionMode::Plan,
         "bypassPermissions" => PermissionMode::AllowAll,
         _ => return None,
@@ -58,6 +60,8 @@ struct Incoming {
     target: Target,
     request_id: String,
     tool_name: String,
+    /// The tool call this asks about.
+    tool_use_id: Option<String>,
     input: Value,
     suggestions: Value,
     questions: Vec<Question>,
@@ -76,6 +80,8 @@ struct Driver {
     next_req: u64,
     pending: HashMap<String, Pending>,
     incoming: HashMap<EntryId, Incoming>,
+    /// Tool calls whose permission the user turned down or cut short, until their results come back.
+    declined: HashMap<String, Decline>,
     /// msg id → streamed blocks (stream index, kind, entry id, confirmed by full message)
     blocks: HashMap<String, Vec<(u64, BlockKind, EntryId, bool)>>,
     current_msg: HashMap<Target, String>,
@@ -95,6 +101,9 @@ struct Driver {
     usage: ContextUsage,
     mode: PermissionMode,
     working: bool,
+    /// An interrupt is on its way to the running turn (Stop, or Send now): the error result the
+    /// CLI answers it with is a stop, not a failure.
+    stopping: bool,
     /// The CLI's own commands and skills; a library skill of the same name gives way to them.
     native: HashSet<String>,
     /// Claude Code's own session id (it changes when a resume forks the conversation).
@@ -102,6 +111,11 @@ struct Driver {
     /// The title Claude Code gave the chat, as last reported, and when to look for it next.
     title: Option<String>,
     title_due: Option<tokio::time::Instant>,
+    /// The claude.ai pages shown as cards so far, by page, with the title each was given, so
+    /// that a later mention without one doesn't rename the card.
+    pages: HashMap<String, String>,
+    /// Calls of the built-in `Artifact` tool that publish (it also reads and lists pages).
+    publishing: HashSet<String>,
 }
 
 pub async fn run(program: PathBuf, spec: SessionSpec, mut commands: mpsc::UnboundedReceiver<SessionCommand>, out: OutputTx) {
@@ -139,9 +153,19 @@ pub async fn run(program: PathBuf, spec: SessionSpec, mut commands: mpsc::Unboun
             cmd.args(["--resume-session-at", at, "--fork-session"]);
         }
     }
-    let system_prompt = [spec.system_prompt.as_deref(), spec.skills_note.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+    let artifact_note = crate::ask_mcp::artifact_note(&spec);
+    let system_prompt = [spec.system_prompt.as_deref(), spec.skills_note.as_deref(), artifact_note.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
     if !system_prompt.is_empty() {
         cmd.args(["--append-system-prompt", &system_prompt]);
+    }
+    // Mothr's own tool for showing what the agent makes (Claude Code has its own questions).
+    let mut present_rx = None;
+    if spec.artifacts
+        && let Some(srv) = crate::ask_mcp::start(std::time::Duration::from_secs(30), crate::ask_mcp::Tools { ask: false, present: Some((spec.id, spec.cwd.clone())) }).await
+    {
+        let config = json!({"mcpServers": {"mothr": {"type": "http", "url": srv.config["url"]}}});
+        cmd.args(["--mcp-config", &config.to_string(), "--allowedTools", &format!("mcp__mothr__{}", crate::ask_mcp::PRESENT)]);
+        present_rx = Some(srv.requests);
     }
     // The chat's other projects: Claude Code may read and edit files in them too.
     for dir in &spec.extra_dirs {
@@ -204,6 +228,7 @@ pub async fn run(program: PathBuf, spec: SessionSpec, mut commands: mpsc::Unboun
         next_req: 0,
         pending: HashMap::new(),
         incoming: HashMap::new(),
+        declined: HashMap::new(),
         blocks: HashMap::new(),
         current_msg: HashMap::new(),
         tasks: HashMap::new(),
@@ -217,17 +242,26 @@ pub async fn run(program: PathBuf, spec: SessionSpec, mut commands: mpsc::Unboun
         last_context: 0,
         usage: ContextUsage::default(),
         working: false,
+        stopping: false,
         native: HashSet::new(),
         session_id: None,
         title: None,
         title_due: None,
+        pages: HashMap::new(),
+        publishing: HashSet::new(),
     };
     d.control(json!({"subtype": "initialize", "hooks": null}), Pending::Init);
 
     let mut lines = BufReader::new(stdout).lines();
+    let mut present_rx = present_rx.unwrap_or_else(|| mpsc::unbounded_channel().1);
     loop {
         let title_due = d.title_due;
         tokio::select! {
+            Some(req) = present_rx.recv() => {
+                if let crate::ask_mcp::Request::Present(entry) = req {
+                    d.em.emit(SessionEvent::Upsert { entry: *entry });
+                }
+            }
             _ = async {
                 match title_due {
                     Some(t) => tokio::time::sleep_until(t).await,
@@ -361,6 +395,7 @@ impl Driver {
                 self.pending_user.push_back((entry_id, sent));
                 if delivery == Delivery::Interrupt && self.working {
                     // Stop the running turn first; the CLI processes our message right after.
+                    self.stopping = true;
                     self.control(json!({"subtype": "interrupt"}), Pending::Other);
                 }
                 self.send(json!({
@@ -376,11 +411,13 @@ impl Driver {
                 self.set_working(true);
             }
             SessionCommand::Cancel => {
+                self.stopping |= self.working;
                 self.control(json!({"subtype": "interrupt"}), Pending::Other);
                 // Reject anything still waiting on the user so the turn can wind down.
                 let ids: Vec<EntryId> = self.incoming.keys().cloned().collect();
                 for id in ids {
                     if let Some(inc) = self.incoming.remove(&id) {
+                        self.declined.extend(inc.tool_use_id.clone().map(|t| (t, Decline::Stopped)));
                         self.respond(&inc.request_id, json!({"behavior": "deny", "message": "The user interrupted.", "interrupt": true}));
                         self.out(&inc.target, SessionEvent::Resolved { entry_id: id, choice: Some("cancelled".into()), answers: None });
                     }
@@ -458,8 +495,14 @@ impl Driver {
                 self.control(json!({"subtype": "set_permission_mode", "mode": "default"}), Pending::SetMode(PermissionMode::Ask));
                 json!({"behavior": "allow", "updatedInput": inc.input})
             }
-            "plan_keep" => json!({"behavior": "deny", "message": "The user wants to keep planning. Refine the plan based on their next message."}),
-            _ => json!({"behavior": "deny", "message": format!("The user denied {}.", inc.tool_name)}),
+            "plan_keep" => {
+                self.declined.extend(inc.tool_use_id.clone().map(|t| (t, Decline::Denied)));
+                json!({"behavior": "deny", "message": "The user wants to keep planning. Refine the plan based on their next message."})
+            }
+            _ => {
+                self.declined.extend(inc.tool_use_id.clone().map(|t| (t, Decline::Denied)));
+                json!({"behavior": "deny", "message": format!("The user denied {}.", inc.tool_name)})
+            }
         };
         self.respond(&inc.request_id, response);
         self.out(&inc.target, SessionEvent::Resolved { entry_id, choice: Some(option_id), answers: None });
@@ -493,6 +536,8 @@ impl Driver {
                 let rid = v["request_id"].as_str().unwrap_or("");
                 if let Some(eid) = self.incoming.iter().find(|(_, i)| i.request_id == rid).map(|(k, _)| k.clone())
                     && let Some(inc) = self.incoming.remove(&eid) {
+                        // The CLI cancels a request when the turn is interrupted, then rejects the tool.
+                        self.declined.extend(inc.tool_use_id.clone().map(|t| (t, Decline::Stopped)));
                         self.out(&inc.target, SessionEvent::Resolved { entry_id: eid, choice: Some("cancelled".into()), answers: None });
                     }
             }
@@ -587,7 +632,7 @@ impl Driver {
                 if ok {
                     self.mode_changed(m);
                 } else {
-                    self.em.notice(NoticeLevel::Warning, format!("Couldn't switch to {}: {}", m.label(), err.unwrap_or_default()));
+                    self.em.notice(NoticeLevel::Warning, format!("Couldn't switch to {}: {}", AgentKind::ClaudeCode.mode_label(m), err.unwrap_or_default()));
                 }
             }
             Some(Pending::ContextUsage) => {
@@ -659,7 +704,7 @@ impl Driver {
                 if tool == "AskUserQuestion" {
                     let questions = parse_questions(&input);
                     self.incoming.insert(entry_id.clone(), Incoming {
-                        target: target.clone(), request_id: rid, tool_name: tool, input, suggestions: Value::Null, questions: questions.clone(),
+                        target: target.clone(), request_id: rid, tool_name: tool, tool_use_id: tool_call_id, input, suggestions: Value::Null, questions: questions.clone(),
                     });
                     self.out(&target, SessionEvent::Upsert {
                         entry: Entry::Question(QuestionRequest { id: entry_id, questions, answers: None }),
@@ -696,6 +741,7 @@ impl Driver {
                     target: target.clone(),
                     request_id: rid,
                     tool_name: tool.clone(),
+                    tool_use_id: tool_call_id.clone(),
                     input,
                     suggestions: req["permission_suggestions"].clone(),
                     questions: vec![],
@@ -889,16 +935,32 @@ impl Driver {
                     if text.is_empty() {
                         continue; // redacted / summarized-away thinking
                     }
+                    let pages;
                     let entry = if kind == BlockKind::Text {
+                        pages = if target.is_none() { mothr_core::claude_links(&text) } else { vec![] };
                         Entry::Assistant { id, text, streaming: false }
                     } else {
+                        pages = vec![];
                         Entry::Thinking { id, text, streaming: false }
                     };
                     self.out(&target, SessionEvent::Upsert { entry });
+                    self.show_pages(pages);
                 }
                 "tool_use" => self.on_tool_use(block, target.clone()),
                 _ => {}
             }
+        }
+    }
+
+    /// Show the claude.ai pages the chat made or mentioned as cards (see [`crate::links`]).
+    fn show_pages(&mut self, links: Vec<mothr_core::ClaudeLink>) {
+        for mut link in links {
+            let known = self.pages.entry(link.page().to_string()).or_default();
+            if let Some(t) = link.title.take().filter(|t| !t.is_empty()) {
+                *known = t;
+            }
+            link.title = Some(known.clone()).filter(|t| !t.is_empty());
+            self.em.emit(SessionEvent::Upsert { entry: mothr_core::link_entry(&link) });
         }
     }
 
@@ -908,6 +970,8 @@ impl Driver {
         let input = &block["input"];
         match name.as_str() {
             "AskUserQuestion" | "ExitPlanMode" => return,
+            // Mothr's own tool: the artifact card says it.
+            n if crate::ask_mcp::is_own_tool(n) => return,
             "TodoWrite" => {
                 let items = input["todos"]
                     .as_array()
@@ -933,6 +997,9 @@ impl Driver {
             }
             _ => {}
         }
+        if name == "Artifact" && matches!(input["action"].as_str(), None | Some("publish")) {
+            self.publishing.insert(id.clone());
+        }
         let (title, detail) = summarize_input(&name, input);
         let diffs = edits::edit_diffs(input);
         let path = input["file_path"].as_str().map(PathBuf::from);
@@ -946,6 +1013,7 @@ impl Driver {
             output: None,
             diffs,
             locations: path.into_iter().collect(),
+            declined: false,
         };
         self.tools.insert(id, (call.clone(), target.clone()));
         self.out(&target, SessionEvent::Upsert { entry: Entry::Tool(call) });
@@ -983,8 +1051,9 @@ impl Driver {
                 Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"),
                 _ => String::new(),
             };
-            call.status = if block["is_error"].as_bool().unwrap_or(false) { ToolStatus::Failed } else { ToolStatus::Completed };
-            call.output = Some(truncate(&text, 20_000));
+            settle_tool(&mut call, block["is_error"].as_bool().unwrap_or(false), &text, self.declined.remove(id));
+            let publishing = self.publishing.remove(id) || call.name != "Artifact";
+            let published = if target.is_none() && publishing && call.status == ToolStatus::Completed { crate::links::published_page(&call.name, &text) } else { None };
             // The CLI reports exactly what changed; prefer that over our preview.
             if call.status == ToolStatus::Completed
                 && !call.diffs.is_empty()
@@ -994,6 +1063,7 @@ impl Driver {
                 call.diffs = diffs;
             }
             self.out(&target, SessionEvent::Upsert { entry: Entry::Tool(call) });
+            self.show_pages(published.into_iter().collect());
             // Images a tool returned (screenshots, a Read of a picture, MCP image results).
             if let Value::Array(parts) = &block["content"] {
                 for (i, part) in parts.iter().enumerate() {
@@ -1031,19 +1101,27 @@ impl Driver {
         // Failed tools that never got results (e.g. interrupted).
         // Only the orchestrator's own turn ended; background subagents keep running.
         let own: Vec<String> = self.tools.iter().filter(|(_, (_, t))| t.is_none()).map(|(k, _)| k.clone()).collect();
-        let pending: Vec<(ToolCall, Target)> = own.into_iter().filter_map(|k| self.tools.remove(&k)).collect();
-        for (mut call, target) in pending {
-            call.status = ToolStatus::Failed;
+        let pending: Vec<(ToolCall, Target, Option<Decline>)> = own.into_iter().filter_map(|k| self.tools.remove(&k).map(|(c, t)| (c, t, self.declined.remove(&k)))).collect();
+        for (mut call, target, declined) in pending {
+            match declined {
+                Some(why) => {
+                    call.status = ToolStatus::Failed;
+                    call.declined = true;
+                    call.output = Some(why.note().to_string());
+                }
+                None => call.status = ToolStatus::Failed,
+            }
             self.out(&target, SessionEvent::Upsert { entry: Entry::Tool(call) });
         }
-        if v["is_error"].as_bool().unwrap_or(false) {
-            let msg = v["result"].as_str().or(v["error"].as_str()).unwrap_or("The turn ended with an error");
-            self.em.notice(NoticeLevel::Error, msg.to_string());
+        self.declined.clear();
+        let (stop_reason, error) = turn_outcome(v, std::mem::take(&mut self.stopping));
+        if let Some(msg) = error {
+            self.em.notice(NoticeLevel::Error, msg);
         }
         self.em.emit(SessionEvent::Upsert {
             entry: Entry::TurnEnd {
                 id: new_entry_id(),
-                stop_reason: v["stop_reason"].as_str().or(v["subtype"].as_str()).unwrap_or("end_turn").to_string(),
+                stop_reason,
                 duration_ms: v["duration_ms"].as_u64().or(self.turn_started.map(|t| t.elapsed().as_millis() as u64)),
                 cost_usd: self.usage.cost_usd,
             },
@@ -1056,6 +1134,20 @@ impl Driver {
             self.title_due = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(5));
         }
     }
+}
+
+/// How a turn's `result` message ended it: the stop reason for the turn end, and the error to
+/// show. An error result with no message that answers an interrupt is the user's stop (the CLI
+/// reports it as `error_during_execution`, often with the reason `tool_use`), not a failure.
+fn turn_outcome(v: &Value, stopping: bool) -> (String, Option<String>) {
+    let is_error = v["is_error"].as_bool().unwrap_or(false);
+    let msg = v["result"].as_str().or(v["error"].as_str()).filter(|m| !m.trim().is_empty());
+    if is_error && stopping && msg.is_none() {
+        return ("cancelled".into(), None);
+    }
+    let reason = v["stop_reason"].as_str().or(v["subtype"].as_str()).unwrap_or("end_turn").to_string();
+    let error = is_error.then(|| msg.unwrap_or("The turn ended with an error").to_string());
+    (reason, error)
 }
 
 fn opt(id: &str, label: &str, kind: PermissionOptionKind) -> PermissionOption {
@@ -1186,4 +1278,29 @@ pub(crate) fn trace(line: &str) {
 pub(crate) fn parse_traced(line: &str) -> serde_json::Result<Value> {
     trace(line);
     serde_json::from_str(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_interrupted_turn_is_a_stop_not_an_error() {
+        let result = json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "stop_reason": "tool_use"});
+        assert_eq!(turn_outcome(&result, true), ("cancelled".to_string(), None));
+    }
+
+    #[test]
+    fn a_real_error_stays_an_error_even_after_a_stop() {
+        let result = json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "result": "API Error: 500"});
+        assert_eq!(turn_outcome(&result, true), ("error_during_execution".to_string(), Some("API Error: 500".to_string())));
+        let bare = json!({"type": "result", "subtype": "error_during_execution", "is_error": true});
+        assert_eq!(turn_outcome(&bare, false), ("error_during_execution".to_string(), Some("The turn ended with an error".to_string())));
+    }
+
+    #[test]
+    fn a_finished_turn_is_unchanged_by_a_late_stop() {
+        let result = json!({"type": "result", "subtype": "success", "is_error": false, "stop_reason": "end_turn"});
+        assert_eq!(turn_outcome(&result, true), ("end_turn".to_string(), None));
+    }
 }

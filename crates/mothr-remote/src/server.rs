@@ -14,7 +14,7 @@ use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use serde_json::value::RawValue;
-use mothr_core::{AppCommand, Entry, HubApi, HubEvent, HubSnapshot, SessionId, SessionState, Unloaded};
+use mothr_core::{AppCommand, ChangesQuery, Entry, HubApi, HubEvent, HubSnapshot, SessionId, SessionState, Unloaded};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,8 +23,9 @@ use tokio::sync::{broadcast, mpsc, watch};
 const INDEX_HTML: &str = include_str!("../assets/index.html");
 const LOGIN_HTML: &str = include_str!("../assets/login.html");
 const PING_EVERY: Duration = Duration::from_secs(20);
-const ICON_SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='#16181d'/><path d='M20 44c0-9 5-16 12-16s12 7 12 16' fill='none' stroke='#D97757' stroke-width='5' stroke-linecap='round'/><circle cx='32' cy='21' r='6' fill='#e8e6e3'/><path d='M46 14v26' stroke='#e8e6e3' stroke-width='4' stroke-linecap='round'/><path d='M46 14c-5 0-7 4-7 7' fill='none' stroke='#e8e6e3' stroke-width='4' stroke-linecap='round'/></svg>";
-const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+/// Mothr's app icon (apps/desktop/macos/icon.svg, cropped to its tile): the favicon and the installed app's icon.
+const ICON_SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='18 18 72 72'><rect x='18' y='18' width='72' height='72' rx='16.2' fill='#0B0C0F'/><path d='M38,68 L38,40 L54,58 L70,40 L70,68' fill='none' stroke='#ECECF1' stroke-width='6.5' stroke-linecap='round' stroke-linejoin='round'/><circle cx='54' cy='72' r='3.5' fill='#8B7CF6'/></svg>";
+const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; frame-src 'self'; connect-src 'self' ws: wss:; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
 #[derive(Clone)]
 pub struct AppState {
@@ -34,19 +35,30 @@ pub struct AppState {
     pub shutdown: watch::Receiver<bool>,
     /// This computer's name, so a phone paired with several can tell them apart.
     pub computer: Option<Arc<str>>,
+    /// The desktop app's own connection (see [`crate::LocalServer`]) rather than a phone's: it
+    /// also gets what is for this computer's user only (the settings).
+    pub admin: bool,
 }
 
-pub fn router(state: AppState) -> Router {
+/// The routes: the API a phone or the web client uses, and `extra` ones (with the same
+/// authentication) for whoever embeds the server.
+pub fn router(state: AppState, extra: Router<AppState>) -> Router {
     let api = Router::new()
         .route("/api/snapshot", get(snapshot))
         .route("/api/sessions/{id}", get(session))
+        .route("/api/sessions/{id}/worktree", get(worktree_status))
+        .route("/api/sessions/{id}/changes", get(chat_changes))
         .route("/api/projects", get(projects))
+        .route("/api/past_chats", get(past_chats))
         .route("/api/projects/files", get(project_files))
         .route("/api/projects/file", get(project_file))
         .route("/api/projects/find", get(project_find))
         .route("/api/images/{name}", get(image))
+        .route("/api/sessions/{id}/artifacts/{entry}", get(artifact))
+        .route("/api/sessions/{id}/design", get(design_page))
         .route("/api/command", post(command))
         .route("/api/ws", get(ws_upgrade))
+        .merge(extra)
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
     Router::new()
         .route("/", get(index))
@@ -66,7 +78,8 @@ async fn security_headers(req: Request, next: Next) -> Response {
         HeaderValue::from_static("nosniff"),
     );
     h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
-    h.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    // An artifact's page sets its own (it is shown in a frame of the web client).
+    h.entry("x-frame-options").or_insert(HeaderValue::from_static("DENY"));
     res
 }
 
@@ -216,6 +229,42 @@ async fn session(State(st): State<AppState>, Path(id): Path<SessionId>) -> Respo
     }
 }
 
+/// What removing a chat's worktree would lose (changes not committed, commits only it has).
+async fn worktree_status(State(st): State<AppState>, Path(id): Path<SessionId>) -> Response {
+    let hub = st.hub.clone();
+    browse(move || hub.worktree_status(id)).await
+}
+
+#[derive(Deserialize)]
+struct ChangesParams {
+    /// One file (relative to the checkout) with its patch; without it, the list of files.
+    path: Option<String>,
+    /// Only what isn't committed.
+    #[serde(default)]
+    uncommitted: bool,
+    /// The list with every file's patch (one file's patch is `path`).
+    #[serde(default)]
+    patches: bool,
+}
+
+/// The files changed in a chat's checkout, read from git: the list with counts, or one file with
+/// its patch. Fetched on demand: patches are too big for a snapshot.
+async fn chat_changes(State(st): State<AppState>, Path(id): Path<SessionId>, Query(q): Query<ChangesParams>) -> Response {
+    let hub = st.hub.clone();
+    browse(move || hub.chat_changes(id, ChangesQuery { patches: q.patches || q.path.is_some(), only: q.path.as_deref(), uncommitted: q.uncommitted })).await
+}
+
+#[derive(Deserialize)]
+struct PastChatsQuery {
+    agent: mothr_core::AgentKind,
+}
+
+/// The conversations an agent keeps on its own.
+async fn past_chats(State(st): State<AppState>, Query(q): Query<PastChatsQuery>) -> Response {
+    let hub = st.hub.clone();
+    browse(move || hub.past_chats(q.agent)).await
+}
+
 /// Serve a stored image (agent output or pasted screenshot) by file name. Only raster files
 /// directly inside Mothr's images folder are reachable; the name can't carry a path.
 async fn image(Path(name): Path<String>) -> Response {
@@ -240,6 +289,95 @@ async fn image(Path(name): Path<String>) -> Response {
         )
             .into_response(),
         Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ArtifactQuery {
+    /// An earlier state, counting from 1; the file as it is now when missing.
+    version: Option<usize>,
+    /// What to make of it (`pdf`, `docx`, `pptx`, `html`, `source`); the file itself when missing.
+    format: Option<String>,
+    /// Send it as a download.
+    #[serde(default)]
+    download: bool,
+}
+
+/// What the agent made in a chat, by the entry that records it: the file, or an export of it.
+/// Only files registered as artifacts of that chat are reachable; the request names no path.
+async fn artifact(State(st): State<AppState>, Path((id, entry)): Path<(SessionId, String)>, Query(q): Query<ArtifactQuery>) -> Response {
+    let not_found = |why: &str| (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": why }))).into_response();
+    let Some(session) = st.hub.session(id) else { return not_found("no such session") };
+    let found = session.entries.iter().find_map(|e| match e {
+        Entry::Artifact { id, title, kind, path, versions, .. } if *id == entry => Some((title.clone(), *kind, path.clone(), versions.clone())),
+        _ => None,
+    });
+    let Some((title, kind, live, versions)) = found else { return not_found("no such artifact") };
+    let file = match q.version {
+        Some(v) if v >= 1 && v <= versions.len() => versions[v - 1].file.clone(),
+        Some(_) => return not_found("no such version"),
+        None => live.clone(),
+    };
+    let format = match q.format.as_deref() {
+        None => mothr_core::ArtifactFormat::Source,
+        Some(f) => match mothr_core::ArtifactFormat::from_id(f).filter(|f| kind.formats().contains(f)) {
+            Some(f) => f,
+            None => return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": "that format isn't offered for this file" }))).into_response(),
+        },
+    };
+    let base = live.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let name = mothr_artifacts::file_name(&title, format, &live);
+    let mime = format.mime(&file);
+    let made = tokio::task::spawn_blocking(move || mothr_artifacts::export(kind, &file, &base, &title, format)).await;
+    match made {
+        Ok(Ok(bytes)) => {
+            let mut res = ([(header::CONTENT_TYPE, mime)], bytes).into_response();
+            let h = res.headers_mut();
+            // Pages and pictures of an agent run in a sandbox of their own: no scripts reach the
+            // web client, and an HTML artifact may only be framed by it.
+            h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox allow-scripts allow-popups allow-forms"));
+            h.insert("x-frame-options", HeaderValue::from_static("SAMEORIGIN"));
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+            if q.download {
+                let safe: String = name.chars().filter(|c| !matches!(c, '"' | '\\' | '\r' | '\n')).collect();
+                if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{safe}\"")) {
+                    h.insert(header::CONTENT_DISPOSITION, v);
+                }
+            }
+            res
+        }
+        Ok(Err(e)) if mothr_artifacts::is_missing(&e) => not_found("the file is gone from the computer"),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": format!("{e:#}") }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+/// A design made as Mothr design files, as one self-contained page (the same HTML export the
+/// desktop makes, without its fonts and icons): for the web client and the phone, which can't
+/// reach the desktop's live Storybook. A design made in Claude Design has claude.ai pages instead.
+async fn design_page(State(st): State<AppState>, Path(id): Path<SessionId>) -> Response {
+    let not_found = |why: &str| (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": why }))).into_response();
+    let Some(session) = st.hub.session(id) else { return not_found("no such session") };
+    if session.meta.kind != mothr_core::SessionKind::Design || session.meta.design_engine == Some(mothr_core::DesignEngine::ClaudeDesign) {
+        return not_found("this chat has no design files");
+    }
+    let (project, name) = (session.meta.project.clone(), session.meta.project_name());
+    let page = tokio::task::spawn_blocking(move || {
+        let doc = mothr_design::load(&project);
+        (!doc.is_empty()).then(|| mothr_design::export::export_html(&doc, &name, &mothr_design::export::ExportAssets::default()))
+    })
+    .await;
+    match page {
+        Ok(Some(html)) => {
+            let mut res = ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response();
+            let h = res.headers_mut();
+            h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox allow-scripts allow-popups"));
+            h.insert("x-frame-options", HeaderValue::from_static("SAMEORIGIN"));
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+            res
+        }
+        Ok(None) => not_found("the design has no content yet"),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
     }
 }
 
@@ -449,12 +587,15 @@ struct WsQuery {
     /// `on_demand`: outlines first, transcripts when asked for. Absent (older apps): every
     /// transcript in the snapshot.
     transcripts: Option<String>,
+    /// `desktop`: a Mothr desktop app, which also gets the settings.
+    client: Option<String>,
 }
 
 async fn ws_upgrade(State(st): State<AppState>, Query(q): Query<WsQuery>, ws: WebSocketUpgrade) -> Response {
     let on_demand = q.transcripts.as_deref() == Some("on_demand");
+    let desktop = q.client.as_deref() == Some("desktop");
     ws.max_message_size(4 << 20)
-        .on_upgrade(move |socket| client_loop(st, socket, on_demand))
+        .on_upgrade(move |socket| client_loop(st, socket, on_demand, desktop))
 }
 
 /// Keeps `connected_clients` in the status accurate for the lifetime of a socket.
@@ -478,7 +619,7 @@ fn encode(msg: &ServerMsg<'_>) -> Message {
     Message::Text(serde_json::to_string(msg).unwrap_or_default().into())
 }
 
-async fn client_loop(st: AppState, socket: WebSocket, on_demand: bool) {
+async fn client_loop(st: AppState, socket: WebSocket, on_demand: bool, desktop: bool) {
     let _guard = ClientGuard::new(&st.status);
     let (mut sink, mut stream) = socket.split();
     // Snapshot and subscribe atomically so no event is lost or applied twice.
@@ -497,6 +638,8 @@ async fn client_loop(st: AppState, socket: WebSocket, on_demand: bool) {
     'connected: loop {
         let outgoing = tokio::select! {
             ev = events.recv() => match ev {
+                // The settings are for the desktop's own connection: they hold the remote token.
+                Ok(HubEvent::Settings { .. }) if !(st.admin || desktop) => continue,
                 Ok(ev) => vec![event_msg(ev, on_demand)],
                 Err(broadcast::error::RecvError::Lagged(n)) => {
                     tracing::debug!("remote client lagged by {n} events; resending snapshot");

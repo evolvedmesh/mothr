@@ -1,5 +1,7 @@
 //! Flat, UI-ready records exported to Kotlin/Swift. Everything here is plain data.
 
+use crate::pr::PrChipView;
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct AgentRef {
     /// Stable id: "claude_code", "codex", "copilot", "open_code", "hermes".
@@ -30,6 +32,10 @@ pub struct ChatSummary {
     pub project_path: String,
     pub general: bool,
     pub design: bool,
+    /// A design made as Mothr design files: the computer can show it as one page
+    /// ([`crate::MothrClient::design_page`]). Designs made in Claude Design have claude.ai pages
+    /// instead, which are cards in the chat.
+    pub design_files: bool,
     pub status: ChatStatus,
     pub status_label: String,
     pub error: Option<String>,
@@ -45,6 +51,25 @@ pub struct ChatSummary {
     pub queued: u32,
     /// Set on subagent chats.
     pub parent_id: Option<String>,
+    /// The git worktree the chat runs in, if it has one.
+    pub worktree: Option<WorktreeView>,
+    /// The pull request the chat opened, if it has one.
+    pub pr: Option<PrChipView>,
+}
+
+/// A chat's own git worktree.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct WorktreeView {
+    /// The branch made for the chat ("mothr/fix-login").
+    pub branch: String,
+    /// What the branch started from.
+    pub base: String,
+    /// Where the checkout is, on the desktop.
+    pub path: String,
+    /// Still being made.
+    pub creating: bool,
+    /// Removed from the desktop; the chat is read-only.
+    pub removed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -55,7 +80,7 @@ pub struct ChatGroup {
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ModeOption {
-    /// "ask", "accept_edits", "auto", "plan", "allow_all".
+    /// A stable id ("ask", "accept_edits", "allow_all", …); what it's called is `label`.
     pub id: String,
     pub label: String,
     pub description: String,
@@ -110,6 +135,7 @@ pub enum ToolState {
     Running,
     Done,
     Failed,
+    Declined,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -160,6 +186,9 @@ pub enum EntryView {
         removed: u32,
         /// Unified-style changed lines ("+…"/"-…"), capped.
         diff: Option<String>,
+        /// A permission request for this call is waiting and says what it would do: don't show
+        /// the call until it is answered.
+        covered: bool,
     },
     Plan { id: String, items: Vec<PlanItemView> },
     Permission {
@@ -180,6 +209,42 @@ pub enum EntryView {
     /// [`crate::MothrClient::image`]; None when it lives outside Mothr's images folder.
     Image { id: String, name: Option<String>, label: String },
     TurnEnd { id: String, summary: String },
+    /// Something the agent made: fetch it with [`crate::MothrClient::artifact`] and show it.
+    Artifact {
+        id: String,
+        title: String,
+        /// "document", "slides", "html", "image" or "other".
+        kind: String,
+        /// How many earlier states are kept (view them with a `version` from 1 to this).
+        versions: u32,
+        /// What it can be exported as.
+        formats: Vec<ArtifactFormatView>,
+        /// For a "link": the page on claude.ai, to open in the browser (there is no file).
+        url: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ArtifactFormatView {
+    /// What to pass to [`crate::MothrClient::artifact`]: "pdf", "docx", "pptx", "html", "source".
+    pub id: String,
+    pub label: String,
+}
+
+/// A file fetched from the desktop.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ArtifactFile {
+    /// A file name for saving or sharing it.
+    pub name: String,
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+/// One slide of a deck.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SlideView {
+    pub markdown: String,
+    pub notes: String,
 }
 
 /// A run of finished tool calls a compact chat folds into one line ("Ran 3 commands · Edited
@@ -242,6 +307,8 @@ pub struct AgentView {
     pub version: Option<String>,
     pub note: Option<String>,
     pub modes: Vec<ModeOption>,
+    /// The id in `modes` a new chat starts in (the mode last chosen, when the desktop remembers it).
+    pub default_mode: String,
     /// Models new chats can start with, as last reported by the desktop.
     pub models: Vec<ModelOption>,
 }

@@ -89,6 +89,10 @@ pub enum AppCommand {
         /// More projects the chat works across besides `project`, its primary one.
         #[serde(default)]
         extra_projects: Vec<PathBuf>,
+        /// Run the chat in a git worktree of its own, on a new branch of `project` (which must
+        /// be a git repo). None = in `project` itself.
+        #[serde(default)]
+        worktree: Option<crate::WorktreeRequest>,
     },
     Session {
         id: SessionId,
@@ -122,6 +126,65 @@ pub enum AppCommand {
     SetGroup { id: SessionId, group: Option<String> },
     MarkRead { id: SessionId },
     Delete { id: SessionId },
+    /// Remove a chat's worktree folder, and its branch when `delete_branch`. Stops at changes that
+    /// aren't committed (and, with `delete_branch`, commits that are nowhere else) unless `force`;
+    /// see [`HubApi::worktree_status`]. The chat stays, read-only. Never done by `Delete`.
+    RemoveWorktree {
+        id: SessionId,
+        #[serde(default)]
+        delete_branch: bool,
+        #[serde(default)]
+        force: bool,
+    },
+    /// Commit changes in a chat's checkout with `message`: everything (`git add -A`) or, with
+    /// `paths` (relative to the checkout; a rename names both its paths), only those files.
+    GitCommit {
+        id: SessionId,
+        message: String,
+        #[serde(default)]
+        paths: Option<Vec<String>>,
+    },
+    /// Make `name` a new branch from what the chat's checkout has now and switch to it. For a
+    /// chat on the repo's main branch, before it commits.
+    GitStartBranch { id: SessionId, name: String },
+    /// Publish the chat's branch (`git push -u origin <branch>`). Needs `gh` signed in.
+    GitPush { id: SessionId },
+    /// Open a pull request for the chat's pushed branch with `gh pr create`; the chat keeps it.
+    /// `base` None = where the branch started (a worktree's base, else the repo's main branch).
+    PrCreate {
+        id: SessionId,
+        title: String,
+        #[serde(default)]
+        body: String,
+        #[serde(default)]
+        base: Option<String>,
+        #[serde(default)]
+        draft: bool,
+    },
+    /// Merge the chat's pull request. `method` must be one the repo allows.
+    PrMerge { id: SessionId, method: crate::MergeMethod },
+    /// After a merge, switch the chat's own checkout (no worktree) to the pull request's base
+    /// branch and pull it.
+    PrSwitchToBase { id: SessionId },
+    /// Look at the chat's pull request (and its git state) now, and keep watching it while the
+    /// chat is on screen. Without a pull request yet, looks for one on the chat's branch.
+    PrRefresh { id: SessionId },
+    /// Draft a commit message or a pull request title and description. Comes back as
+    /// [`HubEvent::PrDraft`]. `generate` asks the chat's agent family's small model to write it
+    /// from the changes; without it the hub answers at once with what it can fill in itself
+    /// (the repo's template, the commit subjects).
+    PrDraft {
+        id: SessionId,
+        what: crate::PrDraftKind,
+        #[serde(default)]
+        generate: bool,
+    },
+    /// Send the agent the failing checks and the end of their logs, as a message from the user
+    /// (queued while it works). Only ever sent by an explicit action.
+    PrFixChecks { id: SessionId },
+    /// Send the agent these review threads (ids from [`crate::PrDetails::threads`]), as a
+    /// message from the user (queued while it works). Only ever sent by an explicit action.
+    PrSendComments { id: SessionId, threads: Vec<String> },
     PinProject { path: PathBuf, pinned: bool },
     /// Add a workspace (the caller picks its id). At most [`crate::MAX_WORKSPACES`].
     CreateWorkspace { workspace: Workspace },
@@ -216,10 +279,32 @@ pub enum HubEvent {
     Github { repo: crate::RepoRuns },
     /// A sign-in is waiting for the user in the browser, or finished (`None`).
     GithubAuth { flow: Option<crate::GithubAuthFlow> },
+    /// What a chat's pull request and git checkout look like now.
+    PrStatus { status: crate::PrStatus },
+    /// A commit message or pull request text the hub drafted (see [`AppCommand::PrDraft`]).
+    /// `generated`: the agent's small model wrote it; else it is what the hub filled in itself.
+    /// `error` says why writing failed (the text is then the fallback, possibly empty).
+    PrDraft {
+        id: SessionId,
+        what: crate::PrDraftKind,
+        title: String,
+        body: String,
+        #[serde(default)]
+        generated: bool,
+        #[serde(default)]
+        error: Option<String>,
+    },
     /// A draft was created or changed (by any view).
     Draft { draft: crate::Draft },
     /// A draft was sent or deleted.
     DraftRemoved { id: crate::DraftId },
+    /// The permission mode a new chat starts in changed for some agent (a setting, or the mode
+    /// last chosen with "remember" on).
+    NewChatModes { modes: BTreeMap<AgentKind, PermissionMode> },
+    /// The hub changed the settings itself (not for a view that asked for it): the mode last
+    /// chosen, remembered. Only the desktop's own connection gets it (the settings hold the
+    /// remote token), so remote clients ignore it.
+    Settings { settings: Box<crate::Settings> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -253,9 +338,15 @@ pub struct HubSnapshot {
     /// `gh` state and the workflow runs of the repos Mothr watches.
     #[serde(default)]
     pub github: crate::GithubSnapshot,
+    /// What the hub knows of the chats' pull requests and checkouts.
+    #[serde(default)]
+    pub pull_requests: Vec<crate::PrStatus>,
     /// Unsent new chats, most recently edited first.
     #[serde(default)]
     pub drafts: Vec<crate::Draft>,
+    /// The permission mode a new chat starts in, per agent, so every client's picker begins there.
+    #[serde(default)]
+    pub new_chat_modes: BTreeMap<AgentKind, PermissionMode>,
 }
 
 /// Everything queued on `rx` now, or `None` if it fell behind and lost events.
@@ -287,6 +378,19 @@ pub trait HubApi: Send + Sync + 'static {
     fn past_chats(&self, agent: AgentKind) -> anyhow::Result<Vec<PastChat>> {
         let _ = agent;
         anyhow::bail!("resuming agent chats isn't available here")
+    }
+    /// What removing a chat's worktree would lose. Blocking: it starts `git`.
+    fn worktree_status(&self, id: SessionId) -> anyhow::Result<crate::WorktreeStatus> {
+        let _ = id;
+        anyhow::bail!("worktrees aren't available here")
+    }
+    /// The files that changed in a chat's checkout, read from git: a worktree against where its
+    /// branch started, else the checkout against its last commit (untracked files included).
+    /// The query says whether to include patches, to read one file only, or to list just what
+    /// isn't committed. Blocking: it starts `git`.
+    fn chat_changes(&self, id: SessionId, query: crate::ChangesQuery<'_>) -> anyhow::Result<crate::GitChanges> {
+        let _ = (id, query);
+        anyhow::bail!("a checkout's changes aren't available here")
     }
     /// List a folder of a known project (`dir` is relative, `""` for the root).
     fn list_dir(&self, project: &std::path::Path, dir: &str) -> anyhow::Result<crate::DirListing> {

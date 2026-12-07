@@ -53,6 +53,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -69,6 +70,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import com.mikepenz.markdown.model.markdownPadding
 import com.mikepenz.markdown.model.rememberMarkdownState
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
@@ -81,14 +83,23 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mikepenz.markdown.compose.components.markdownComponents
+import com.mikepenz.markdown.compose.elements.MarkdownCodeBlock
+import com.mikepenz.markdown.compose.elements.MarkdownCodeFence
 import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.m3.markdownTypography
@@ -97,7 +108,9 @@ import dev.mothr.client.ChatStatus
 import dev.mothr.client.ConnectionState
 import dev.mothr.client.Delivery
 import dev.mothr.client.EntryView
+import dev.mothr.client.PrChecksView
 import dev.mothr.client.StepsView
+import dev.mothr.client.WorktreeView
 import dev.mothr.client.ToolState
 import dev.mothr.mobile.resources.Res
 import dev.mothr.mobile.resources.ic_arrow_down
@@ -112,10 +125,17 @@ import dev.mothr.mobile.resources.ic_chevron_down
 import dev.mothr.mobile.resources.ic_chevron_right
 import dev.mothr.mobile.resources.ic_list_tree
 import dev.mothr.mobile.resources.ic_circle_alert
+import dev.mothr.mobile.resources.ic_copy
 import dev.mothr.mobile.resources.ic_corner_down_right
+import dev.mothr.mobile.resources.ic_ellipsis_vertical
+import dev.mothr.mobile.resources.ic_git_branch
+import dev.mothr.mobile.resources.ic_trash
+import dev.mothr.mobile.resources.ic_file_diff
+import dev.mothr.mobile.resources.ic_git_pull_request
 import dev.mothr.mobile.resources.ic_globe
 import dev.mothr.mobile.resources.ic_info
 import dev.mothr.mobile.resources.ic_list_checks
+import dev.mothr.mobile.resources.ic_maximize_2
 import dev.mothr.mobile.resources.ic_message_circle_question_mark
 import dev.mothr.mobile.resources.ic_pencil
 import dev.mothr.mobile.resources.ic_play
@@ -133,6 +153,16 @@ import org.jetbrains.compose.resources.DrawableResource
 @Composable
 fun ChatScreen(model: AppModel) {
     val chat = model.openChat
+    // The desktop keeps a chat's checkout and pull request read while a view keeps asking.
+    val shipId = chat?.summary?.takeIf { it.parentId == null && !it.design && !it.general }?.id
+    LaunchedEffect(shipId) {
+        if (shipId != null) {
+            while (true) {
+                model.act { refreshPr(shipId) }
+                delay(45_000)
+            }
+        }
+    }
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
         if (chat == null) {
             TopBar(model, null)
@@ -147,10 +177,15 @@ fun ChatScreen(model: AppModel) {
     }
 }
 
+/**
+ * The chat's header, in two lines so the title keeps its room: the title with the buttons, then
+ * the status line (state, branch, repo, pull request, model) with the context and credits chip,
+ * which each get the width the other leaves.
+ */
 @Composable
 private fun TopBar(model: AppModel, chat: ChatDetail?) {
     Row(
-        Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 6.dp),
+        Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 4.dp, bottom = if (chat == null) 6.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconBtn(Res.drawable.ic_arrow_left, tint = pal.text) { model.back() }
@@ -158,49 +193,150 @@ private fun TopBar(model: AppModel, chat: ChatDetail?) {
         val s = chat.summary
         AgentAvatar(s.agent, 30.dp)
         Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(s.title, style = type.heading, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                val offline = model.connection?.state.let { it != null && it != ConnectionState.CONNECTED }
-                if (offline) {
-                    // What's on screen may be stale until the link is back.
-                    Ico(Res.drawable.ic_wifi_off, tint = pal.warning, size = 12.dp)
-                    Text("Reconnecting…", style = type.caption.copy(color = pal.warning), maxLines = 1)
-                } else {
-                    StatusDot(s.status, 6.dp)
-                    Text(
-                        listOf(s.statusLabel, s.projectName, chat.modelName ?: s.agent.shortName).joinToString(" · "),
-                        style = type.caption.copy(color = pal.textFaint),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+        Text(s.title, style = type.heading, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        if (s.parentId == null && !s.design && !s.general) {
+            IconBtn(Res.drawable.ic_file_diff, tint = pal.textMuted) { model.showChanges(s.id) }
+            // A chat with a pull request shows how its checks stand; the sheet has the rest.
+            val tint = when (s.pr?.checks) {
+                PrChecksView.FAILING -> pal.danger
+                PrChecksView.PENDING -> pal.warning
+                PrChecksView.PASSING -> pal.success
+                else -> pal.textMuted
+            }
+            IconBtn(Res.drawable.ic_git_pull_request, tint = tint) { model.showPr(s.id) }
+        }
+        IconBtn(Res.drawable.ic_terminal, tint = pal.textMuted) { model.showTerminal(s.id) }
+        s.worktree?.takeIf { s.parentId == null && !it.removed && !it.creating }?.let { WorktreeMenu(model, chat, it) }
+    }
+    if (chat != null) StatusLine(model, chat)
+    Box(Modifier.fillMaxWidth().height(1.dp).background(pal.border))
+}
+
+/** Under the title: how the chat is doing and where, then its context and credits. */
+@Composable
+private fun StatusLine(model: AppModel, chat: ChatDetail) {
+    val s = chat.summary
+    Row(
+        // Starts under the title: the back button and the avatar, and the row's own padding.
+        Modifier.fillMaxWidth().padding(start = 84.dp, end = 14.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val offline = model.connection?.state.let { it != null && it != ConnectionState.CONNECTED }
+            if (offline) {
+                // What's on screen may be stale until the link is back.
+                Ico(Res.drawable.ic_wifi_off, tint = pal.warning, size = 12.dp)
+                Text("Reconnecting…", style = type.caption.copy(color = pal.warning), maxLines = 1)
+            } else {
+                StatusDot(s.status, 6.dp)
+                Text(
+                    listOfNotNull(
+                        s.statusLabel,
+                        // The branch comes before the repo: it is what tells chats in one repo apart.
+                        s.worktree?.let { if (it.removed) "worktree removed" else it.branch.removePrefix("mothr/") },
+                        s.projectName,
+                        s.pr?.let { "#${it.number} ${it.state.name.lowercase()}" },
+                        chat.modelName ?: s.agent.shortName,
+                    ).joinToString(" · "),
+                    style = type.caption.copy(color = pal.textFaint),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
         // Context and credits in one control; tapping opens this chat's usage and the account limits.
         if (chat.contextLabel.isNotEmpty() || chat.creditsLabel != null) {
             Row(
                 Modifier.clip(Radius.full).background(pal.surfaceHover).tap(shape = Radius.full) { model.showUsage = true }
-                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (chat.contextLabel.isNotEmpty()) {
                     val f = chat.contextFraction
                     Ring(f, if (f >= 0.9f) pal.danger else if (f >= 0.75f) pal.warning else pal.textMuted, size = 14.dp, stroke = 2.dp)
-                    Text("${(f * 100).toInt()}%", style = type.caption)
+                    Text("${(f * 100).toInt()}%", style = type.caption, maxLines = 1)
                 }
                 chat.creditsLabel?.let {
                     if (chat.contextLabel.isNotEmpty()) Box(Modifier.size(width = 1.dp, height = 12.dp).background(pal.borderStrong))
-                    Text(it, style = type.caption)
+                    Text(it, style = type.caption, maxLines = 1)
                 }
             }
         } else {
-            IconBtn(Res.drawable.ic_gauge, tint = pal.textMuted) { model.showUsage = true }
+            Ico(Res.drawable.ic_gauge, tint = pal.textMuted, size = 18.dp, modifier = Modifier.tap(shape = Radius.full) { model.showUsage = true }.padding(4.dp))
         }
-        IconBtn(Res.drawable.ic_terminal, tint = pal.textMuted) { model.showTerminal(s.id) }
     }
-    Box(Modifier.fillMaxWidth().height(1.dp).background(pal.border))
+}
+
+/** A chat's own worktree: its branch, where it is on the computer, and taking it away. */
+@Composable
+private fun WorktreeMenu(model: AppModel, chat: ChatDetail, worktree: WorktreeView) {
+    var open by remember { mutableStateOf(false) }
+    var removing by remember { mutableStateOf(false) }
+    val copy = rememberCopier()
+    Box {
+        IconBtn(Res.drawable.ic_ellipsis_vertical, tint = pal.textMuted) { open = true }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = pal.raised) {
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(worktree.branch, style = type.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("From ${worktree.base} · tap to copy", style = type.caption.copy(color = pal.textFaint))
+                    }
+                },
+                leadingIcon = { Ico(Res.drawable.ic_git_branch) },
+                onClick = { open = false; copy(worktree.branch) },
+            )
+            DropdownMenuItem(
+                text = { Text("Copy path", style = type.body) },
+                leadingIcon = { Ico(Res.drawable.ic_copy) },
+                onClick = { open = false; copy(worktree.path) },
+            )
+            DropdownMenuItem(
+                text = { Text("Remove worktree…", style = type.body.copy(color = pal.danger)) },
+                leadingIcon = { Ico(Res.drawable.ic_trash, tint = pal.danger) },
+                onClick = { open = false; removing = true },
+            )
+        }
+    }
+    if (removing) RemoveWorktreeDialog(model, chat, worktree) { removing = false }
+}
+
+/** Asks before the worktree's folder (and, if you say so, its branch) goes, saying what is in it. */
+@Composable
+private fun RemoveWorktreeDialog(model: AppModel, chat: ChatDetail, worktree: WorktreeView, onDismiss: () -> Unit) {
+    val id = chat.summary.id
+    // Empty: nothing would be lost. Null while it is being read.
+    val risk by produceState<String?>(null, id) { value = model.worktreeRisk(id).getOrDefault("") }
+    Dialog(onDismissRequest = onDismiss) {
+        Card(Modifier.fillMaxWidth(), bg = pal.raised, border = pal.borderStrong) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Remove this worktree?", style = type.heading)
+                Text(worktree.path, style = type.mono.copy(color = pal.textMuted))
+                when (val r = risk) {
+                    null -> Text("Looking at what is in it…", style = type.body.copy(color = pal.textMuted))
+                    "" -> Text("The branch ${worktree.branch} stays unless you remove it too.", style = type.body.copy(color = pal.textMuted))
+                    else -> Text(
+                        "It has $r. Removing the folder loses the uncommitted files; removing the branch loses the commits.",
+                        style = type.body.copy(color = pal.warning),
+                    )
+                }
+                val ready = risk != null
+                val force = !risk.isNullOrEmpty()
+                Spacer(Modifier.height(4.dp))
+                Btn("Remove the folder", tone = Tone.Danger, enabled = ready, modifier = Modifier.fillMaxWidth()) {
+                    model.removeWorktree(id, deleteBranch = false, force = force)
+                    onDismiss()
+                }
+                Btn("Remove the folder and the branch", tone = Tone.Danger, enabled = ready, modifier = Modifier.fillMaxWidth()) {
+                    model.removeWorktree(id, deleteBranch = true, force = force)
+                    onDismiss()
+                }
+                Btn("Cancel", tone = Tone.Ghost, modifier = Modifier.fillMaxWidth(), onClick = onDismiss)
+            }
+        }
+    }
 }
 
 @Composable
@@ -252,13 +388,18 @@ private fun Transcript(model: AppModel, chat: ChatDetail) {
     }
     val entries = chat.entries
     if (entries.isEmpty()) {
-        Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
             val hint = when {
                 chat.loading -> "Loading chat…"
                 chat.summary.status == ChatStatus.STARTING -> "Starting ${chat.summary.agent.name}…"
                 else -> "Send a message to start"
             }
             Text(hint, style = type.body.copy(color = pal.textMuted))
+            // A design has its preview before the first message too.
+            if (chat.summary.designFiles && !chat.loading) {
+                Spacer(Modifier.height(24.dp))
+                DesignPreviewCard(chat.summary.id, model)
+            }
         }
         return
     }
@@ -314,6 +455,7 @@ private fun Transcript(model: AppModel, chat: ChatDetail) {
                     }
                 }
                 // Last in a reversed list: above the oldest message here.
+                if (chat.summary.designFiles && !chat.hasEarlier) item(key = "design-preview") { DesignPreviewCard(chat.summary.id, model) }
                 if (chat.hasEarlier) item(key = "earlier") {
                     Text("Loading earlier messages…", style = type.caption.copy(color = pal.textFaint), modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
                 }
@@ -362,7 +504,9 @@ private fun transcriptRows(entries: List<EntryView>, steps: List<StepsView>): Li
             i = end
             k++
         } else {
-            rows.add(TranscriptRow.One(entries[i]))
+            // A permission request waiting on you says what the call would do: show it instead.
+            val e = entries[i]
+            if (!(e is EntryView.Tool && e.covered)) rows.add(TranscriptRow.One(e))
             i++
         }
     }
@@ -401,6 +545,7 @@ private fun entryId(e: EntryView): String = when (e) {
     is EntryView.Question -> e.id
     is EntryView.Notice -> e.id
     is EntryView.Image -> e.id
+    is EntryView.Artifact -> e.id
     is EntryView.TurnEnd -> e.id
 }
 
@@ -413,11 +558,17 @@ private fun EntryItem(model: AppModel, chat: ChatDetail, e: EntryView) {
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             e.images.forEach { ChatImage(model, it, "Attached image", maxWidth = 220.dp) }
-            if (e.text.isNotEmpty() || e.images.isEmpty()) Box(
-                Modifier.clip(Radius.xl).background(pal.surfaceHover).padding(horizontal = 15.dp, vertical = 11.dp),
-            ) { Text(e.text, style = type.reading) }
+            if (e.text.isNotEmpty() || e.images.isEmpty()) CopyableMessage(e.text) { hold ->
+                Box(Modifier.clip(Radius.xl).background(pal.surfaceHover).then(hold).padding(horizontal = 15.dp, vertical = 11.dp)) {
+                    Text(e.text, style = type.reading)
+                }
+            }
         }
-        is EntryView.Assistant -> MarkdownText(revealed(e.id, e.text, e.streaming), Modifier.animateContentSize(tween(200)))
+        // Holding a reply copies its Markdown source, which `e.text` is.
+        is EntryView.Assistant -> CopyableMessage(e.text) { hold ->
+            val shown = revealed(e.id, e.text, e.streaming)
+            MarkdownText(remember(shown) { softBreaks(shown) }, Modifier.animateContentSize(tween(200)).then(hold))
+        }
         is EntryView.Thinking -> Thinking(e)
         is EntryView.Tool -> ToolCard(e)
         is EntryView.Plan -> PlanCard(e)
@@ -425,6 +576,7 @@ private fun EntryItem(model: AppModel, chat: ChatDetail, e: EntryView) {
         is EntryView.Question -> QuestionCard(e)
         is EntryView.Notice -> Notice(e.level, e.text)
         is EntryView.Image -> ChatImage(model, e.name, e.label)
+        is EntryView.Artifact -> ArtifactCard(chat.summary.id, e, model)
         is EntryView.TurnEnd -> if (e.summary.isNotEmpty()) {
             Text(e.summary, style = type.caption.copy(color = pal.textFaint), modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
         }
@@ -540,8 +692,118 @@ private fun revealed(id: String, text: String, streaming: Boolean): String {
     return if (shown >= text.length) text else text.substring(0, shown)
 }
 
+/**
+ * Markdown with every single newline kept as a line break, as the desktop and web clients show
+ * it: Markdown folds a newline inside a paragraph into a space, which turns a list of short lines
+ * into one long line. Code fences keep their text. Only the text before a newline decides whether
+ * it gets the break (two spaces), so a reply that is still streaming only grows at its end.
+ */
+private fun softBreaks(text: String): String {
+    val out = StringBuilder(text.length + text.length / 16)
+    var fenced = false
+    var start = 0
+    while (true) {
+        val end = text.indexOf('\n', start)
+        if (end < 0) break
+        val line = text.substring(start, end).removeSuffix("\r")
+        val trimmed = line.trimStart()
+        val marker = trimmed.startsWith("```") || trimmed.startsWith("~~~")
+        if (marker) fenced = !fenced
+        out.append(line)
+        if (!fenced && !marker && line.isNotBlank() && !line.endsWith("  ")) out.append("  ")
+        out.append('\n')
+        start = end + 1
+    }
+    out.append(text, start, text.length)
+    return out.toString()
+}
+
 private const val REVEAL_TICK_MS = 32L
 private const val REVEAL_STEPS = 8
+
+/** Puts [text] on the clipboard and says so. */
+@Suppress("DEPRECATION") // LocalClipboardManager: the replacement is suspend-only and platform-typed.
+@Composable
+private fun rememberCopier(): (String) -> Unit {
+    val clipboard = LocalClipboardManager.current
+    return remember(clipboard) {
+        { text ->
+            clipboard.setText(AnnotatedString(text))
+            Mothr.model.toast = "Copied"
+        }
+    }
+}
+
+/**
+ * A message of the chat. Holding it copies all of it, with a buzz and a toast; the toast's "Select
+ * text" opens it for picking out a part. The transcript's own selection stays off for messages,
+ * or the same hold would start it too (and, on an agent's reply, only that).
+ */
+@Suppress("DEPRECATION") // LocalClipboardManager: the replacement is suspend-only and platform-typed.
+@Composable
+private fun CopyableMessage(text: String, content: @Composable (hold: Modifier) -> Unit) {
+    var selecting by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
+    val hold = Modifier.pointerInput(text) {
+        detectTapGestures(onLongPress = {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            clipboard.setText(AnnotatedString(text))
+            Mothr.model.snack = Snack("Copied", "Select text") {
+                Mothr.model.snack = null
+                selecting = true
+            }
+        })
+    }
+    DisableSelection { content(hold) }
+    if (selecting) SelectTextDialog(text) { selecting = false }
+}
+
+/** A message's text to select a part of, since holding the message copies all of it. */
+@Composable
+private fun SelectTextDialog(text: String, onDismiss: () -> Unit) {
+    Dialog(onDismissRequest = onDismiss) {
+        Card(Modifier.fillMaxWidth(), bg = pal.raised, border = pal.borderStrong) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Select text", style = type.heading)
+                Box(Modifier.weight(1f, fill = false).heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    SelectionContainer { Text(text, style = type.reading) }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { Btn("Done", tone = Tone.Primary, onClick = onDismiss) }
+            }
+        }
+    }
+}
+
+/** A copy button that shows a check for a moment once it has copied. */
+@Composable
+private fun CopyButton(text: String, modifier: Modifier = Modifier) {
+    val copy = rememberCopier()
+    var done by remember { mutableStateOf(false) }
+    LaunchedEffect(done) {
+        if (done) {
+            delay(1500)
+            done = false
+        }
+    }
+    Box(modifier.size(36.dp).tap(shape = Radius.md) { copy(text); done = true }, contentAlignment = Alignment.Center) {
+        Ico(if (done) Res.drawable.ic_check else Res.drawable.ic_copy, tint = if (done) pal.success else pal.textFaint, size = 16.dp)
+    }
+}
+
+/** A fenced code block in a reply: its language, a copy button, and the code itself. */
+@Composable
+private fun CodeCard(code: String, language: String?) {
+    Column(Modifier.fillMaxWidth().clip(Radius.md).background(pal.codeBg).border(1.dp, pal.border, Radius.md)) {
+        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(language.orEmpty(), style = type.caption.copy(color = pal.textFaint), modifier = Modifier.weight(1f))
+            CopyButton(code)
+        }
+        Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
+            Text(code, style = type.mono)
+        }
+    }
+}
 
 @Composable
 fun MarkdownText(text: String, modifier: Modifier = Modifier) {
@@ -553,6 +815,12 @@ fun MarkdownText(text: String, modifier: Modifier = Modifier) {
     Markdown(
         state,
         modifier = modifier,
+        components = markdownComponents(
+            codeBlock = { m -> MarkdownCodeBlock(m.content, m.node, m.typography.code) { code, language, _ -> CodeCard(code, language) } },
+            codeFence = { m -> MarkdownCodeFence(m.content, m.node, m.typography.code) { code, language, _ -> CodeCard(code, language) } },
+        ),
+        // The gap between blocks is what a blank line shows: lines of one paragraph sit evenly.
+        padding = markdownPadding(block = 8.dp),
         colors = markdownColor(text = p.text, codeBackground = p.codeBg, inlineCodeBackground = p.surfaceHover, dividerColor = p.border),
         typography = markdownTypography(
             h1 = t.title, h2 = t.title, h3 = t.heading, h4 = t.heading, h5 = t.label, h6 = t.label,
@@ -611,6 +879,7 @@ private fun ToolCard(e: EntryView.Tool) {
                     ToolState.RUNNING, ToolState.PENDING -> StatusDot(ChatStatus.WORKING, 7.dp)
                     ToolState.DONE -> Ico(Res.drawable.ic_check, tint = pal.success, size = 15.dp)
                     ToolState.FAILED -> Ico(Res.drawable.ic_x, tint = pal.danger, size = 15.dp)
+                    ToolState.DECLINED -> Ico(Res.drawable.ic_x, tint = pal.textFaint, size = 15.dp)
                 }
             }
             if (open) {
@@ -624,14 +893,17 @@ private fun ToolCard(e: EntryView.Tool) {
 
 @Composable
 private fun CodeBlock(text: String) {
-    Box(Modifier.fillMaxWidth().background(pal.codeBg).heightIn(max = 360.dp).horizontalScroll(rememberScrollState()).padding(12.dp)) {
-        Text(text, style = type.mono.copy(fontSize = type.mono.fontSize * 0.92f))
+    Box(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().background(pal.codeBg).heightIn(max = 360.dp).horizontalScroll(rememberScrollState()).padding(12.dp)) {
+            Text(text, style = type.mono.copy(fontSize = type.mono.fontSize * 0.92f))
+        }
+        CopyButton(text, Modifier.align(Alignment.TopEnd).padding(2.dp).background(pal.codeBg.copy(alpha = 0.9f), Radius.md))
     }
 }
 
 @Composable
-private fun DiffBlock(diff: String) {
-    Column(Modifier.fillMaxWidth().background(pal.codeBg).heightIn(max = 360.dp).horizontalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
+internal fun DiffBlock(diff: String, maxHeight: Dp = 360.dp) {
+    Column(Modifier.fillMaxWidth().background(pal.codeBg).heightIn(max = maxHeight).horizontalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
         diff.lineSequence().filter { it.isNotEmpty() }.forEach { line ->
             val (fg, bg) = when (line.first()) {
                 '+' -> pal.success to pal.success.copy(alpha = 0.08f)
@@ -810,6 +1082,8 @@ fun Field(value: String, placeholder: String, singleLine: Boolean = false, modif
 private fun Composer(model: AppModel, chat: ChatDetail) {
     val id = chat.summary.id
     var text by remember(id) { mutableStateOf("") }
+    // The full-screen editor writes into the same text, so closing it, or leaving, loses nothing.
+    var editing by remember(id) { mutableStateOf(false) }
     val insets = WindowInsets.ime.union(WindowInsets.navigationBars)
     Column(Modifier.fillMaxWidth().background(pal.bg).windowInsetsPadding(insets).padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp)) {
         if (!chat.live) {
@@ -898,6 +1172,7 @@ private fun Composer(model: AppModel, chat: ChatDetail) {
                         val t = text; text = ""; model.act { send(id, t, Delivery.INTERRUPT) }
                     }.padding(horizontal = 10.dp, vertical = 9.dp))
                 }
+                IconBtn(Res.drawable.ic_maximize_2, size = 42.dp) { editing = true }
                 if (busy && !hasText) {
                     IconBtn(Res.drawable.ic_square, tint = pal.text, size = 42.dp, bg = pal.surfaceHover) { model.act { interrupt(id) } }
                 } else {
@@ -905,6 +1180,44 @@ private fun Composer(model: AppModel, chat: ChatDetail) {
                         if (hasText) { val t = text; text = ""; model.act { send(id, t, Delivery.NORMAL) } }
                     }
                 }
+            }
+        }
+        if (editing) {
+            // What the composer's buttons do, from the editor: Send queues while the agent works.
+            var field by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+            val canSend = field.text.isNotBlank()
+            val sendWith = { how: Delivery ->
+                val t = field.text.trim()
+                editing = false
+                text = ""
+                model.act { send(id, t, how) }
+            }
+            Dialog(onDismissRequest = { editing = false }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+                // A dialog has its own window: without this its status bar keeps light icons on a light page.
+                DialogSystemBars(lightBackground = !pal.dark)
+                PromptEditor(
+                    model = model,
+                    field = field,
+                    onChange = { field = it; text = it.text },
+                    agent = chat.summary.agent,
+                    place = "",
+                    attachments = 0,
+                    canSend = canSend,
+                    sending = false,
+                    autoFocus = true,
+                    onClose = { editing = false },
+                    onSend = { if (canSend) sendWith(Delivery.NORMAL) },
+                    draft = false,
+                    title = chat.summary.title,
+                    actions = {
+                        if (busy && canSend) {
+                            if (chat.canSteer) {
+                                Text("Steer", style = type.label, modifier = Modifier.tap(shape = Radius.full) { sendWith(Delivery.STEER) }.padding(horizontal = 8.dp, vertical = 9.dp))
+                            }
+                            Text("Send now", style = type.label, modifier = Modifier.tap(shape = Radius.full) { sendWith(Delivery.INTERRUPT) }.padding(horizontal = 8.dp, vertical = 9.dp))
+                        }
+                    },
+                )
             }
         }
         if (busy && hasText) {

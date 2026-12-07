@@ -4,15 +4,19 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod assets;
+mod computers;
+mod hub_link;
 mod remote;
+mod repo;
 mod store;
+mod terminal_link;
 mod ui;
 mod update;
+mod webview;
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use mothr_core::Settings;
-use std::sync::Arc;
 
 actions!(
     mothr,
@@ -46,11 +50,6 @@ fn main() {
         .init();
 
     mothr_core::config::migrate_legacy_dirs();
-    let mut settings = Settings::load();
-    if settings.remote.token.is_empty() {
-        settings.remote.token = remote::generate_token();
-        let _ = settings.save();
-    }
 
     // Agents, networking and file IO run on tokio; GPUI owns the main thread.
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -59,24 +58,13 @@ fn main() {
         .enable_all()
         .build()
         .expect("tokio runtime");
-    let hub = mothr_hub::Hub::start(runtime.handle().clone(), settings.clone());
     let rt_handle = runtime.handle().clone();
-    // Save chats if the OS asks us to stop (logout, `kill`, Ctrl+C in a terminal).
-    {
-        let hub = hub.clone();
-        runtime.spawn(async move {
-            #[cfg(unix)]
-            {
-                use tokio::signal::unix::{SignalKind, signal};
-                let (Ok(mut term), Ok(mut int)) = (signal(SignalKind::terminate()), signal(SignalKind::interrupt())) else { return };
-                tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} }
-            }
-            #[cfg(not(unix))]
-            let _ = tokio::signal::ctrl_c().await;
-            hub.shutdown();
-            std::process::exit(0);
-        });
-    }
+    // The chats live in the background hub, which this finds or starts. If that fails the
+    // window says so, and offers to try again.
+    let options = hub_link::options();
+    let linked = runtime.block_on(hub_link::connect(rt_handle.clone(), options.clone(), false));
+    // The hub's settings are the ones that count; the file is what's left when there is no hub.
+    let settings = linked.as_ref().map(|l| l.hub.settings()).unwrap_or_else(|_| Settings::load());
 
     gpui_kit::application()
         .with_assets(assets::Assets)
@@ -144,36 +132,77 @@ fn main() {
             ui::theme::apply_mode(ui::theme::resolve(settings.theme, None), None, cx);
             ui::init(cx);
 
-            let remote = remote::RemoteController::new(rt_handle.clone(), hub.clone());
-            let updater = cx.new(|cx| update::Updater::new(rt_handle.clone(), hub.clone(), cx));
-            let hub_for_quit = hub.clone();
-            cx.on_app_quit(move |_| {
-                hub_for_quit.shutdown();
-                async {}
-            })
-            .detach();
-
-            let mut size = size(px(1360.), px(880.));
-            if let Some(d) = cx.primary_display() {
-                size.width = size.width.min(d.bounds().size.width * 0.9);
-                size.height = size.height.min(d.bounds().size.height * 0.9);
+            match linked {
+                Ok(linked) => open_workspace(cx, rt_handle.clone(), linked),
+                Err(e) => open_gate(cx, rt_handle.clone(), options, e),
             }
-            let bounds = Bounds::centered(None, size, cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(gpui_kit::size(px(760.), px(520.))),
-                app_id: Some("dev.mothr.Mothr".into()),
-                #[cfg(target_os = "linux")]
-                window_decorations: Some(WindowDecorations::Client),
-                ..TitleBar::window_options()
-            };
-            let hub2: Arc<mothr_hub::Hub> = hub.clone();
-            gpui_kit::open_window(options, cx, move |window, cx| {
-                window.set_window_title("Mothr");
-                cx.new(|cx| ui::workspace::Workspace::new(hub2, remote, updater, window, cx))
-            })
-            .expect("failed to open the Mothr window");
             cx.activate(true);
         });
     drop(runtime);
+}
+
+fn window_options(cx: &mut App) -> WindowOptions {
+    let mut size = size(px(1360.), px(880.));
+    if let Some(d) = cx.primary_display() {
+        size.width = size.width.min(d.bounds().size.width * 0.9);
+        size.height = size.height.min(d.bounds().size.height * 0.9);
+    }
+    let bounds = Bounds::centered(None, size, cx);
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(gpui_kit::size(px(760.), px(520.))),
+        app_id: Some("dev.mothr.Mothr".into()),
+        #[cfg(target_os = "linux")]
+        window_decorations: Some(WindowDecorations::Client),
+        ..TitleBar::window_options()
+    }
+}
+
+/// The app, once the hub is there.
+fn open_workspace(cx: &mut App, rt: tokio::runtime::Handle, linked: hub_link::Linked) {
+    let hub = linked.hub.clone();
+    // Quitting from a terminal (Ctrl+C) or being asked to by the system leaves the hub as the
+    // setting says, as quitting does.
+    {
+        let hub = hub.clone();
+        rt.spawn(async move {
+            #[cfg(unix)]
+            {
+                use tokio::signal::unix::{SignalKind, signal};
+                let (Ok(mut term), Ok(mut int)) = (signal(SignalKind::terminate()), signal(SignalKind::interrupt())) else { return };
+                tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} }
+            }
+            #[cfg(not(unix))]
+            let _ = tokio::signal::ctrl_c().await;
+            let _ = tokio::task::spawn_blocking(move || hub.quit(hub.settings().keep_chats_running)).await;
+            std::process::exit(0);
+        });
+    }
+    let updater = cx.new(|cx| update::Updater::new(rt.clone(), hub.clone(), cx));
+    let options = window_options(cx);
+    gpui_kit::open_window(options, cx, move |window, cx| {
+        window.set_window_title("Mothr");
+        cx.new(|cx| ui::shell::Shell::new(rt, linked, updater, window, cx))
+    })
+    .expect("failed to open the Mothr window");
+}
+
+/// A window that says why there is no hub, and opens the app once there is one.
+fn open_gate(cx: &mut App, rt: tokio::runtime::Handle, options: mothr_client::local::Options, error: mothr_client::local::StartError) {
+    let window_options = window_options(cx);
+    gpui_kit::open_window(window_options, cx, move |window, cx| {
+        window.set_window_title("Mothr");
+        let gate = cx.new(|_| ui::hub_gate::HubGate::new(error, options, rt.clone()));
+        window
+            .subscribe(&gate, cx, move |_, event: &ui::hub_gate::GateEvent, window, cx| {
+                let ui::hub_gate::GateEvent::Connected(linked) = event;
+                if let Some(linked) = linked.lock().take() {
+                    open_workspace(cx, rt.clone(), linked);
+                    window.remove_window();
+                }
+            })
+            .detach();
+        gate
+    })
+    .expect("failed to open the Mothr window");
 }

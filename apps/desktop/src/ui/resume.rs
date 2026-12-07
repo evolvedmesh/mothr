@@ -73,7 +73,7 @@ impl ResumePicker {
             listings.insert(agent, Listing::Loading);
             let hub = store.read(cx).hub.clone();
             tasks.push(cx.spawn(async move |this, cx| {
-                let result = cx.background_spawn(async move { mothr_core::HubApi::past_chats(&*hub, agent) }).await;
+                let result = cx.background_spawn(async move { hub.past_chats(agent) }).await;
                 let _ = this.update(cx, |this, cx| {
                     this.listings.insert(
                         agent,

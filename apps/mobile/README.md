@@ -23,6 +23,29 @@ The Kotlin side has almost no logic of its own. `AppModel` waits on
 `usage`, …) into Compose state. Commands are plain method calls (`send`, `respondPermission`,
 `answerQuestion`, `newChat`, …).
 
+In a git repo the new-chat screen has a *This checkout* / *New worktree* chip (`newChat(…, worktree)`;
+the choice is remembered per repo on the phone). A chat in its own worktree shows its branch in the
+chat list and header (`ChatSummary.worktree`). The header's menu (the dots, shown for a chat with a
+worktree) copies its branch or path and removes it, asking first what would be lost
+(`worktreeRisk`, `removeWorktree`).
+
+The header has two lines so the title keeps its room: the title with the buttons, then the status line
+(state, branch, repo, pull request, model) with the context and credits chip. Holding a message copies
+all of it (with a buzz and a toast); the toast's *Select text* opens it for selecting a part.
+
+A chat's pull request shows in its header (`ChatSummary.pr`). The pull request button opens a sheet
+(`PrSheet.kt`) over `prPanel`/`prDraft`: commit, start a branch, push, create the pull request, read
+its checks and review comments, *Fix failing checks*, *Send to the agent* for ticked comments, and
+merge (`commitChanges`, `startBranch`, `pushBranch`, `createPr`, `mergePr`, `fixFailingChecks`,
+`sendReviewComments`, `draftPrText`, `refreshPr`). The desktop does the work. Switching the checkout
+back after a merge is done on the desktop or the web client.
+
+A chat's changes have a button in the header too (`ChangesSheet.kt`): the files git says differ in
+the chat's checkout (what scripts and formatters did too, not only the agent's edit tool), with
+`+N −M` each; tapping one fetches its patch (`chatChanges`, `chatChangePatch`). The PR sheet's
+commit form lists the files a commit would take (`chatUncommitted`) and passes the ticked ones to
+`commitChanges(chatId, message, paths)`; `paths = null` commits everything.
+
 ## Background and notifications
 
 When an agent stops to ask for a permission or to ask a question, the phone notifies you, even
@@ -109,12 +132,18 @@ for the simulator or device and links it into the `ComposeApp` framework. Target
 
 The link carries a secret token, so treat it like a password.
 
+A server with no desktop app works too: install the hub there (`install.sh --hub`) and run
+`mothr-hubd pair` (add `--tailscale`, `--devtunnel` or `--listen HOST:PORT` to open its server).
+It prints the same kind of link and a QR code in the terminal. The hub starts, stops and shows
+its chats like a desktop's; a Mothr desktop can add the same computer too (Add computer).
+
 ## Several computers
 
 A phone can pair with any number of computers, such as a home and a work PC. Tap the computer's
 name under "Chats" to switch, rename, unpair or add one. Every paired computer stays connected,
 so any of them can notify you, and a notification's answer goes to the computer that asked.
-Pairing again with the same computer updates its entry instead of adding a second one.
+Pairing again with the same computer updates its entry instead of adding a second one. Two computers
+with the same hostname show their addresses beside the name.
 
 To try the app without a desktop session, run the fake hub:
 
@@ -126,6 +155,18 @@ Then pair the Android emulator with `http://10.0.2.2:7979/?token=devtoken-devtok
 
 ## Assets
 
+- **Artifacts:** what the agent makes shows as a card in the chat (`Artifacts.kt`). Tapping it
+  opens a full-screen viewer: documents as Markdown, slides one at a time (swipe or arrows, a
+  strip of slide numbers), web pages in an Android `WebView` (scripts on, no file access;
+  other platforms say to open the page on the computer), pictures as they are. The share button
+  asks the computer for an export (PDF, Word, PowerPoint…, `MothrClient.artifact`) and hands it
+  to the Android share sheet through a `FileProvider`; iOS has no share sheet yet.
+- **Designs:** a design made in Claude Design shows its claude.ai pages as cards that open in the
+  phone's browser (`rememberOpenUrl`; claude.ai needs its own sign-in, so it isn't framed in a
+  `WebView`). A design made as Mothr design files has a "Design preview" card at the top of its
+  chat (also while the chat is still empty): the computer's one-page HTML export (`MothrClient.designPage`) in the same `WebView`.
+  The live Storybook runs on the computer and isn't proxied. The design chat is a normal chat, so
+  it stays promptable from the phone.
 - **Fonts:** Geist and Geist Mono, under the SIL OFL (`licenses/OFL-Geist.txt`). The terminal
   screen is set like the desktop's (Geist Mono, same colors), which only has ASCII and Latin-1, so
   box drawing, blocks and arrows come from JetBrains Mono (SIL OFL,

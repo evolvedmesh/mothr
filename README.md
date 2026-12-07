@@ -53,7 +53,10 @@ bash install.sh
 **Requirements.** Linux: a glibc 2.39+ distribution (Ubuntu 24.04+, Debian 13+, Fedora 40+,
 Arch and other rolling releases), a Wayland or X11 desktop, and a working Vulkan driver (Mesa
 or NVIDIA); the installer tells you which packages to add if a library is missing. macOS: 11
-Big Sur or later.
+Big Sur or later. For the Design studio's own window (`mothr-webview`, shipped next to `mothr`
+in every download), Linux also wants WebKitGTK 4.1 (Debian/Ubuntu `libwebkit2gtk-4.1-0`, Fedora
+`webkit2gtk4.1`, Arch `webkit2gtk-4.1`) and Windows the WebView2 runtime (part of Windows 11 and
+kept current on Windows 10 through Edge). It's optional: without it, pages open in your browser.
 
 **Options.** Pass them after `bash -s --`, e.g.
 `curl -fsSL …/install.sh | bash -s -- --version 0.2.0`:
@@ -99,6 +102,23 @@ Security and click **Open Anyway** (on macOS 14 and earlier, Control-click Mothr
 install script doesn't hit this, because `curl` doesn't mark its downloads. Any Mothr in a
 folder you can write to (Applications or `~/Applications`) updates itself like one from the
 script; uninstall it by moving it to the Bin.
+
+### A server (hub only)
+
+To run agents on a Linux or macOS server, install only the hub (no GUI libraries needed):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/evolvedmesh/mothr/main/install.sh | bash -s -- --hub
+```
+
+`--service` also installs a user systemd unit (Linux) or launchd agent (macOS) that keeps it
+running; `--hub --uninstall` removes both. The hub listens on `127.0.0.1` only. Reach it from a
+Mothr desktop with Add computer → Over SSH, or run `mothr-hubd pair` for a pairing link and QR
+code (`--tailscale`, `--devtunnel`, or `--listen HOST:PORT`, which opens the server to that
+network: anyone who reaches it and has the token can run agents there; the port is used as
+given, and a port that stays busy is an error, not a different port). The phone app pairs with
+that link too, with no desktop app involved. `mothr-hubd --help` lists the commands (`start`,
+`status`, `pair`).
 
 ### Windows
 
@@ -156,27 +176,59 @@ background so they're ready to install.
 - **Interactive agents.** Permission requests appear as inline Allow / Always allow / Deny cards.
   Agent questions (`AskUserQuestion`, ACP elicitation) appear as option chips with a free-text
   "Other" field. Plan approval (`ExitPlanMode`) can switch the chat to accept-edits.
-- **Unified permission modes**: Ask, Accept edits, Auto, Plan and Allow all. Each is mapped onto
-  the agent's own modes and also enforced on Mothr's side for ACP agents. Allow all is shown
-  in red.
+- **What the agent makes opens beside the chat.** Every agent, Claude Code included, gets a
+  `present_artifact` tool from Mothr's own MCP server. Ask for a document, a README, a
+  presentation, a web page or a diagram and the agent writes it to a file and calls the tool; a
+  card appears in the chat and a panel opens on the right (once per artifact; closing it keeps
+  it closed, the card reopens it):
+  - **Documents** are Markdown, read at a comfortable width.
+  - **Slides** are Markdown with a line holding only `---` between slides (optional front
+    matter `title:`; `<!-- notes -->` are speaker notes). They show as paged 16:9 slides with
+    previous and next buttons, a thumbnail strip and the arrow keys.
+  - **Web pages** show as a picture when Chromium, Chrome or Edge is installed, and "Open page"
+    shows the live page in a window of its own (`mothr-webview`, or the system browser).
+  - **Pictures** (PNG, JPEG, SVG…) show as they are.
+  - The panel follows the file while the agent changes it, and keeps a copy each time the agent
+    shows it again with other content: pick an earlier **version** in the header.
+  - **Export** (the panel's menu and the card's): documents as PDF, Word, HTML or Markdown (or
+    copy it); slides as PDF, PowerPoint, an HTML slideshow or Markdown; web pages as the file
+    or, with a Chromium-family browser installed, PDF. No tool is needed for the rest: the
+    files are written by Mothr (`mothr-artifacts`). Pictures aren't carried into PDF, Word and
+    PowerPoint files yet, only their alt text.
+  - The web client shows the same card and panel (a full-screen sheet on narrow screens; web
+    pages run in a sandboxed frame), and the phone app opens artifacts full screen and shares
+    an export through the Android share sheet.
+- **Each agent's own permission modes**, under its own names, and nothing else: Claude Code
+  has Manual, Accept edits, Plan, Auto and Bypass Permissions; Copilot has Agent, Plan, Assisted,
+  Allow All and Autopilot; Codex has Read Only, Default and Full Access; OpenCode has Build and
+  Plan; Hermes has Default, Accept Edits and Don't Ask. The agent enforces its own mode; where an
+  ACP agent doesn't report one, Mothr's policy stands in. Modes that approve everything are shown
+  in red. A chat from before this (or a remote client) that names a mode its agent lacks gets the
+  nearest one it has.
 - **Orchestrator chats and subagents.** When an agent spawns subagents (Claude Code's
   Agent/Task tool), the chat is marked as an orchestrator:
-  - the sidebar shows a running/total pill, with each subagent nested beneath it
+  - the sidebar shows a running/total pill; the subagents themselves are not listed there
   - the chat header shows one chip with how many subagents run, finished and wait for you;
     clicking it replaces the transcript with a map: the orchestrator on the left, its
-    subagents as cards on a canvas you drag around (or scroll). Waiting agents come first,
-    then running ones, then finished ones, folded to a title until you unfold them. A card
+    subagents as cards in columns on a canvas. Drag the canvas or scroll to move around;
+    Ctrl+scroll (Cmd on macOS) or a pinch zooms around the pointer, and the buttons in the
+    corner (or `+`, `-`, `0`) zoom, reset to 100% and fit the whole map to the view. Waiting
+    agents come first, then running ones, then finished ones, folded to a title until you
+    unfold them. A card
     shows the agent's type, its task, its latest message, what it is waiting for, its tools
     and tokens, and has Stop and Open chat
   - every subagent opens as a normal chat with its own transcript; there you can approve its
     tool requests, answer its questions, or stop it
 - **Working with messages**:
-  - **Copy:** any message, from the hover actions.
+  - **Copy:** any message, from the hover actions (its Markdown source), and every fenced code
+    block or command output, from the button in its corner. The web client and the phone app
+    have the same buttons; on the phone, holding a message copies it too.
   - **Edit & resend** (Claude Code): edit a message you sent. Mothr reverts the agent's file
     changes back to that point (Claude's file checkpoints), rewinds the conversation with a
     truncating resume, and sends the new text.
   - **Queue:** messages sent while the agent is busy wait in a visible queue and send
-    themselves when the turn ends. Each queued item has "Send now" and remove.
+    themselves when the turn ends. Each queued item has "Send now" and remove. The web client and
+    the phone app show the same queue, with Steer and Send now beside Send while the agent works.
   - **Keys:** Enter steers a running turn, Alt+Enter stops the
     turn and sends now, Ctrl+Shift+Enter queues, Shift+Enter inserts a newline.
   - **Drafts:** text typed in a new-chat box shows up under *Drafts* in the sidebar, so you can
@@ -186,7 +238,10 @@ background so they're ready to install.
     the same drafts.
   - **Prompt editor:** once you start typing a new chat, *Editor* (Ctrl+Shift+E) opens the
     prompt full screen as Markdown, with a live preview beside it (Split) or instead of it.
-    Ctrl+Enter sends, Esc goes back to the box.
+    Ctrl+Enter sends, Esc goes back to the box. The composer of any chat has it too, with the
+    same text and attachments: while the agent works, Ctrl+Enter steers (or queues, where the
+    agent can't steer), Ctrl+Shift+Enter queues and Alt+Enter sends now. The web client's
+    expand button and the phone's expand button open the same kind of full-screen editor.
   - **Steer:** Claude Code takes the message into the running turn and reads it at its next
     step. ACP agents (Copilot, Codex, OpenCode, Hermes) have no mid-turn input, so Mothr waits
     until no tool call is running, pauses the turn and sends the message in the same breath: the
@@ -218,6 +273,41 @@ background so they're ready to install.
   `+N repos` button in the chat's header. Claude Code gets them as `--add-dir` folders (a
   running chat restarts on the same conversation to pick up a change); other agents are told
   about them with the next message.
+- **A git worktree per chat.** Two agents on one repo edit the same files. In a git repo, the
+  chip beside the permission mode in the new-chat box picks *This checkout* or *New worktree*
+  (and which branch it starts from, the repo's current one by default). A worktree chat gets a
+  new branch `mothr/<words of the first message>` (a number is added when that's taken) and its
+  own folder under Mothr's data folder (`<data>/worktrees/<repo>-<hash>/<name>`), so the repo
+  stays clean. It is made in the background ("Creating worktree…"), then every agent starts in
+  it: the chat's terminal, Changes panel and git graph work there too. Ignored files the repo
+  needs (`.env` …) are copied over when listed in a `.worktreeinclude` file at the repo root, one
+  gitignore-style pattern per line (ignored folders that aren't listed aren't searched). The
+  branch shows quietly in the sidebar row and the chat header; the chat's menu can open or copy
+  the worktree's path and remove it. Deleting a chat asks whether its worktree goes too, warns
+  about uncommitted files and commits that exist nowhere else, and keeps the branch unless you
+  tick *Also delete the branch*; nothing is removed without that yes. Worktrees whose folder
+  vanished are pruned at startup. Settings → *Worktree for each chat* makes it the default for
+  the desktop's new-chat box (the box remembers your last pick); the web client and the phone
+  remember the choice per repo. Branches keep the name they were made with when a chat is
+  retitled.
+- **From a chat to a merged pull request.** A chat in a git repo has a pull request button in
+  its header (and a chip, `#12 open` with a dot for its checks, once it has one). Its panel walks
+  the steps: *Commit…* (lists the files changed in the chat's checkout with a checkbox each, all
+  ticked, and commits only the ticked ones; *Write message* has a small Claude model draft it
+  from the diff, so it needs Claude Code installed), *Start a branch…*
+  when the chat is on the repo's main branch, *Push* (`git push -u origin <branch>`) and *Create
+  pull request…* (title and description drafted from the commits and diff, or from
+  `.github/pull_request_template.md`; the base branch defaults to where a worktree chat started
+  or the repo's main branch; a draft switch). The chat keeps its pull request. While a chat with an
+  open one is running or on screen, Mothr reads its checks, review decision and review comments
+  through `gh` every 20 to 60 seconds. *Fix failing checks* sends the agent the failing checks and the
+  end of their logs, and *Send to the agent* sends the ticked review comments (file, line, text),
+  each as a normal message from you (queued while the agent works); nothing is ever sent on its
+  own. *Merge…* offers squash, merge commit or rebase, only what the repo allows, and asks first;
+  after a merge the panel offers to remove the worktree, or to switch the checkout back to the
+  base branch. Everything needs `gh` signed in (the panel shows the sign-in help otherwise);
+  the web client and the phone have the same panel (the phone lists the files with checkboxes
+  too; the web client's commit form commits everything).
 - **Resume any agent's chats.** "Resume a chat" under the new-chat box (`Ctrl+Shift+R`)
   lists the conversations every installed agent keeps on its own, newest first, with search
   and an agent filter. They include ones started in the agent's CLI, another app, or a Mothr
@@ -298,8 +388,9 @@ background so they're ready to install.
   above the footer, and the footer holds your limits, Mothr Remote, light/dark and Settings. Collapsed (Ctrl+B) it's a rail of the same
   controls.
 - **Saved preferences**:
-  - one app-wide default permission mode for every agent (an agent that lacks that mode falls
-    back to its closest equivalent)
+  - the permission mode new chats start in, per agent (Settings → Defaults); optionally,
+    remember the last mode you chose for each agent and start there (modes that approve
+    everything aren't remembered). The web client and phone start in the same mode.
   - optionally, remember the last agent and model you used and start new chats with them
     (Settings → Defaults)
 - **Workspaces.** Groups of chats you switch between, like a browser's spaces. Each keeps its
@@ -328,6 +419,37 @@ background so they're ready to install.
     every account's windows and reset times; click to pin the card open.
 - **Claude Remote Control.** A per-chat toggle that hands the session to claude.ai / the Claude
   app.
+- **Chats keep running when you close Mothr.** The chats, their agents, the terminals and the
+  Remote server live in a small background process (`mothr-hubd`) that the app starts and
+  connects to. Quit or close the window and the chats carry on (a notification says how many);
+  open Mothr again and it picks them up live, with the whole transcript. A **paired phone keeps
+  working while the desktop is closed**. The hub exits by itself a few minutes after the last
+  chat is done, when no app is connected and Remote is off. Settings → Background hub has
+  "Keep chats running after Mothr closes" (turn it off and quitting stops everything, as closing
+  an app does), the hub's start time and work, **Stop background chats** and **Restart hub**. Its
+  log is `hub.log` in the data folder. One hub runs per `MOTHR_HOME`. On Linux with a systemd user
+  manager the hub runs as its own user unit (`mothr-hubd-<id>`), so closing the app, or stopping
+  the scope your launcher put it in, leaves it alone.
+- **Run chats on another computer.** The window stays here; the agents run on a dev box, a
+  server or a VM. Open the computer switcher in the sidebar's footer, choose **Add computer…**
+  and pick one of two ways:
+  - **Over SSH.** A host from `~/.ssh/config` or `user@host`. Mothr runs your system `ssh` (your
+    keys and agent, never a password prompt), puts `mothr-hubd` there if it isn't (this desktop's
+    own copy for the same kind of system, otherwise the release's hub-only download, checked
+    against `SHA256SUMS`), starts it, forwards its loopback port and reconnects when the link
+    drops. Linux (x86-64) and macOS (Apple silicon) computers.
+  - **A pairing link,** the one `mothr-hubd pair` prints on the other computer (or Settings →
+    Remote of another Mothr app), for Tailscale, your network or a Dev Tunnel.
+
+  Each computer has its own sidebar, new-chat box, repos, skills, usage, terminals and settings;
+  the switcher shows who is online, what went wrong, and how many chats need you on the others,
+  and toasts from every computer arrive wherever you are. Chats of another computer come as
+  outlines and their transcripts page in as you open and scroll them, so a big hub doesn't ship
+  everything at connect. The git graph, the Changes panel, pictures and attachments work on the
+  other computer's repos and files through the hub. "Open folder" and the like are disabled for
+  another computer, whose folders aren't on this disk. Saved computers live in the desktop's
+  settings (no secret there); a pairing link's token is kept in `computer-tokens.json` in the
+  data folder (mode 0600, the app has no keyring).
 - **Mothr Remote.** Controls the whole app from a phone or another computer. It's a
   token-protected web client (installable as a PWA) with live streaming, approvals, answers,
   new chats and each chat's terminal (your shell on the computer, in the chat's repo). It can
@@ -337,16 +459,46 @@ background so they're ready to install.
   released for Android (the iOS app builds from source on a Mac). It stays connected in the background and sends a notification when an agent needs a
   permission or an answer. Allow, Deny or an answer can be tapped right on the notification.
 - **Review agent changes.** Every file edit shows as a real line diff with syntax highlighting.
-  The **Changes** panel (the `+N −M` button in a chat's header) lists all of a chat's edits,
-  including its subagents', in unified or split view.
-  - When the permission mode asks before editing (**Ask**), the edit appears as a review card:
+  The **Changes** panel (the diff button in a chat's header) lists the chat's changes in unified
+  or split view:
+  - A chat in its own **worktree** shows every file git says differs from where its branch
+    started: edits made by scripts, formatters, code generators and shell commands, not only
+    the agent's edit tool; committed work on the branch; staged and unstaged edits; and new
+    files (ignored files stay out). Renames, deletions and mode changes are shown; binary files
+    say "binary" and aren't dumped; very large files are cut or left out. Each file says
+    whether the agent's edit tool touched it ("Agent edit") or something else did ("Other").
+    It re-reads the checkout when a turn or a tool call ends and when files in the worktree
+    change.
+  - A chat on the **main checkout** shows the agent's edits, with a switch to **All changes**
+    (the checkout against its last commit, untracked files included), which may hold your own
+    work too.
+  - Edits still waiting for your decision stay at the top with Accept and Reject; they aren't
+    on disk yet. The web client and the phone have a read-only Changes view (file, `+N −M`,
+    tap for the patch) fed by the same git data, fetched on demand.
+  - When the permission mode asks before editing (Claude Code's **Manual**), the edit appears as a review card:
     nothing is written until you **Accept** it, and **Reject** tells the agent no.
     **Accept all edits** switches Claude Code to Accept edits for the rest of the chat.
-  - In modes that write without asking (**Accept edits**, **Auto**, **Allow all**), changes are
-    shown as already applied.
-- **Design.** A page of its own in the sidebar, holding every design system your agents have
-  made. Agents write a design system and mockup screens as JSON in `mothr-design/`, and Mothr
-  renders them natively and live. Open one to browse it like a storybook:
+  - In modes that write without asking (such as Claude Code's **Accept edits**, **Auto** and
+    **Bypass Permissions**), changes are shown as already applied.
+- **Design.** A page of its own in the sidebar, holding every design your agents have made. A
+  design is made in one of two ways:
+  - **Claude Design** (Claude Code's default, from its `/design` command): Claude publishes the
+    design as an artifact on claude.ai. Mothr captures the claude.ai links from the chat, lists
+    them in the design's pane and shows them in its web window beside the chat, so you ask for
+    changes while you look. Sign in to Claude once in that window; it keeps you signed in. A Claude
+    Code without `/design` falls back to Mothr design files, with a notice. Claude pages that
+    show up in any Claude chat are cards that open the same way.
+  - **Mothr design files** (every other agent, and Claude if you choose it in Settings → Defaults →
+    Design with Claude, or with the chip in the Design prompt box): the agent writes a design
+    system and mockup screens as JSON in `mothr-design/`, and Mothr renders them natively and
+    live. **Live** (next to Canvas) runs a Storybook generated from those files, which updates as
+    the agent saves, in the web window, plus a one-page live preview that needs no Node. The first
+    run installs Storybook once (about a minute, needs npm or Bun and a network). A repo that
+    already has a `.storybook/` also offers **Project Storybook**. The JSON stays the source of
+    truth so tokens, components and screens can't drift apart; the Storybook, HTML export and
+    canvas are all rendered from it.
+
+  Open a Mothr-files design to browse it like a storybook:
   - an overview, then color, type, spacing, radius and shadow tokens
   - each component with its variants, preview backgrounds and JSON source
   - device screens that fit the window, with zoom
@@ -386,6 +538,7 @@ background so they're ready to install.
 | `Ctrl+P` / `Ctrl+K`     | Find repo               |
 | `Ctrl+B`                | Toggle sidebar          |
 | `Ctrl+L`                | Focus composer          |
+| `Ctrl+Shift+E`          | Full-screen prompt editor (new chat or chat composer) |
 | `Ctrl+,`                | Settings                |
 | `Ctrl+\`                | Open a chat beside this one (chat switcher) |
 | `Ctrl+]` / `Ctrl+[`     | Next / previous pane (`⌘⌥]` / `⌘⌥[` on macOS) |
@@ -415,9 +568,15 @@ crates/
   mothr-skills     skill library: installs from GitHub, git, links and folders; skills.sh search
   mothr-terminal   terminals beside chats: the user's shell on a pty (alacritty_terminal), shared
                    by the desktop view and remote clients
-  mothr-remote     axum server + embedded web client, tunnels, QR
-  mothr-client     remote-API client shared with the mobile app (UniFFI)
+  mothr-remote     axum server + embedded web client, tunnels, QR; the hub's own endpoint for
+                   the desktop app
+  mothr-hubd       the background hub: `mothr-hubd` runs the hub and the remote server in a
+                   process of its own (no GPU or display libraries needed)
+  mothr-client     remote-API client shared with the mobile app (UniFFI); `local` is the
+                   desktop app's link to the background hub
   mothr-update     updates: newest GitHub release, checksum-verified downloads, install layouts
+  mothr-artifacts  what agents make: slide format, Markdown to PDF / Word / PowerPoint / HTML
+  mothr-webview    `mothr-webview`: one page in a window of its own (wry; `--features window`)
 mothr-design/      Mothr's own design system, written in its Design format
 install.sh         the Linux and macOS installer (see Install)
 scripts/           release helpers (set-version.sh)
@@ -450,20 +609,30 @@ bun run lint                   # clippy -D warnings + mobile lint
 ```
 
 Plain Cargo works too: `cargo run --release` builds and launches `mothr`, and
-`cargo test --workspace` runs the Rust tests. The mobile app's own build steps are in
+`cargo test --workspace` runs the Rust tests. The app starts the background hub from the program
+next to it, `mothr-hubd`: a debug `cargo run` builds that too before it connects (set
+`MOTHR_HUB_NO_BUILD=1` to skip, or `MOTHR_HUBD=<path>` to use another), and a release build
+needs `cargo build --release -p mothr-app -p mothr-hubd`. The mobile app's own build steps are in
 [apps/mobile/README.md](apps/mobile/README.md).
 
 Linux needs Rust (stable) and GPUI's system libraries. On Ubuntu/Debian:
 
 ```sh
 sudo apt install clang pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-  libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libvulkan-dev
+  libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libvulkan-dev \
+  libgtk-3-dev libwebkit2gtk-4.1-dev
 ```
+
+The last two are for `mothr-webview`, the helper that shows a page in a window of its own
+(WebKitGTK on Linux, WebView2 on Windows, WKWebView on macOS). It is built apart from the app:
+`cargo build --release -p mothr-webview --features window`, and Mothr looks for it next to its
+own executable (or at `MOTHR_WEBVIEW`). Every release ships it that way; without it Mothr opens
+pages in the system browser, so skip it if you don't need the window.
 
 Windows builds natively with the stable MSVC toolchain (Visual Studio Build Tools with the
 Windows SDK, whose `fxc.exe` compiles GPUI's shaders in release builds):
 `cargo build --release -p mothr-app`. `.cargo/config.toml` links the C runtime statically.
-From Linux, `cargo xwin build --target x86_64-pc-windows-msvc -p mothr-app`
+The helper needs the WebView2 runtime when it runs. From Linux, `cargo xwin build --target x86_64-pc-windows-msvc -p mothr-app`
 ([cargo-xwin](https://github.com/rust-cross/cargo-xwin)) cross-compiles a debug build, which is
 enough to type-check and to try under Wine; release builds need a Windows host for the shaders.
 The installer is built from `apps/desktop/windows/mothr.iss` with Inno Setup:
@@ -473,7 +642,7 @@ The `release` agent skill has the Wine recipe and its gaps.
 macOS builds with Xcode (its `metal` tool compiles GPUI's shaders) and stable Rust:
 `cargo build --release -p mothr-app`. Releases are built for Apple silicon only; an Intel build
 (`--target x86_64-apple-darwin`) still compiles from source. `apps/desktop/macos/bundle.sh <x.y.z> <arm64|x64> <binary>` wraps the binary
-into `Mothr.app`, the release tarball and the disk image.
+into `Mothr.app`, the release tarball and the disk image; set `WEBVIEW_BINARY=<mothr-webview binary>` to put the helper in the bundle too.
 
 ### Releases
 
@@ -501,11 +670,18 @@ The workflows' headers list the secrets they need; the `release` skill has the d
 
 ### Developer hooks
 
-- `MOTHR_HOME=<dir>`: isolated config and data.
+- `MOTHR_HOME=<dir>`: isolated config and data, and its own background hub. The hub outlives the
+  app: stop it with Settings → Background hub → Restart hub, `kill $(sed -n 's/.*"pid": *\([0-9]*\).*/\1/p' <dir>/data/hub.json)`,
+  or leave it to exit when idle. `MOTHR_HUB_IDLE_SECS=<n>` changes how long that takes,
+  `MOTHR_HUB_LOG=stderr` runs `mothr-hubd` logging to the terminal.
+- `MOTHR_DEV_COMPUTER=<name>`: put that saved computer on screen once it connects.
+  `MOTHR_OPEN=computers|add-computer|chat|chatgraph` opens the switcher, the Add computer form,
+  the newest chat, or the newest chat with its git graph.
+- `MOTHR_DEV_QUIT_MS=<n>`: quit the app after `n` ms, as Ctrl+Q does (to try what quitting leaves running).
 - `MOTHR_DEV_ACTIONS=open`: start the GitHub Actions popovers open (for screenshots).
 - `MOTHR_DEV_GRAPH=select|cleanup|switch:<branch>`: the git graph selects a commit and its first
   file, shows what Clean up would offer, or switches branch as a double-click does, when it opens (`MOTHR_OPEN=graph`, or `project:<path>:@graph`).
-- `MOTHR_OPEN=settings|remote|picker|resume|terminal|usage|latest|changes|designs|design|subagent|projects|workspaces|skills|agents|split|switcher|detach|graph|branchgate`:
+- `MOTHR_OPEN=settings|remote|picker|resume|terminal|usage|latest|changes|designs|design|subagent|projects|workspaces|skills|agents[:<count>]|split|switcher|detach|graph|branchgate`:
   open a view at startup (`MOTHR_OPEN_DELAY_MS` delays it). `resume:<agent id>:<session id>`
   resumes that past chat. `changes` opens the newest chat's Changes
   panel; `design` opens the newest design. `project:<path>[:<file>[:full]]` opens a repo, a
@@ -513,14 +689,20 @@ The workflows' headers list the secrets they need; the `release` skill has the d
   opens Discover on the Skills page, browsing a popular repo; `skills:search:<query>` searches.
 - `MOTHR_DESIGN_PAGE=overview|color|type|space|elevation|component:<n>|screen:<n>`: the page a
   design opens on. `MOTHR_DESIGN_EXPORT=menu|html|storybook` opens the export menu or exports.
+- `MOTHR_OPEN=artifact:<document|slides|html|image>:<path>`: a chat whose agent made that file,
+  with the Artifact panel open on it. `MOTHR_DEV_SLIDE=<n>` starts a deck on slide n.
+  `MOTHR_WEBVIEW=<path>` names the `mothr-webview` helper (otherwise the one next to `mothr`).
+- `cargo run -p mothr-artifacts --example export -- <document|slides|html> <file> <source|html|pdf|docx|pptx> <out>`:
+  export a file without the app.
 - `MOTHR_DEV_REVIEW=accept|reject`: answer the first waiting edits from the Changes panel.
-  `MOTHR_DIFF_MODE=split` starts the panel in split view.
+  `MOTHR_DIFF_MODE=split` starts the panel in split view, `MOTHR_DEV_CHANGES=all` on "All
+  changes" for a chat on the main checkout.
 - `MOTHR_TRACE=<file>`: append every agent's raw protocol lines (Claude Code and ACP) to a file.
 - `MOTHR_PREFILL=<text>`: type text into the open chat's composer at startup.
-  `MOTHR_OPEN=editor` then opens it in the prompt editor (`MOTHR_EDITOR_LAYOUT=split|preview`),
+  `MOTHR_OPEN=editor` then opens it in the prompt editor (of the open chat, or the new chat) (`MOTHR_EDITOR_LAYOUT=split|preview`),
   and `MOTHR_OPEN=discard` deletes it, to show the undo toast.
-- `MOTHR_DEV_PROMPT="<agent_id>|<mode>|<model>|<chat|design>|<prompt>"`: start a real chat in
-  the current directory.
+- `MOTHR_DEV_PROMPT="<agent_id>|<mode>|<model>|<chat|design|worktree>|<prompt>"`: start a real chat in
+  the current directory (`worktree`: in a worktree of it). `MOTHR_OPEN=newchat` opens the new-chat box on it.
 - `MOTHR_EXPORT_DIR=<dir>`: Design exports skip the save dialogs and write into this folder.
 - `cargo run -p mothr-app --example export_design -- <project> <out.html> [storybook-dir] [--build]`:
   export a repo's design without opening the app.
@@ -550,11 +732,20 @@ The workflows' headers list the secrets they need; the `release` skill has the d
   reads yet.
 - The ACP driver doesn't offer client-side terminals (`terminal: false`). Agents run commands
   themselves.
-- Design mode renders a JSON DSL rather than HTML/React. Exports are HTML and Storybook (static
-  mocks); export to framework code (React, SwiftUI…) is not implemented yet.
+- Design mode's Mothr-files engine renders a JSON DSL rather than HTML/React. Exports and the live
+  Storybook are static mocks; export to framework code (React, SwiftUI…) is not implemented yet.
+- The web window is a window of its own beside Mothr, not inside it (see `apps/desktop/src/webview.rs`
+  for why). Mothr places it next to its own window on X11, Windows and macOS; on Wayland the
+  compositor decides. Signing in to Claude with Google may be refused by the platform's web view;
+  use the email link.
+- The phone and web client open claude.ai pages in the browser (they need their own sign-in) and show
+  a Mothr-files design as the desktop's one-page HTML export, not the live Storybook.
 
 ## License
 
 Mothr is released under the [MIT License](LICENSE). Bundled third-party assets keep their own
 licenses: the Geist and JetBrains Mono fonts (SIL OFL), the Nerd Fonts symbols (MIT), Lucide icons (ISC) and the agent logos from Lobe Icons
-(MIT; the marks are their owners' trademarks); see the notices next to each.
+(MIT; the marks are their owners' trademarks); see the notices next to each. PDF exports embed
+Geist (SIL OFL, `apps/desktop/assets/fonts/OFL.txt`). The Rust crates the exports use
+(`pulldown-cmark`, `zip`, `flate2`, `ttf-parser`) and the web view (`wry`, `tao`) are MIT or
+Apache-2.0.

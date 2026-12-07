@@ -3,7 +3,7 @@
 use super::kit::*;
 use super::split::DraggedChat;
 use super::tokens;
-use super::workspaces::{self as ws, KEYS_NEXT, KEYS_PREV};
+use super::workspaces as ws;
 use crate::store::Store;
 use gpui_kit::component::{
     Sizable as _,
@@ -53,9 +53,6 @@ pub enum SidebarEvent {
     DiscardDraft(DraftId),
     OpenWorkspaces,
     OpenSkills,
-    SwitchWorkspace(WorkspaceId),
-    NewWorkspace,
-    RenameWorkspace(WorkspaceId),
 }
 
 /// An unsent new-chat box, listed until it is sent or discarded.
@@ -89,8 +86,6 @@ pub struct Sidebar {
     slide: f32,
     drafts: Vec<DraftRow>,
     collapsed: std::collections::HashSet<String>,
-    /// Orchestrator chats whose subagent list is folded.
-    folded: std::collections::HashSet<SessionId>,
     _subs: Vec<Subscription>,
 }
 
@@ -106,7 +101,7 @@ impl Sidebar {
                 }
             }),
         ];
-        Self { store, search, query: String::new(), mode: GroupMode::Smart, active: None, designs_active: false, projects_active: false, workspaces_active: false, skills_active: false, shown_workspace: None, slide: 0., drafts: vec![], collapsed: Default::default(), folded: Default::default(), _subs: subs }
+        Self { store, search, query: String::new(), mode: GroupMode::Smart, active: None, designs_active: false, projects_active: false, workspaces_active: false, skills_active: false, shown_workspace: None, slide: 0., drafts: vec![], collapsed: Default::default(), _subs: subs }
     }
 
     pub fn set_active(&mut self, id: Option<SessionId>, designs: bool, projects: bool, workspaces: bool, skills: bool, cx: &mut Context<Self>) {
@@ -304,116 +299,6 @@ impl Sidebar {
             .when(count > 0, |d| d.child(div().text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child(count.to_string())))
     }
 
-    /// The workspace switcher along the bottom: the open workspace's name (opens the overview)
-    /// and one dot per workspace, Zen-style.
-    fn render_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let pal = tokens::p(cx);
-        let store = self.store.read(cx);
-        let dots = ws::dots(store);
-        let current = store.active_workspace().cloned();
-        let full = store.workspaces.len() >= MAX_WORKSPACES;
-        let can_delete = store.workspaces.len() > 1;
-        let store_e = self.store.clone();
-        let mut row = h_flex().flex_none().gap(sz(1.)).items_center();
-        for d in dots {
-            let id = d.id;
-            let tip = d.tooltip();
-            let store = store_e.clone();
-            row = row.child(
-                div()
-                    .id(ElementId::Name(format!("ws-dot-{id}").into()))
-                    .h(sz(22.))
-                    .min_w(sz(14.))
-                    .px(sz(3.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(sz(tokens::radius::SM))
-                    .cursor_pointer()
-                    .hover(|x| x.bg(pal.surface_hover))
-                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(SidebarEvent::SwitchWorkspace(id))))
-                    .child(ws::dot_mark(&d, &pal, false))
-                    .context_menu({
-                        let weak = cx.entity().downgrade();
-                        move |menu, _, _| {
-                            let (w1, w2) = (weak.clone(), weak.clone());
-                            let store = store.clone();
-                            menu.item(PopupMenuItem::new("Rename").icon(icon("pencil")).on_click(move |_, _, cx| {
-                                if let Some(sb) = w1.upgrade() {
-                                    sb.update(cx, |_, cx| cx.emit(SidebarEvent::RenameWorkspace(id)));
-                                }
-                            }))
-                            .item(PopupMenuItem::new("All workspaces").icon(icon("layers")).on_click(move |_, _, cx| {
-                                if let Some(sb) = w2.upgrade() {
-                                    sb.update(cx, |_, cx| cx.emit(SidebarEvent::OpenWorkspaces));
-                                }
-                            }))
-                            .separator()
-                            .item(PopupMenuItem::new("Delete").icon(icon("trash")).disabled(!can_delete).on_click(move |_, window, cx| {
-                                store.update(cx, |s, cx| {
-                                    s.dispatch(AppCommand::DeleteWorkspace { id }, window, cx);
-                                });
-                            }))
-                        }
-                    }),
-            );
-        }
-        let name = current.as_ref().map(|w| w.name.clone()).unwrap_or_default();
-        let ws_icon = current.as_ref().map(ws::workspace_icon).unwrap_or("layers");
-        h_flex()
-            .flex_none()
-            .h(sz(38.))
-            .px(sz(10.))
-            .gap(sz(4.))
-            .items_center()
-            .border_t_1()
-            .border_color(pal.border)
-            .child(
-                h_flex()
-                    .id("ws-current")
-                    .flex_1()
-                    .min_w_0()
-                    .h(sz(26.))
-                    .px(sz(6.))
-                    .gap(sz(7.))
-                    .items_center()
-                    .rounded(sz(tokens::radius::SM))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(pal.surface_hover.opacity(0.6)))
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(format!("All workspaces  ({})", ws::KEYS_OVERVIEW)).build(window, cx)
-                    })
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::OpenWorkspaces)))
-                    .child(icon(ws_icon).size(sz(13.)).text_color(pal.text_muted))
-                    .child(div().min_w_0().truncate().text_size(sz(tokens::text::SM)).font_weight(FontWeight::MEDIUM).text_color(pal.text_muted).child(name)),
-            )
-            .child(
-                div()
-                    .id("ws-dots")
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(format!("Switch workspace  ({KEYS_PREV} / {KEYS_NEXT})")).build(window, cx)
-                    })
-                    .child(row),
-            )
-            .when(!full, |d| {
-                d.child(
-                    div()
-                        .id("ws-add")
-                        .size(sz(22.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(sz(tokens::radius::SM))
-                        .cursor_pointer()
-                        .hover(|x| x.bg(pal.surface_hover))
-                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("New workspace").build(window, cx))
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewWorkspace)))
-                        .child(icon("plus").size(sz(13.)).text_color(pal.text_faint)),
-                )
-            })
-    }
-
     fn groups(&self, store: &Store) -> Vec<(String, Vec<SessionMeta>)> {
         let q = self.query.to_lowercase();
         let workspace = store.active_workspace_id();
@@ -508,7 +393,6 @@ impl Sidebar {
         let pal = tokens::p(cx);
         let (sub_running, sub_total, sub_needs) = counts;
         let orchestrator = sub_total > 0;
-        let folded = self.folded.contains(&m.id);
         let id = m.id;
         let active = self.active == Some(id);
         let store = self.store.clone();
@@ -523,11 +407,15 @@ impl Sidebar {
             "Waiting for you".into()
         } else if sub_running > 0 {
             format!("Orchestrating {sub_running} subagent{}", if sub_running == 1 { "" } else { "s" }).into()
+        } else if m.worktree.as_ref().is_some_and(|w| w.creating) {
+            "Creating worktree…".into()
         } else if working {
             "Working…".into()
         } else {
             format!("{} · {}", m.projects_label(), relative_time(m.updated_at)).into()
         };
+        // A chat in its own worktree says which branch, quietly, before where it is from.
+        let branch = super::worktree::live(m).map(|w| super::worktree::short_branch(&w.branch).to_string());
         h_flex()
             .id(ElementId::Name(format!("row-{id}").into()))
             .relative()
@@ -576,15 +464,19 @@ impl Sidebar {
                             .child(title),
                     )
                     .child(
-                        div()
+                        h_flex()
+                            .min_w_0()
+                            .gap(sz(4.))
+                            .items_center()
                             .text_size(sz(tokens::text::XS))
-                            .truncate()
                             .text_color(if needs { pal.warning } else if working { pal.brand } else { pal.text_faint })
-                            .child(sub),
+                            .when_some(branch.filter(|_| !needs && !working), |d, b| {
+                                d.child(icon("git-fork").size(sz(10.)).flex_none()).child(div().max_w(sz(96.)).flex_none().truncate().child(b)).child(div().flex_none().child("·"))
+                            })
+                            .child(div().min_w_0().truncate().child(sub)),
                     ),
             )
             .when(orchestrator, |d| {
-                let id2 = id;
                 d.child(
                     h_flex()
                         .id(ElementId::Name(format!("orch-{id}").into()))
@@ -599,16 +491,8 @@ impl Sidebar {
                         .tooltip(move |window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(format!("Orchestrator · {sub_running} of {sub_total} subagents running")).build(window, cx)
                         })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            if !this.folded.remove(&id2) {
-                                this.folded.insert(id2);
-                            }
-                            cx.notify();
-                        }))
                         .child(icon("network").size(sz(11.)))
-                        .child(if sub_running > 0 { format!("{sub_running}/{sub_total}") } else { sub_total.to_string() })
-                        .child(icon(if folded { "chevron-right" } else { "chevron-down" }).size(sz(10.))),
+                        .child(if sub_running > 0 { format!("{sub_running}/{sub_total}") } else { sub_total.to_string() }),
                 )
             })
             .when(m.unread && !active, |d| d.child(div().size(sz(6.)).rounded_full().bg(pal.brand)))
@@ -654,67 +538,7 @@ impl Sidebar {
                     });
                 }))
                 .separator()
-                .item(PopupMenuItem::new("Delete").icon(icon("delete")).on_click(move |_, window, cx| {
-                    s3.update(cx, |s, cx| {
-                        s.dispatch(AppCommand::Delete { id }, window, cx);
-                    });
-                }))
-            })
-    }
-}
-
-impl Sidebar {
-    fn render_child(&self, m: &SessionMeta, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let pal = tokens::p(cx);
-        let id = m.id;
-        let active = self.active == Some(id);
-        let needs = m.status == SessionStatus::NeedsInput;
-        let info = m.subagent.clone().unwrap_or_default();
-        let detail = if needs {
-            "Needs you".to_string()
-        } else if m.status.is_live() {
-            match &info.last_tool {
-                Some(t) => format!("{} · {} tools · {}", t, info.tool_uses, format_tokens(info.tokens)),
-                None => "Starting…".to_string(),
-            }
-        } else {
-            format!("{} · {} tools", m.status.label(), info.tool_uses)
-        };
-        h_flex()
-            .id(ElementId::Name(format!("child-{id}").into()))
-            .relative()
-            .ml(sz(30.))
-            .mr_2()
-            .pl(sz(12.))
-            .pr_2()
-            .py(sz(5.))
-            .gap(sz(8.))
-            .rounded(sz(tokens::radius::SM))
-            .items_center()
-            .cursor_pointer()
-            .when(active, |d| d.bg(pal.surface_hover))
-            .when(!active, |d| d.hover(|d| d.bg(pal.surface_hover.opacity(0.6))))
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(SidebarEvent::Open(id))))
-            .on_drag(DraggedChat { id, title: m.title.clone().into(), agent: m.agent }, |d, _, _, cx| cx.new(|_| d.clone()))
-            // Tree guide.
-            .child(div().absolute().left(sz(0.)).top(sz(0.)).bottom(sz(0.)).w(sz(1.)).bg(pal.border_strong))
-            .child(div().absolute().left(sz(0.)).top(sz(14.)).w(sz(8.)).h(sz(1.)).bg(pal.border_strong))
-            .child(status_dot(ElementId::Name(format!("cdot-{id}").into()), &m.status, cx))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().text_size(sz(tokens::text::SM)).truncate().text_color(if active { pal.text } else { pal.text_muted }).child(m.title.clone()))
-                    .child(
-                        div()
-                            .text_size(sz(11.))
-                            .truncate()
-                            .text_color(if needs { pal.warning } else { pal.text_faint })
-                            .child(detail),
-                    ),
-            )
-            .when_some(info.agent_type.clone(), |d, t| {
-                d.child(div().text_size(sz(10.5)).px(sz(5.)).rounded(sz(4.)).bg(pal.surface_hover).text_color(pal.text_faint).child(t))
+                .item(PopupMenuItem::new("Delete").icon(icon("delete")).on_click(move |_, window, cx| super::worktree::delete_chat(&s3, id, window, cx)))
             })
     }
 }
@@ -805,17 +629,8 @@ impl Render for Sidebar {
             );
             if !collapsed {
                 for m in &metas {
-                    let (counts, kids) = {
-                        let st = self.store.read(cx);
-                        let kids: Vec<SessionMeta> = st.children(m.id).into_iter().map(|s| s.meta.clone()).collect();
-                        (st.subagent_counts(m.id), kids)
-                    };
+                    let counts = self.store.read(cx).subagent_counts(m.id);
                     list = list.child(self.render_row(m, counts, &others, cx));
-                    if !kids.is_empty() && !self.folded.contains(&m.id) {
-                        for k in &kids {
-                            list = list.child(self.render_child(k, cx));
-                        }
-                    }
                 }
             }
         }
@@ -824,7 +639,6 @@ impl Render for Sidebar {
         let projects_nav = self.render_projects_nav(cx);
         let workspaces_nav = self.render_workspaces_nav(cx);
         let skills_nav = self.render_skills_nav(cx);
-        let switcher = self.render_switcher(cx);
         let list = div().child(list).with_animation(
             ElementId::Name(format!("ws-list-{list_key}").into()),
             Animation::new(std::time::Duration::from_millis(220)).with_easing(ease_out_quint()),
@@ -959,7 +773,6 @@ impl Render for Sidebar {
                         .child(projects),
                 )
             })
-            .child(switcher)
     }
 }
 

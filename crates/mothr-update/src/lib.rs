@@ -89,6 +89,13 @@ pub fn macos_arch() -> &'static str {
     if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" }
 }
 
+/// The hub-only tarball (`mothr-hubd` and a licence, no app) for a version, a system (`linux` or
+/// `macos`) and an architecture (`x64` or `arm64`): what `install.sh --hub` installs on a server,
+/// and what a desktop puts on a computer it reaches over SSH.
+pub fn hubd_asset(version: &semver::Version, os: &str, arch: &str) -> String {
+    format!("mothr_hubd_{version}_{os}_{arch}.tar.gz")
+}
+
 /// The phone APK for a version and an Android ABI (`arm64-v8a`, `x86_64`, …).
 pub fn android_asset(version: &semver::Version, abi: &str) -> String {
     format!("mothr_{version}_android_{abi}.apk")
@@ -187,6 +194,25 @@ impl Client {
         parse_release(&bytes)
     }
 
+    /// The stable release of `version`.
+    pub async fn release(&self, version: &semver::Version) -> anyhow::Result<Release> {
+        let res = self
+            .http
+            .get(format!("{}/releases/tags/v{version}", self.api))
+            .header("Accept", "application/vnd.github+json")
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .context("couldn't reach GitHub")?;
+        match res.status().as_u16() {
+            404 => bail!("Mothr {version} has no release to download"),
+            403 | 429 => bail!("GitHub is rate limiting downloads; try again later"),
+            _ => {}
+        }
+        let bytes = res.error_for_status().context("GitHub refused the request")?.bytes().await?;
+        parse_release(&bytes)
+    }
+
     async fn get(&self, url: &str) -> anyhow::Result<Vec<u8>> {
         let res = self.http.get(url).send().await.with_context(|| format!("couldn't download {url}"))?;
         Ok(res.error_for_status()?.bytes().await?.to_vec())
@@ -263,6 +289,8 @@ mod tests {
         assert_eq!(windows_setup_asset(&v), "mothr_1.2.3_windows_x64_setup.exe");
         assert_eq!(macos_asset(&v, "arm64"), "mothr_1.2.3_macos_arm64.tar.gz");
         assert_eq!(macos_dmg_asset(&v, "arm64"), "mothr_1.2.3_macos_arm64.dmg");
+        assert_eq!(hubd_asset(&v, "linux", "x64"), "mothr_hubd_1.2.3_linux_x64.tar.gz");
+        assert_eq!(hubd_asset(&v, "macos", "arm64"), "mothr_hubd_1.2.3_macos_arm64.tar.gz");
         assert_eq!(android_asset(&v, "arm64-v8a"), "mothr_1.2.3_android_arm64-v8a.apk");
     }
 }

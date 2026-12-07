@@ -20,6 +20,8 @@ import dev.mothr.client.FileView
 import dev.mothr.client.ModelSettings
 import dev.mothr.client.MothrClient
 import dev.mothr.client.ProjectView
+import dev.mothr.client.PrDraftView
+import dev.mothr.client.PrPanelView
 import dev.mothr.client.TerminalView
 import dev.mothr.client.UsageView
 import kotlinx.coroutines.CancellationException
@@ -66,7 +68,7 @@ class Computer internal constructor(
 
     internal var loop: Job? = null
 
-    /** Requests already seen (on screen or as a notification); each notifies at most once. */
+    /** Requests already notified about; each notifies at most once. */
     internal val seen = mutableSetOf<String>()
 
     /** Requests with a notification up. */
@@ -139,6 +141,18 @@ class AppModel(private val scope: CoroutineScope) {
     var terminalFor: String? by mutableStateOf(null)
         private set
     var terminal: TerminalView? by mutableStateOf(null)
+        private set
+
+    /** The chat whose pull request sheet is open, what the desktop says about it, and the last text it drafted. */
+    var prFor: String? by mutableStateOf(null)
+        private set
+    var prPanel: PrPanelView? by mutableStateOf(null)
+        private set
+    var prDraft: PrDraftView? by mutableStateOf(null)
+        private set
+
+    /** The chat whose changes sheet is open (what git says changed in its checkout). */
+    var changesFor: String? by mutableStateOf(null)
         private set
 
     var query by mutableStateOf("")
@@ -408,6 +422,8 @@ class AppModel(private val scope: CoroutineScope) {
         }
         // Leaving the app: whatever is typed gets saved now, not after the debounce.
         flushDraft()
+        // A request that came while the app was on screen and is still open notifies now.
+        computers.forEach { c -> scope.launch { refresh(c) } }
         if (!runInBackground) {
             disconnectAll()
             paused = true
@@ -651,11 +667,13 @@ class AppModel(private val scope: CoroutineScope) {
         }
         val id = stack.lastOrNull()
         val termId = terminalFor
+        val prId = prFor
         val q = query
         val snapshot = withContext(Dispatchers.Default) {
             Snapshot(
                 c.connection(), c.chatGroups(q), c.usage(), c.agents(), c.projects(), id?.let { c.chat(it) },
                 termId?.let { c.terminal(it) }, c.takeToasts(), c.attention(), c.drafts(),
+                prId?.let { c.prPanel(it) }, prId?.let { c.prDraft(it) },
             )
         }
         if (computer.client !== c) return
@@ -669,6 +687,10 @@ class AppModel(private val scope: CoroutineScope) {
         drafts = snapshot.drafts
         if (id == stack.lastOrNull()) openChat = snapshot.chat
         if (termId != null && termId == terminalFor) terminal = snapshot.terminal
+        if (prId != null && prId == prFor) {
+            prPanel = snapshot.prPanel
+            prDraft = snapshot.prDraft
+        }
         snapshot.toasts.lastOrNull()?.let { toast = it.text }
     }
 
@@ -683,7 +705,18 @@ class AppModel(private val scope: CoroutineScope) {
         val toasts: List<dev.mothr.client.Toast>,
         val attention: List<Attention>,
         val drafts: List<DraftView>,
+        val prPanel: PrPanelView?,
+        val prDraft: PrDraftView?,
     )
+
+    /** Another paired computer has the same name as [computer] (two machines with one hostname). */
+    fun sharesName(computer: Computer): Boolean = computers.any { it !== computer && it.name.equals(computer.name, ignoreCase = true) }
+
+    /**
+     * What to call [computer] where only its name shows: with its address when [sharesName], first,
+     * since the name is the part they have in common and a long label is cut at its end.
+     */
+    fun nameOf(computer: Computer): String = if (sharesName(computer)) "${computer.address} · ${computer.name}" else computer.name
 
     private fun update(computer: Computer, conn: ConnectionInfo, items: List<Attention>) {
         computer.connection = conn
@@ -705,8 +738,9 @@ class AppModel(private val scope: CoroutineScope) {
         val onScreen = foreground && computer === current
         val keys = items.mapTo(HashSet()) { it.key }
         for (a in items) {
-            if (computer.seen.add(a.key) && !onScreen) {
-                val source = NotificationSource(computer.id, computer.name.takeIf { computers.size > 1 })
+            // A request on screen is not "seen": if it is still open when the app goes away, it notifies then.
+            if (!onScreen && computer.seen.add(a.key)) {
+                val source = NotificationSource(computer.id, nameOf(computer).takeIf { computers.size > 1 })
                 background.show(a.copy(key = computer.notificationKey(a.key)), source)
                 computer.shown += a.key
             }
@@ -782,6 +816,44 @@ class AppModel(private val scope: CoroutineScope) {
         stack = stack.dropLast(1)
         openChat = stack.lastOrNull()?.let { client?.chat(it) }
     }
+
+    // Pull request: the desktop commits, pushes, opens and merges; the phone asks and shows.
+
+    /** Open the pull request sheet of a chat and have the desktop read it now. */
+    fun showPr(chatId: String) {
+        prFor = chatId
+        prPanel = client?.prPanel(chatId)
+        prDraft = client?.prDraft(chatId)
+        act { refreshPr(chatId) }
+    }
+
+    fun hidePr() {
+        prFor = null
+        prPanel = null
+    }
+
+    // Changes: the files git says differ in a chat's checkout, read on demand.
+
+    fun showChanges(chatId: String) {
+        changesFor = chatId
+    }
+
+    fun hideChanges() {
+        changesFor = null
+    }
+
+    suspend fun chatChanges(chatId: String): Result<dev.mothr.client.ChangesView> = load { chatChanges(chatId) }
+
+    /** The files a commit would take: what isn't committed, even in a worktree. */
+    suspend fun uncommittedChanges(chatId: String): Result<dev.mothr.client.ChangesView> = load { chatUncommitted(chatId) }
+
+    suspend fun changePatch(chatId: String, path: String): Result<dev.mothr.client.PatchView> = load { chatChangePatch(chatId, path) }
+
+    /** What removing the chat's worktree would lose, as a sentence; empty when nothing would be lost. */
+    suspend fun worktreeRisk(chatId: String): Result<String> = load { worktreeRisk(chatId) }
+
+    /** Remove the chat's worktree folder, and its branch too with [deleteBranch]. */
+    fun removeWorktree(chatId: String, deleteBranch: Boolean, force: Boolean) = act { removeWorktree(chatId, deleteBranch, force) }
 
     /** Run a client command off the main thread; failures become a toast. */
     fun act(onDone: (() -> Unit)? = null, block: MothrClient.() -> Unit) {
@@ -892,6 +964,35 @@ class AppModel(private val scope: CoroutineScope) {
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * What the agent made in a chat: the file itself, or an export of it ([format] one of the
+     * ids the card lists). Null, with a message in [toast], when the computer can't give it.
+     */
+    suspend fun artifactFile(chatId: String, entryId: String, format: String?, version: UInt?): dev.mothr.client.ArtifactFile? {
+        val c = client ?: return null
+        return try {
+            withContext(Dispatchers.IO) { c.artifact(chatId, entryId, format, version) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            toast = e.friendly()
+            null
+        }
+    }
+
+    /** A design made as Mothr design files, as one web page. Null, with a message in [toast], when the computer can't give it. */
+    suspend fun designPage(chatId: String): dev.mothr.client.ArtifactFile? {
+        val c = client ?: return null
+        return try {
+            withContext(Dispatchers.IO) { c.designPage(chatId) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            toast = e.friendly()
             null
         }
     }
@@ -1153,6 +1254,7 @@ class AppModel(private val scope: CoroutineScope) {
         context: String?,
         prompt: String,
         design: Boolean,
+        worktree: Boolean,
     ) {
         val computer = current ?: return
         if (creatingChat) return
@@ -1165,7 +1267,7 @@ class AppModel(private val scope: CoroutineScope) {
             try {
                 val id = try {
                     draftLock.withLock {
-                        withContext(Dispatchers.IO) { c.newChat(agentId, projectPath, modeId, modelId, effort, context, prompt, design, draft) }
+                        withContext(Dispatchers.IO) { c.newChat(agentId, projectPath, modeId, modelId, effort, context, prompt, design, draft, worktree) }
                     }
                 } finally {
                     creatingChat = false
@@ -1178,7 +1280,6 @@ class AppModel(private val scope: CoroutineScope) {
                     }
                 }
                 prefs.putString(KEY_AGENT, agentId)
-                prefs.putString(KEY_MODE, modeId)
                 // Default (null) is remembered too, by dropping the key.
                 saveChoice(modelKey(agentId), modelId)
                 saveChoice(effortKey(agentId), effort)
@@ -1209,7 +1310,14 @@ class AppModel(private val scope: CoroutineScope) {
     fun lastContext(agentId: String): String? = prefs.getStringOrNull(contextKey(agentId))
 
     val lastAgent: String? get() = prefs.getStringOrNull(KEY_AGENT)
-    val lastMode: String? get() = prefs.getStringOrNull(KEY_MODE)
+
+    /** Whether new chats in the repo at [path] last asked for a worktree of their own. */
+    fun lastWorktree(path: String): Boolean = current?.let { prefs.getStringOrNull(worktreeKey(it.id, path)) == "1" } ?: false
+
+    fun rememberWorktree(path: String, on: Boolean) {
+        val id = current?.id ?: return
+        saveChoice(worktreeKey(id, path), if (on) "1" else null)
+    }
 
     /** The project last used on this computer; empty means General. */
     val lastProject: String? get() = current?.let { prefs.getStringOrNull(projectKey(it.id)) }
@@ -1223,7 +1331,6 @@ class AppModel(private val scope: CoroutineScope) {
         private const val KEY_COMPUTERS = "computers"
         private const val KEY_CURRENT = "current_computer"
         private const val KEY_AGENT = "last_agent"
-        private const val KEY_MODE = "last_mode"
         private const val KEY_BACKGROUND = "run_in_background"
         private const val KEY_THEME = "theme_mode"
         private const val KEY_COMPACT_CHATS = "compact_chats"
@@ -1235,6 +1342,7 @@ class AppModel(private val scope: CoroutineScope) {
         private fun nameKey(id: String) = "computer.$id.name"
         private fun hostKey(id: String) = "computer.$id.host"
         private fun projectKey(id: String) = "computer.$id.project"
+        private fun worktreeKey(id: String, path: String) = "computer.$id.worktree.$path"
         private fun pendingKey(id: String) = "computer.$id.drafts"
         private fun pendingKey(id: String, draft: String) = "computer.$id.draft.$draft"
         private fun modelKey(agentId: String) = "model.$agentId"

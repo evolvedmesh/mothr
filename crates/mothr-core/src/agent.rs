@@ -91,16 +91,66 @@ impl AgentKind {
         }
     }
 
-    /// Permission modes this agent can honour.
-    pub fn supported_modes(self) -> &'static [PermissionMode] {
+    /// The permission modes this agent has, under its own names, in the order it lists them.
+    /// Mothr offers exactly these and nothing else. [`PermissionMode::Ask`] is always among them
+    /// and stands for the agent's default.
+    pub fn modes(self) -> &'static [ModeSpec] {
         use PermissionMode::*;
-        match self {
-            AgentKind::ClaudeCode => &[Ask, AcceptEdits, Auto, Plan, AllowAll],
-            AgentKind::Copilot => &[Ask, Auto, Plan, AllowAll],
-            AgentKind::Codex => &[Ask, AcceptEdits, Auto, AllowAll],
-            AgentKind::OpenCode => &[Ask, Plan, AllowAll],
-            AgentKind::Hermes => &[Ask, AllowAll],
+        const fn m(mode: PermissionMode, label: &'static str, description: &'static str) -> ModeSpec {
+            ModeSpec { mode, label, description }
         }
+        match self {
+            // Claude Code's own modes (Shift+Tab, `--permission-mode`). Its "Don't Ask" mode only
+            // refuses what rules don't allow, which a chat can't use, so it isn't offered.
+            AgentKind::ClaudeCode => const { &[
+                m(Ask, "Manual", "Ask before editing files or running commands"),
+                m(AcceptEdits, "Accept edits", "Edit files without asking; ask before commands"),
+                m(Plan, "Plan", "Research and plan; no changes until you approve"),
+                m(Auto, "Auto", "A classifier approves safe actions and asks when unsure"),
+                m(AllowAll, "Bypass Permissions", "Skip every permission check"),
+            ] },
+            // Copilot's session modes (agent, plan, autopilot) and its permissions option
+            // (manual, assisted, allow all).
+            AgentKind::Copilot => const { &[
+                m(Ask, "Agent", "Ask before using tools, paths and URLs"),
+                m(Plan, "Plan", "Plan multi-step work before changing anything"),
+                m(Auto, "Assisted", "Copilot approves what it judges safe and asks otherwise"),
+                m(AllowAll, "Allow All", "Approve every tool, path and URL request"),
+                m(Autopilot, "Autopilot", "Works until the task is done without asking (experimental)"),
+            ] },
+            // Codex's approval presets.
+            AgentKind::Codex => const { &[
+                m(ReadOnly, "Read Only", "Read files; ask before editing or using the internet"),
+                m(Ask, "Default", "Edit files and run commands in the workspace; ask for the rest"),
+                m(AllowAll, "Full Access", "Edit anywhere and use the internet without asking"),
+            ] },
+            AgentKind::OpenCode => const { &[
+                m(Ask, "Build", "The default agent; tools follow your OpenCode permissions"),
+                m(Plan, "Plan", "Read-only agent that plans before building"),
+            ] },
+            AgentKind::Hermes => const { &[
+                m(Ask, "Default", "Ask before edits"),
+                m(AcceptEdits, "Accept Edits", "Allow workspace edits; ask for sensitive paths"),
+                m(DontAsk, "Don't Ask", "Allow file edits for the session except sensitive paths"),
+            ] },
+        }
+    }
+
+    /// The permission modes this agent has.
+    pub fn supported_modes(self) -> Vec<PermissionMode> {
+        self.modes().iter().map(|s| s.mode).collect()
+    }
+
+    /// How this agent presents `mode`: its own entry for it, else for its nearest mode.
+    pub fn mode_spec(self, mode: PermissionMode) -> &'static ModeSpec {
+        let modes = self.modes();
+        let near = mode.for_agent(self);
+        modes.iter().find(|s| s.mode == near).unwrap_or(&modes[0])
+    }
+
+    /// What this agent calls `mode`.
+    pub fn mode_label(self, mode: PermissionMode) -> &'static str {
+        self.mode_spec(mode).label
     }
 
     /// Messages can be sent into a running turn. Claude Code takes them at its next step; the ACP
@@ -118,6 +168,12 @@ impl AgentKind {
 
     /// Sent messages can be edited: the conversation (and files) rewind and the edit is resent.
     pub fn supports_edit(self) -> bool {
+        matches!(self, AgentKind::ClaudeCode)
+    }
+
+    /// The agent can make designs in Claude Design (Claude Code's `/design`), besides Mothr's
+    /// design files that every agent can write.
+    pub fn supports_claude_design(self) -> bool {
         matches!(self, AgentKind::ClaudeCode)
     }
 
@@ -203,51 +259,53 @@ impl AgentInstall {
     }
 }
 
-/// Unified permission policy across agents.
+
+/// One permission mode as an agent presents it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModeSpec {
+    pub mode: PermissionMode,
+    /// The agent's own name for it.
+    pub label: &'static str,
+    pub description: &'static str,
+}
+
+/// What a chat's permission mode means to Mothr, whatever an agent calls it. Each agent has a few
+/// of these ([`AgentKind::modes`]) under its own names. Stored chats and settings keep the ids,
+/// so a mode an agent lacks falls back to its nearest one ([`PermissionMode::for_agent`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionMode {
-    /// Ask before every sensitive action.
+    /// The agent's default: ask before sensitive actions.
     #[default]
     Ask,
     /// Auto-approve file edits, ask for commands.
     AcceptEdits,
-    /// Let the agent's classifier decide (Claude "auto", Copilot autopilot, Codex auto).
+    /// The agent or a classifier approves what is safe and asks otherwise (Claude auto, Copilot
+    /// assisted).
     Auto,
-    /// Read-only planning; no edits.
+    /// Planning; no changes.
     Plan,
-    /// Approve everything ("yolo" / bypass permissions).
+    /// Approve everything ("bypass permissions", "allow all", "full access").
     AllowAll,
+    /// Copilot's autopilot: runs to completion without asking.
+    Autopilot,
+    /// Hermes' "don't ask": file edits are allowed for the session.
+    DontAsk,
+    /// Codex's read-only preset: reads freely, asks before anything else.
+    ReadOnly,
 }
 
 impl PermissionMode {
-    pub const ALL: [PermissionMode; 5] = [
+    pub const ALL: [PermissionMode; 8] = [
         PermissionMode::Ask,
         PermissionMode::AcceptEdits,
         PermissionMode::Auto,
         PermissionMode::Plan,
         PermissionMode::AllowAll,
+        PermissionMode::Autopilot,
+        PermissionMode::DontAsk,
+        PermissionMode::ReadOnly,
     ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            PermissionMode::Ask => "Ask",
-            PermissionMode::AcceptEdits => "Accept edits",
-            PermissionMode::Auto => "Auto",
-            PermissionMode::Plan => "Plan",
-            PermissionMode::AllowAll => "Allow all",
-        }
-    }
-
-    pub fn description(self) -> &'static str {
-        match self {
-            PermissionMode::Ask => "Ask before running tools or editing files",
-            PermissionMode::AcceptEdits => "Edit files freely, ask before commands",
-            PermissionMode::Auto => "Agent decides what is safe; asks when unsure",
-            PermissionMode::Plan => "Research and plan only, no changes",
-            PermissionMode::AllowAll => "Approve everything without asking",
-        }
-    }
 
     pub fn id(self) -> &'static str {
         match self {
@@ -256,6 +314,9 @@ impl PermissionMode {
             PermissionMode::Auto => "auto",
             PermissionMode::Plan => "plan",
             PermissionMode::AllowAll => "allow_all",
+            PermissionMode::Autopilot => "autopilot",
+            PermissionMode::DontAsk => "dont_ask",
+            PermissionMode::ReadOnly => "read_only",
         }
     }
 
@@ -263,24 +324,94 @@ impl PermissionMode {
         Self::ALL.into_iter().find(|m| m.id() == id)
     }
 
-    /// The closest mode `agent` supports (the app-wide default may not exist for every agent).
+    /// The closest mode `agent` has: this one when it's there. The app-wide default, an old chat
+    /// or a remote client may name a mode the agent lacks.
     pub fn for_agent(self, agent: AgentKind) -> PermissionMode {
-        self.closest_in(agent.supported_modes())
+        self.closest_in(&agent.supported_modes())
     }
 
-    /// The closest of `supported`: this mode when it's there, else the nearest safer one.
+    /// The closest of `supported`: this mode when it's there, else the nearest one, safer first.
     pub fn closest_in(self, supported: &[PermissionMode]) -> PermissionMode {
+        use PermissionMode::*;
         let chain: &[PermissionMode] = match self {
-            PermissionMode::Auto => &[PermissionMode::Auto, PermissionMode::AcceptEdits, PermissionMode::Ask],
-            PermissionMode::AcceptEdits => &[PermissionMode::AcceptEdits, PermissionMode::Ask],
-            PermissionMode::Plan => &[PermissionMode::Plan, PermissionMode::Ask],
-            PermissionMode::AllowAll => &[PermissionMode::AllowAll, PermissionMode::Auto, PermissionMode::Ask],
-            PermissionMode::Ask => &[PermissionMode::Ask],
+            Ask => &[Ask],
+            AcceptEdits => &[AcceptEdits, DontAsk, Ask],
+            DontAsk => &[DontAsk, AcceptEdits, Ask],
+            Auto => &[Auto, AcceptEdits, Ask],
+            Plan => &[Plan, ReadOnly, Ask],
+            ReadOnly => &[ReadOnly, Plan, Ask],
+            AllowAll => &[AllowAll, Autopilot, Auto, DontAsk, AcceptEdits, Ask],
+            Autopilot => &[Autopilot, AllowAll, Auto, Ask],
         };
-        chain.iter().copied().find(|m| supported.contains(m)).unwrap_or(PermissionMode::Ask)
+        chain.iter().copied().find(|m| supported.contains(m)).unwrap_or(Ask)
     }
 
+    /// Runs commands without asking.
     pub fn is_dangerous(self) -> bool {
-        matches!(self, PermissionMode::AllowAll)
+        matches!(self, PermissionMode::AllowAll | PermissionMode::Autopilot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_agent_offers_only_its_own_modes() {
+        for agent in AgentKind::ALL {
+            let modes = agent.supported_modes();
+            assert!(modes.contains(&PermissionMode::Ask), "{agent:?} has a default mode");
+            let mut seen = modes.clone();
+            seen.dedup();
+            assert_eq!(seen.len(), modes.len(), "{agent:?} lists a mode twice");
+            let mut labels: Vec<_> = agent.modes().iter().map(|s| s.label).collect();
+            labels.sort();
+            labels.dedup();
+            assert_eq!(labels.len(), modes.len(), "{agent:?} reuses a label");
+        }
+        let labels = |a: AgentKind| a.modes().iter().map(|s| s.label).collect::<Vec<_>>();
+        assert_eq!(labels(AgentKind::ClaudeCode), ["Manual", "Accept edits", "Plan", "Auto", "Bypass Permissions"]);
+        assert_eq!(labels(AgentKind::Copilot), ["Agent", "Plan", "Assisted", "Allow All", "Autopilot"]);
+        assert_eq!(labels(AgentKind::Codex), ["Read Only", "Default", "Full Access"]);
+        assert_eq!(labels(AgentKind::OpenCode), ["Build", "Plan"]);
+        assert_eq!(labels(AgentKind::Hermes), ["Default", "Accept Edits", "Don't Ask"]);
+        // Nothing of one agent's vocabulary shows up for another.
+        assert!(!AgentKind::ClaudeCode.supported_modes().contains(&PermissionMode::Autopilot));
+        assert!(!AgentKind::Copilot.supported_modes().contains(&PermissionMode::AcceptEdits));
+    }
+
+    #[test]
+    fn stored_modes_map_to_the_agents_nearest() {
+        use PermissionMode::*;
+        // Chats and settings saved before each agent had its own modes.
+        assert_eq!(Auto.for_agent(AgentKind::ClaudeCode), Auto);
+        assert_eq!(Auto.for_agent(AgentKind::Copilot), Auto);
+        assert_eq!(Auto.for_agent(AgentKind::Hermes), AcceptEdits);
+        assert_eq!(Auto.for_agent(AgentKind::OpenCode), Ask);
+        assert_eq!(AcceptEdits.for_agent(AgentKind::Copilot), Ask);
+        assert_eq!(AcceptEdits.for_agent(AgentKind::Codex), Ask);
+        assert_eq!(Plan.for_agent(AgentKind::Codex), ReadOnly);
+        assert_eq!(Plan.for_agent(AgentKind::Hermes), Ask);
+        assert_eq!(AllowAll.for_agent(AgentKind::Hermes), DontAsk);
+        assert_eq!(AllowAll.for_agent(AgentKind::OpenCode), Ask);
+        assert_eq!(AllowAll.for_agent(AgentKind::Codex), AllowAll);
+        assert_eq!(Autopilot.for_agent(AgentKind::ClaudeCode), AllowAll);
+        // Each agent's name for what the nearest mode is.
+        assert_eq!(AgentKind::ClaudeCode.mode_label(AllowAll), "Bypass Permissions");
+        assert_eq!(AgentKind::Copilot.mode_label(AllowAll), "Allow All");
+        assert_eq!(AgentKind::Copilot.mode_label(AcceptEdits), "Agent");
+        assert_eq!(AgentKind::Codex.mode_label(AllowAll), "Full Access");
+    }
+
+    #[test]
+    fn mode_ids_round_trip_and_old_ones_still_parse() {
+        for m in PermissionMode::ALL {
+            assert_eq!(PermissionMode::from_id(m.id()), Some(m));
+            assert_eq!(serde_json::to_string(&m).unwrap(), format!("\"{}\"", m.id()));
+        }
+        let old: PermissionMode = serde_json::from_str("\"allow_all\"").unwrap();
+        assert_eq!(old, PermissionMode::AllowAll);
+        assert!(PermissionMode::AllowAll.is_dangerous() && PermissionMode::Autopilot.is_dangerous());
+        assert!(!PermissionMode::DontAsk.is_dangerous());
     }
 }

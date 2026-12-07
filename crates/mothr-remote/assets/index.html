@@ -47,7 +47,7 @@ body.in-session #session-pane{transform:none}
 /* ---------- top bar ---------- */
 .topbar{display:flex;align-items:center;gap:10px;padding:calc(10px + env(safe-area-inset-top)) 14px 10px;border-bottom:1px solid var(--line)}
 .brand{display:flex;align-items:center;gap:8px;font-weight:650;font-size:17px;letter-spacing:-.01em}
-.brand .logo{width:26px;height:26px;border-radius:8px;background:var(--acc);display:grid;place-items:center;color:#fff;font-size:14px;font-weight:700}
+.brand .logo{width:26px;height:26px;flex:none}
 .conn{width:8px;height:8px;border-radius:50%;background:var(--warn);transition:background .3s}
 .conn.online{background:var(--ok)}.conn.offline{background:var(--crit)}
 .conn.connecting{animation:pulse 1.2s infinite}
@@ -59,6 +59,7 @@ body.in-session #session-pane{transform:none}
 .pill.warn{border-color:color-mix(in srgb,var(--warn) 50%,var(--line));color:var(--warn)}
 .pill.crit{border-color:color-mix(in srgb,var(--crit) 55%,var(--line));color:var(--crit)}
 .pill.warn b,.pill.crit b{color:inherit}
+@media (max-width:520px){.pill .nm{display:none}}
 /* ---------- session list ---------- */
 #list{flex:1;overflow-y:auto;padding:6px 0 96px;-webkit-overflow-scrolling:touch}
 .group h3{margin:14px 16px 4px;font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);display:flex;align-items:center;gap:8px}
@@ -75,7 +76,7 @@ body.in-session #session-pane{transform:none}
 .kids-h{font-size:11px;opacity:.6;padding:2px 6px 4px}
 .row.kid{padding-top:6px;padding-bottom:6px}.row.kid .sd{width:8px;height:8px;border-radius:50%;flex:none;margin:0 4px}
 .sd.working,.sd.starting{background:var(--ok);animation:pulse 2s infinite}
-.sd.error{background:var(--crit)}.sd.ended{background:var(--dim)}.sd.idle{display:none}
+.sd.error{background:var(--crit)}.sd.ended{background:var(--dim)}.sd.idle{display:none}.row.kid .sd.idle{display:block;background:var(--dim)}
 .row-main{flex:1;min-width:0}
 .row-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
 .row.unread .row-title{font-weight:700}
@@ -95,6 +96,25 @@ body.in-session #session-pane{transform:none}
 .shead .t{flex:1;min-width:0;cursor:pointer}
 .shead .t1{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .shead .t2{font-size:12.5px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.prchip{display:inline-flex;align-items:center;gap:4px;color:var(--mut);white-space:nowrap}.prchip svg{width:13px;height:13px}.prchip.open svg{color:var(--ok)}.prchip.merged svg{color:var(--acc)}.prchip.closed svg{color:var(--crit)}
+.pd{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--dim)}.pd.passing{background:var(--ok)}.pd.failing{background:var(--crit)}.pd.pending{background:var(--warn);animation:pulse 1.4s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.35}}
+.pr-sec{margin-top:16px}.pr-sec .lbl{margin:0 0 6px;display:flex;align-items:center;gap:8px}.pr-sec .lbl .sp{flex:1}
+.pr-row{display:flex;align-items:flex-start;gap:10px;padding:8px 2px;border-bottom:1px solid var(--line);font-size:14px}.pr-row:last-child{border-bottom:0}
+.pr-row .grow{flex:1;min-width:0}.pr-row .sub{font-size:12px;color:var(--dim)}.pr-row a{color:inherit;text-decoration:none}
+.pr-row .ck.passing{color:var(--ok)}.pr-row .ck.failing{color:var(--crit)}.pr-row .ck.pending{color:var(--warn)}.pr-row .ck.none{color:var(--dim)}
+.pr-row .place{font-family:var(--mono);font-size:12.5px}.pr-row .quote{color:var(--mut);font-size:13.5px;white-space:pre-wrap;max-height:4.6em;overflow:hidden}
+.pr-row input[type=checkbox]{margin-top:4px}
+.pr-form{display:flex;flex-direction:column;gap:8px;margin-top:10px}.pr-form .acts{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.btn.pri{background:var(--acc);color:var(--acc-fg);border-color:transparent}.pr-sec .lbl .btn{color:var(--fg);text-transform:none;letter-spacing:0;font-size:13px;padding:6px 12px}.pr-note{font-size:13px;color:var(--mut)}.pr-note.warn{color:var(--warn)}
+.chg-f{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:9px 2px;border-bottom:1px solid var(--line);font-size:14px}
+.chg-f .st{flex:none;width:20px;height:20px;border-radius:6px;display:grid;place-items:center;font:600 11px var(--mono);background:var(--card2);color:var(--mut)}
+.chg-f .st.added{color:var(--ok)}.chg-f .st.deleted{color:var(--crit)}
+.chg-f .nm{flex:1;min-width:0}.chg-f .nm b{font-weight:600;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.chg-f .nm .where{display:block;font-size:12px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chg-f .num{flex:none;font:12px var(--mono);display:flex;gap:6px}.num .a{color:var(--ok)}.num .d{color:var(--crit)}
+.chg-patch{margin:0 0 4px;padding:8px 0;background:var(--card2);border-radius:10px;overflow-x:auto;font:12px/1.5 var(--mono);white-space:pre}
+.chg-patch div{padding:0 10px;min-width:max-content}.chg-patch .a{background:color-mix(in srgb,var(--ok) 14%,transparent)}.chg-patch .d{background:color-mix(in srgb,var(--crit) 14%,transparent)}.chg-patch .h{color:var(--dim)}
+.wt{white-space:nowrap}.wt svg{vertical-align:-2px;margin-right:2px}.wt.gone{text-decoration:line-through}
 .st-label.needs_input{color:var(--warn)}.st-label.working,.st-label.starting{color:var(--ok)}.st-label.error{color:var(--crit)}
 #scroller{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;position:relative}
 #transcript{max-width:860px;margin:0 auto;padding:16px 14px 24px;display:flex;flex-direction:column;gap:12px}
@@ -120,7 +140,14 @@ body.in-session #session-pane{transform:none}
 .md th{background:var(--card2)}
 .code{margin:.6em 0;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--card)}
 .code-h{display:flex;justify-content:space-between;align-items:center;padding:4px 10px;font-size:11.5px;color:var(--dim);border-bottom:1px solid var(--line);font-family:var(--mono)}
-.code-h button{font-size:11.5px;color:var(--mut)}
+.code-h button{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--mut);padding:2px 6px;margin:-2px -6px;border-radius:6px}
+.code-h button:hover,.mact:hover{background:var(--card2);color:var(--fg)}
+.cp.done,.mact.done{color:var(--ok)}
+.macts{display:flex;margin-top:2px;opacity:0;transition:opacity .15s var(--ease)}
+.macts.r{justify-content:flex-end}
+.entry:hover .macts,.macts:focus-within,.macts.keep{opacity:1}
+@media (hover:none){.macts{opacity:1}}
+.mact{display:inline-flex;align-items:center;gap:4px;padding:3px 7px;border-radius:7px;font-size:11.5px;color:var(--dim)}
 .code pre,pre.box{margin:0;padding:10px 12px;overflow-x:auto;font-family:var(--mono);font-size:12.5px;line-height:1.5}
 .md .code code{background:none;padding:0;font-size:12.5px}
 .caret{display:inline-block;width:7px;height:1.05em;vertical-align:-2px;margin-left:2px;background:var(--acc);border-radius:2px;animation:blink 1s steps(2) infinite}
@@ -129,8 +156,8 @@ details>summary::-webkit-details-marker{display:none}
 .chev{transition:transform .2s var(--ease);color:var(--dim)}
 details[open]>summary .chev{transform:rotate(90deg)}
 .think{color:var(--mut);font-size:14px}
-.think>summary{display:inline-flex;align-items:center;gap:6px;padding:4px 10px 4px 6px;border-radius:999px;background:var(--card);border:1px solid var(--line);font-size:13px}
-.think>summary .pv{max-width:52vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dim)}
+.think>summary{display:inline-flex;max-width:100%;box-sizing:border-box;align-items:center;gap:6px;padding:4px 10px 4px 6px;border-radius:999px;background:var(--card);border:1px solid var(--line);font-size:13px}
+.think>summary .pv{min-width:0;max-width:52vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dim)}
 .think .md{margin:8px 0 0 10px;padding-left:12px;border-left:2px solid var(--line)}
 .steps{display:flex}
 .steps>button{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:4px 10px 4px 6px;border-radius:999px;background:var(--card);border:1px solid var(--line);color:var(--mut);font-size:13px;text-align:left}
@@ -145,10 +172,11 @@ details[open]>summary .chev{transform:rotate(90deg)}
 .tool-h .ttl{flex:1;min-width:0;font-weight:500;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .kind{width:26px;height:26px;border-radius:8px;display:grid;place-items:center;background:var(--card2);color:var(--mut)}
 .tstat{display:flex;align-items:center;gap:4px;font-size:12px;color:var(--dim)}
-.tstat.failed{color:var(--crit)}.tstat.completed{color:var(--ok)}
+.tstat.failed{color:var(--crit)}.tstat.completed{color:var(--ok)}.tstat.declined{color:var(--dim)}
 .spin{width:12px;height:12px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:spin .8s linear infinite}
 .tool-in{padding:0 12px 9px 47px;color:var(--mut);white-space:pre-wrap;word-break:break-all;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
-.sub{border-top:1px solid var(--line)}
+details.sub{border-top:1px solid var(--line)}
+.entry.covered{display:none}
 .sub>summary{display:flex;align-items:center;gap:6px;padding:7px 12px;font-size:12.5px;color:var(--mut)}
 .sub>summary .p{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono)}
 .sub pre.box{max-height:360px;overflow:auto;border-top:1px solid var(--line);color:var(--mut);white-space:pre-wrap;word-break:break-all}
@@ -213,17 +241,32 @@ details[open]>summary .chev{transform:rotate(90deg)}
 .sel.danger{color:var(--crit)}
 .ctx{display:flex;align-items:center;gap:7px;margin-left:auto;white-space:nowrap;cursor:pointer;border-radius:9px;padding:3px 6px}
 .ctx:hover{background:var(--card2)}
-.meter{width:64px;height:5px;border-radius:9px;background:var(--card2);overflow:hidden}
+.comp-meta .iconbtn{flex:none}.comp-meta .ctx{min-width:0}.comp-meta .sel{min-width:0}
+.meter{flex:0 1 64px;width:64px;min-width:12px;height:5px;border-radius:9px;background:var(--card2);overflow:hidden}
 .meter i{display:block;height:100%;background:var(--ok);border-radius:9px;transition:width .4s var(--ease)}
 .meter.warn i{background:var(--warn)}.meter.crit i{background:var(--crit)}
 .comp-row{display:flex;align-items:flex-end;gap:8px}
 #prompt{flex:1;resize:none;min-height:44px;max-height:40vh;padding:11px 14px;border-radius:14px;border:1px solid var(--line);background:var(--card);line-height:1.4;outline:none;transition:border-color .15s}
 #prompt:focus{border-color:color-mix(in srgb,var(--acc) 70%,var(--line))}
+.composer.full{position:fixed;inset:0;z-index:15;display:flex;flex-direction:column;border-top:0;padding:calc(8px + env(safe-area-inset-top)) 12px calc(10px + env(safe-area-inset-bottom))}
+.composer.full .comp-in{flex:1;min-height:0;width:100%;display:flex;flex-direction:column}
+.composer.full .comp-row{flex:1;min-height:0;display:grid;grid-template-columns:1fr auto auto;grid-template-rows:minmax(0,1fr) auto;gap:8px}
+.composer.full #prompt{grid-column:1/-1}
+.composer.full #stop{grid-column:2}.composer.full #send{grid-column:3}
+.composer.full #prompt{align-self:stretch;max-height:none;height:auto!important;font-size:16px;line-height:1.55}
 .round{flex:none;width:44px;height:44px;border-radius:14px;display:grid;place-items:center;transition:transform .12s,opacity .2s}
 .round:active{transform:scale(.94)}
 #send{background:var(--acc);color:var(--acc-fg)}
 #stop{background:var(--card2);border:1px solid var(--line);color:var(--crit);display:none}
 #stop.show{display:grid}
+.deliver{display:flex;align-items:center;gap:8px;margin-bottom:7px}
+.deliver[hidden]{display:none}
+.deliver .hint{flex:1;min-width:0;font-size:12px;color:var(--dim)}
+.deliver .btn{padding:6px 12px;font-size:13px}
+.qrow{display:flex;align-items:center;gap:8px;margin-bottom:6px;padding:3px 4px 3px 12px;border-radius:11px;background:var(--card2);font-size:13.5px}
+.qrow .i{flex:none;color:var(--dim)}
+.qrow .qt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.qrow .btn{flex:none;padding:5px 10px;font-size:12.5px}
 .banner{display:flex;align-items:center;gap:10px;justify-content:space-between;padding:8px 12px;margin-bottom:8px;border-radius:11px;background:var(--card);border:1px solid var(--line);font-size:13px;color:var(--mut)}
 /* ---------- sheets & toasts ---------- */
 .sheet-wrap{position:fixed;inset:0;z-index:20;display:flex;align-items:flex-end;justify-content:center;background:rgba(0,0,0,.45);opacity:0;pointer-events:none;transition:opacity .25s}
@@ -234,8 +277,8 @@ details[open]>summary .chev{transform:rotate(90deg)}
 @media (min-width:700px){.sheet-wrap{align-items:center}.sheet{border-radius:22px;transform:translateY(24px) scale(.98)}.sheet .grab{display:none}.sheet{padding-top:18px}}
 .sheet h2{margin:0 0 12px;font-size:18px}
 .sheet .lbl{font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);margin:16px 0 7px}
-.menu button{display:flex;align-items:center;gap:12px;width:100%;padding:13px 6px;border-bottom:1px solid var(--line);text-align:left;font-size:15px}
-.menu button:last-child{border-bottom:0}
+.menu button,.menu a{display:flex;align-items:center;gap:12px;width:100%;padding:13px 6px;border-bottom:1px solid var(--line);text-align:left;font-size:15px;color:inherit;text-decoration:none}
+.menu button:last-child,.menu a:last-child{border-bottom:0}
 .menu button.danger{color:var(--crit)}
 .agents{display:flex;gap:8px;overflow-x:auto;padding-bottom:2px}
 .agent{flex:none;display:flex;align-items:center;gap:8px;padding:7px 12px 7px 7px;border-radius:13px;border:1px solid var(--line);background:var(--card);transition:all .15s}
@@ -311,6 +354,35 @@ textarea.field{resize:vertical;min-height:84px}
   .term-h{padding-top:6px}
   .term-grid{font-size:13px;line-height:17px}
 }
+/* ---------- artifacts: what the agent made ---------- */
+.art-card{display:flex;align-items:center;gap:12px;width:100%;max-width:520px;text-align:left;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--card);transition:background .15s,border-color .15s}
+.art-card:hover{background:var(--card2)}.art-card.on{border-color:color-mix(in srgb,var(--acc) 55%,var(--line))}
+.art-card .ai{width:36px;height:36px;border-radius:9px;display:grid;place-items:center;background:color-mix(in srgb,var(--acc) 16%,transparent);color:var(--acc);flex:none}
+.art-card .at{min-width:0;flex:1}.art-card .at b{display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.art-card .at span{display:block;font-size:12.5px;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#art{display:none;flex-direction:column;min-width:0;min-height:0;background:var(--bg);position:fixed;inset:0;z-index:30}
+body.art-open #art{display:flex}
+@media (min-width:1200px){body.art-open #app{grid-template-columns:minmax(300px,340px) minmax(0,1fr) minmax(400px,46%)}#art{position:relative;inset:auto;z-index:auto;border-left:1px solid var(--line)}}
+.art-h{display:flex;align-items:center;gap:8px;padding:calc(10px + env(safe-area-inset-top)) 12px 10px;border-bottom:1px solid var(--line)}
+.art-h .ti{min-width:0;flex:1;display:flex;align-items:baseline;gap:8px}.art-h .ti b{font-size:15px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.art-h .ti span{font-size:12px;color:var(--dim);flex:none}
+.art-h .sel{max-width:150px}
+@media (max-width:520px){.art-h .ti>span{display:none}.art-h .sel{max-width:96px}}
+.art-b{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column}
+.art-doc{max-width:720px;width:100%;margin:0 auto;padding:22px 20px 60px}
+.art-frame{flex:1;min-height:0;width:100%;border:0;background:#fff}
+.art-img{max-width:100%;max-height:100%;margin:auto;padding:16px;object-fit:contain}
+.art-slides{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;gap:10px;padding:16px 16px 0;overflow:hidden}
+.stage{width:min(100%,calc((100dvh - 250px)*16/9));container-type:inline-size;border:1px solid var(--line);border-radius:10px;overflow:hidden;flex:none}
+.slide{aspect-ratio:16/9;background:var(--card);padding:5.5cqw 7cqw;font-size:3.2cqw;line-height:1.4;overflow:hidden;display:flex;flex-direction:column;gap:1.2cqw}
+.slide>*{margin:0}.slide h1{font-size:5.8cqw;line-height:1.1}.slide h2{font-size:4.6cqw;line-height:1.15}.slide h3{font-size:3.8cqw}
+.slide ul,.slide ol{padding-left:1.4em}.slide li{margin:.2em 0}.slide pre{padding:1.2cqw 1.6cqw;border-radius:.6cqw;font-size:2.4cqw;overflow:hidden}
+.slide.cover{justify-content:center;align-items:center;text-align:center}.slide.cover h1{font-size:7.6cqw}.slide.cover p{color:var(--mut);font-size:3.6cqw}
+.slide .md{line-height:inherit;display:contents}
+.slide-ctl{display:flex;align-items:center;gap:8px;color:var(--mut);font-size:13px;flex:none}
+.slide-notes{flex:none;max-height:64px;overflow:hidden;font-size:12.5px;color:var(--mut);padding:0 20px;align-self:stretch}
+.strip{display:flex;gap:8px;padding:10px 12px;border-top:1px solid var(--line);overflow-x:auto;flex:none;align-self:stretch}
+.thumb{flex:none;width:112px;container-type:inline-size;border:2px solid var(--line);border-radius:6px;overflow:hidden;cursor:pointer;padding:0;background:none}
+.thumb.on{border-color:var(--acc)}.thumb .slide{pointer-events:none}.thumb .code-h{display:none}.thumb pre,.thumb table{overflow:hidden}.thumb *{scrollbar-width:none}
+.art-miss{margin:auto;color:var(--dim);text-align:center;padding:24px}
 @keyframes termin{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
 @keyframes blink{50%{opacity:0}}
@@ -323,7 +395,7 @@ textarea.field{resize:vertical;min-height:84px}
 <div id="app">
   <aside id="list-pane">
     <header class="topbar">
-      <div class="brand"><span class="logo">M</span>Mothr</div>
+      <div class="brand"><svg class="logo" viewBox="18 18 72 72" aria-hidden="true"><rect x="18" y="18" width="72" height="72" rx="16.2" fill="#0B0C0F"/><path d="M38,68 L38,40 L54,58 L70,40 L70,68" fill="none" stroke="#ECECF1" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="54" cy="72" r="3.5" fill="#8B7CF6"/></svg>Mothr</div>
       <span class="conn connecting" id="conn" title="Connecting"></span>
       <div class="pills" id="pills"></div>
     </header>
@@ -338,7 +410,9 @@ textarea.field{resize:vertical;min-height:84px}
       <div class="qdock" id="qdock"></div>
       <div class="comp-in">
         <div id="banner"></div>
-        <div class="comp-meta"><select class="sel" id="mode" aria-label="Permission mode"></select><div class="ctx" id="ctx" data-act="usage" title="Usage &amp; limits"></div></div>
+        <div id="queue"></div>
+        <div class="comp-meta"><select class="sel" id="mode" aria-label="Permission mode"></select><div class="ctx" id="ctx" data-act="usage" title="Usage &amp; limits"></div><button class="iconbtn" id="expand" data-act="expand" aria-label="Full-screen editor" title="Full-screen editor (Ctrl+Shift+E)"></button></div>
+        <div class="deliver" id="deliver" hidden></div>
         <div class="comp-row">
           <textarea id="prompt" rows="1" placeholder="Message…" enterkeyhint="send"></textarea>
           <button class="round" id="stop" data-act="stop" title="Stop"><svg class="i" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg></button>
@@ -370,22 +444,50 @@ textarea.field{resize:vertical;min-height:84px}
       </div>
     </section>
   </main>
+  <aside id="art" aria-label="Artifact"></aside>
 </div>
 <div class="sheet-wrap" id="sheet-wrap"><div class="sheet" id="sheet"></div></div>
 <div id="toasts"></div>
 <script>
 'use strict';
 /* ======================= constants & helpers ======================= */
+/* An agent's own permission mode (mirrors `AgentKind::modes` in agent.rs: keep them identical). */
+const modeInfo = (id, label, desc) => ({ id, label, desc });
+/* `steer` mirrors AgentKind::supports_steering: the agent can take a message into the turn it is running. */
 const AGENTS = {
-  claude_code: { name: 'Claude Code', short: 'Claude', mono: 'C', color: '#D97757', modes: ['ask', 'accept_edits', 'auto', 'plan', 'allow_all'] },
-  codex: { name: 'Codex', short: 'Codex', mono: 'X', color: '#10A37F', modes: ['ask', 'accept_edits', 'auto', 'allow_all'] },
-  copilot: { name: 'GitHub Copilot', short: 'Copilot', mono: 'G', color: '#8B5CF6', modes: ['ask', 'auto', 'plan', 'allow_all'] },
-  open_code: { name: 'OpenCode', short: 'OpenCode', mono: 'O', color: '#3B82F6', modes: ['ask', 'plan', 'allow_all'] },
-  hermes: { name: 'Hermes', short: 'Hermes', mono: 'H', color: '#F59E0B', modes: ['ask', 'allow_all'] },
+  claude_code: { steer: true, name: 'Claude Code', short: 'Claude', mono: 'C', color: '#D97757', modes: [
+    modeInfo('ask', 'Manual', 'Ask before editing files or running commands'),
+    modeInfo('accept_edits', 'Accept edits', 'Edit files without asking; ask before commands'),
+    modeInfo('plan', 'Plan', 'Research and plan; no changes until you approve'),
+    modeInfo('auto', 'Auto', 'A classifier approves safe actions and asks when unsure'),
+    modeInfo('allow_all', 'Bypass Permissions', 'Skip every permission check')] },
+  codex: { steer: true, name: 'Codex', short: 'Codex', mono: 'X', color: '#10A37F', modes: [
+    modeInfo('read_only', 'Read Only', 'Read files; ask before editing or using the internet'),
+    modeInfo('ask', 'Default', 'Edit files and run commands in the workspace; ask for the rest'),
+    modeInfo('allow_all', 'Full Access', 'Edit anywhere and use the internet without asking')] },
+  copilot: { steer: true, name: 'GitHub Copilot', short: 'Copilot', mono: 'G', color: '#8B5CF6', modes: [
+    modeInfo('ask', 'Agent', 'Ask before using tools, paths and URLs'),
+    modeInfo('plan', 'Plan', 'Plan multi-step work before changing anything'),
+    modeInfo('auto', 'Assisted', 'Copilot approves what it judges safe and asks otherwise'),
+    modeInfo('allow_all', 'Allow All', 'Approve every tool, path and URL request'),
+    modeInfo('autopilot', 'Autopilot', 'Works until the task is done without asking (experimental)')] },
+  open_code: { steer: true, name: 'OpenCode', short: 'OpenCode', mono: 'O', color: '#3B82F6', modes: [
+    modeInfo('ask', 'Build', 'The default agent; tools follow your OpenCode permissions'),
+    modeInfo('plan', 'Plan', 'Read-only agent that plans before building')] },
+  hermes: { steer: true, name: 'Hermes', short: 'Hermes', mono: 'H', color: '#F59E0B', modes: [
+    modeInfo('ask', 'Default', 'Ask before edits'),
+    modeInfo('accept_edits', 'Accept Edits', 'Allow workspace edits; ask for sensitive paths'),
+    modeInfo('dont_ask', "Don't Ask", 'Allow file edits for the session except sensitive paths')] },
 };
 const PROVIDER_AGENT = { anthropic: 'claude_code', open_ai: 'codex', git_hub_copilot: 'copilot', open_code: 'open_code', hermes: 'hermes' };
-const MODES = { ask: 'Ask', accept_edits: 'Accept edits', auto: 'Auto', plan: 'Plan', allow_all: 'Allow all' };
+/** Modes that run commands without asking (mirrors `PermissionMode::is_dangerous`). */
+const DANGEROUS = ['allow_all', 'autopilot'];
 const STATUS = { starting: 'Starting', idle: 'Ready', working: 'Working', needs_input: 'Needs you', error: 'Error', ended: 'Ended' };
+/* A chat's own git worktree (mirrors `Worktree` in worktree.rs): the branch, quietly, and what it is doing. */
+const wtOf = (m) => m.worktree || null;
+const wtLive = (m) => { const w = wtOf(m); return !!w && !w.removed && !w.creating; };
+const wtBranch = (m) => { const w = wtOf(m); return w ? w.branch.replace(/^mothr\//, '') : ''; };
+const statusOf = (m) => { const w = wtOf(m); return w && w.creating ? 'Creating worktree' : STATUS[m.status.state] || m.status.state; };
 const P = {
   read: '<path d="M6 2h8l5 5v15H6z"/><path d="M14 2v5h5M9 13h7M9 17h5"/>',
   edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/>',
@@ -404,12 +506,20 @@ const P = {
   archive: '<path d="M3 5h18v4H3zM5 9v10h14V9M10 13h4"/>', play: '<path d="M7 5l12 7-12 7z"/>', pencil: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
   eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>', list: '<path d="M8 6h12M8 12h12M8 18h12M4 6v.01M4 12v.01M4 18v.01"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/>',
+  diff: '<path d="M6 3h8l4 4v14H6zM14 3v4h4M9 13h6M12 10v6"/>',
+  pr: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="19" r="2"/><path d="M6 7v10M18 17V10a3 3 0 0 0-3-3h-4M13 4l-3 3 3 3"/>',
+  branch: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-6 3-12 7"/>',
+  queue: '<path d="M5 5v6a3 3 0 0 0 3 3h11M15 10l4 4-4 4"/>',
+  expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>', shrink: '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
+  doc: '<path d="M6 2h8l5 5v15H6z"/><path d="M14 2v5h5M9 12h7M9 16h7"/>', slides: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M12 16v4M8 20h8"/>',
+  image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M21 16l-5-5-8 8"/>',
 };
 const ic = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24">${P[n] || P.other}</svg>`;
 const $ = (s, el = document) => el.querySelector(s);
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
-const agentOf = (k) => AGENTS[k] || { name: k, short: k, mono: '?', color: '#888', modes: ['ask'] };
+const agentOf = (k) => AGENTS[k] || { name: k, short: k, mono: '?', color: '#888', modes: [modeInfo('ask', 'Ask', '')] };
 const badge = (k, cls = '', status = '') => { const a = agentOf(k); return `<span class="badge ${cls}" style="--c:${a.color}" title="${esc(a.name)}">${a.mono}${status ? `<span class="sd ${status}"></span>` : ''}</span>`; };
 const isTouch = matchMedia('(pointer: coarse)').matches;
 const projectName = (p) => { const parts = String(p || '').split(/[\\/]+/).filter(Boolean); return parts.length ? parts[parts.length - 1] : (p ? String(p) : 'No repo'); };
@@ -442,12 +552,14 @@ function toast(text, lvl = 'info') {
 
 /* ======================= state ======================= */
 const S = {
-  sessions: new Map(), agents: [], usage: [], pinned: [], recent: [],
+  sessions: new Map(), agents: [], newChatModes: {}, usage: [], pinned: [], recent: [],
   current: null, showArchived: false, pendingOpen: null, navFromList: false,
   open: new Map(),      // "<entryId>:<part>" -> bool  (details expanded state)
   qs: new Map(),        // question entryId -> { sel: Set[], other: string[], otherOn: bool[] }
   drafts: new Map(), els: new Map(), markRead: null, loaded: false,
   terms: new Map(),     // chat id -> TerminalScreen (kept apart from the session reducer)
+  prs: new Map(),       // chat id -> PrStatus (checkout + pull request, from the hub)
+  gh: { state: 'unknown' }, ghAuth: null,  // `gh` sign-in state and a sign-in in progress
   // Chats arrive as outlines; a transcript is fetched when its chat is opened, a page at a time.
   onDemand: false, fetchable: false,
   asked: new Set(),     // chats whose newest page this connection has asked for
@@ -520,7 +632,8 @@ function applyEvent(st, ev) {
         st.entries.push(e);
       }
       if (isPending(e)) m.status = { state: 'needs_input' };
-      return [e.id];
+      // A permission hides the tool call it is for while it waits (see `awaitingPermission`).
+      return e.type === 'permission' && e.tool_call_id ? [e.id, e.tool_call_id] : [e.id];
     }
     case 'append_text': {
       const i = findPos(st, ev.entry_id), e = i >= 0 ? st.entries[i] : null;
@@ -561,7 +674,7 @@ function applyEvent(st, ev) {
       if (e && e.type === 'permission') e.resolved = ev.choice != null ? ev.choice : 'dismissed';
       else if (e && e.type === 'question') e.answers = ev.answers != null ? ev.answers : [];
       if (m.status.state === 'needs_input' && !hasPending(st)) m.status = { state: 'working' };
-      return i >= 0 ? [ev.entry_id] : [];
+      return i < 0 ? [] : e.type === 'permission' && e.tool_call_id ? [ev.entry_id, e.tool_call_id] : [ev.entry_id];
     }
     default: return [];
   }
@@ -692,9 +805,11 @@ function loadSnapshot(snap, onDemand) {
   S.paging.clear();
   const now = kept && S.sessions.get(S.current);
   if (onDemand && now) { S.sessions.set(S.current, { ...kept, meta: now.meta }); S.shown.set(S.current, above); }
-  S.agents = snap.agents || []; S.usage = snap.usage || [];
+  S.agents = snap.agents || []; S.usage = snap.usage || []; S.newChatModes = snap.new_chat_modes || {};
   S.pinned = snap.pinned_projects || []; S.recent = snap.recent_projects || [];
   S.terms = new Map((snap.terminals || []).map((t) => [t.id, t]));
+  S.prs = new Map((snap.pull_requests || []).map((p) => [p.chat, p]));
+  S.gh = (snap.github && snap.github.status) || { state: 'unknown' }; S.ghAuth = (snap.github && snap.github.auth) || null;
   S.loaded = true;
   if (S.current && !S.sessions.has(S.current)) goList();
   mark({ list: true, usage: true, chrome: true, all: true, term: true });
@@ -714,6 +829,9 @@ function onHubEvent(ev) {
       if (!st) return;
       const unloaded = S.shown.get(ev.id);
       let touched = unloaded ? applyPartial(st, ev.event, unloaded) : applyEvent(st, ev.event);
+      const art = ev.event.event === 'upsert' && ev.event.entry.type === 'artifact' && ev.event.entry.kind !== 'link' ? ev.event.entry.id : null;
+      if (art && S.current === ev.id && !ART.seen.has(ev.id + ':' + art)) { ART.seen.add(ev.id + ':' + art); mark({ all: true }); requestAnimationFrame(() => openArtifact(art)); }
+      else if (art && ART.sid === ev.id && ART.eid === art) requestAnimationFrame(() => artRender(true));
       if (!touched) {
         forgetTranscript(ev.id);
         mark({ all: S.current === ev.id });
@@ -721,6 +839,7 @@ function onHubEvent(ev) {
       }
       mark({ list: true });
       if (S.current === ev.id) { mark({ chrome: true }); for (const id of touched) D.entries.add(id); }
+      if (CHG.id === ev.id) chgMaybe(ev.event);
       break;
     }
     case 'session_meta': {
@@ -742,8 +861,13 @@ function onHubEvent(ev) {
       break;
     }
     case 'agents': S.agents = ev.agents; break;
+    case 'new_chat_modes': S.newChatModes = ev.modes; break;
     case 'projects': S.pinned = ev.pinned; S.recent = ev.recent; break;
     case 'toast': toast(ev.text, ev.level); break;
+    case 'pr_status': S.prs.set(ev.status.chat, ev.status); if (PRUI.id === ev.status.chat) renderPrSheet(); break;
+    case 'pr_draft': onPrDraft(ev); break;
+    case 'github_status': S.gh = ev.status; if (PRUI.id) renderPrSheet(); break;
+    case 'github_auth': S.ghAuth = ev.flow; if (PRUI.id) renderPrSheet(); break;
     case 'terminal': {
       const sc = ev.screen, old = S.terms.get(sc.id);
       S.terms.set(sc.id, sc);
@@ -794,7 +918,7 @@ function renderUsage() {
   $('#pills').innerHTML = S.usage.map((u) => {
     const w = worstWindow(u), a = agentOf(PROVIDER_AGENT[u.provider]);
     if (!w) return '';
-    return `<button class="pill ${level(w.used_fraction)}" data-act="usage" title="${esc(a.short)} ${esc(w.label)}"><span class="dot" style="background:${a.color}"></span>${esc(a.short)} <b>${pct(w.used_fraction)}%</b></button>`;
+    return `<button class="pill ${level(w.used_fraction)}" data-act="usage" title="${esc(a.short)} ${esc(w.label)}"><span class="dot" style="background:${a.color}"></span><span class="nm">${esc(a.short)} </span><b>${pct(w.used_fraction)}%</b></button>`;
   }).join('');
 }
 /** Like mothr_core::format_credits: "6.2 AIC", "0.04 AIC", "212 AIC". */
@@ -869,7 +993,8 @@ function renderList() {
 }
 function rowHTML(s, showProject) {
   const m = s.meta, st = m.status.state;
-  const sub = [showProject ? projectName(m.project) : null, st === 'idle' ? null : STATUS[st] || st, modelName(s.models, m.model)].filter(Boolean).join(' · ') || projectName(m.project);
+  const branch = wtLive(m) ? wtBranch(m) : '';
+  const sub = [showProject ? projectName(m.project) : null, branch, st === 'idle' && !(wtOf(m) && wtOf(m).creating) ? null : statusOf(m), modelName(s.models, m.model)].filter(Boolean).join(' · ') || projectName(m.project);
   return `<div class="row${m.unread ? ' unread' : ''}${S.current === m.id ? ' active' : ''}" data-act="open" data-sid="${m.id}">
     ${badge(m.agent, '', st)}
     <div class="row-main"><div class="row-title">${esc(m.title)}</div><div class="row-sub">${esc(sub)}</div></div>
@@ -880,7 +1005,10 @@ function kidsHTML(id) {
   const kids = (S.kids && S.kids.get(id)) || [];
   if (!kids.length) return '';
   const running = kids.filter((k) => ['starting', 'working', 'needs_input'].includes(k.meta.status.state)).length;
-  return `<div class="kids"><div class="kids-h">Orchestrator · ${running}/${kids.length} subagents running</div>${kids.map((k) => {
+  // Only the live ones are listed, as on the phone: waiting on you first, then working, then idle.
+  const rank = (k) => { const st = k.meta.status.state; return st === 'needs_input' ? 0 : st === 'working' || st === 'starting' ? 1 : 2; };
+  const live = kids.filter((k) => ['starting', 'idle', 'working', 'needs_input'].includes(k.meta.status.state)).sort((a, b) => rank(a) - rank(b) || ts(b.meta.created_at) - ts(a.meta.created_at));
+  return `<div class="kids"><div class="kids-h">Orchestrator · ${running}/${kids.length} subagents running</div>${live.map((k) => {
     const st = k.meta.status.state, info = k.meta.subagent || {};
     const sub = st === 'needs_input' ? 'Needs you' : (STATUS[st] || st) + (info.tool_uses ? ` · ${info.tool_uses} tools` : '');
     return `<div class="row kid${S.current === k.meta.id ? ' active' : ''}" data-act="open" data-sid="${k.meta.id}"><span class="sd ${st}"></span><div class="row-main"><div class="row-title">${esc(k.meta.title)}</div><div class="row-sub">${esc(sub)}</div></div></div>`;
@@ -896,8 +1024,11 @@ function sessionMenu(id) {
       <button data-act="m-rename" data-sid="${id}">${ic('pencil')} Rename</button>
       ${m.unread ? `<button data-act="m-read" data-sid="${id}">${ic('eye')} Mark as read</button>` : ''}
       ${!live ? `<button data-act="m-resume" data-sid="${id}">${ic('play')} Resume</button>` : ''}
-      ${m.remote_control && m.remote_control.url ? `<a class="btn" style="display:block;margin:8px 0" href="${esc(m.remote_control.url)}" target="_blank" rel="noopener noreferrer">Open agent remote-control link</a>` : ''}
+      ${m.remote_control && m.remote_control.url ? `<a href="${esc(m.remote_control.url)}" target="_blank" rel="noopener noreferrer">${ic('fetch')} Open agent remote-control link</a>` : ''}
+      ${!m.parent && m.kind !== 'design' && !m.general ? `<button data-act="pr-open" data-sid="${id}">${ic('pr')} ${m.pr ? 'Pull request #' + m.pr.number : 'Commit, push and open a pull request'}</button>` : ''}
+      ${m.kind === 'design' && m.design_engine !== 'claude_design' && !m.parent ? `<a href="/api/sessions/${esc(id)}/design" target="_blank" rel="noopener noreferrer">${ic('fetch')} Open the design as a page</a>` : ''}
       <button data-act="m-detail">${ic('list')} ${S.compact ? 'Show every tool call' : 'Fold finished tool calls'}</button>
+      ${wtLive(m) && !m.parent ? `<button data-act="m-wt-copy" data-sid="${id}">${ic('branch')} Copy worktree path</button><button data-act="m-wt-remove" data-sid="${id}">${ic('x')} Remove worktree…</button>` : ''}
       <button data-act="m-archive" data-sid="${id}">${ic('archive')} ${m.archived ? 'Unarchive' : 'Archive'}</button>
       <button class="danger" data-act="m-delete" data-sid="${id}">${ic('delete')} Delete</button>
     </div>`);
@@ -912,7 +1043,9 @@ function route() {
   if (!m) S.navFromList = false;
   if (id === S.current) return;
   saveDraft();
+  setFull(false);
   termFlush();
+  closeArtifact();
   S.current = id;
   mark({ term: true });
   document.body.classList.toggle('in-session', !!id);
@@ -972,30 +1105,49 @@ function prettyModelId(raw) {
 function chatModes(s) {
   const ms = s.models || [], info = ms.find((x) => x.id === s.meta.model) || ms.find((x) => x.id === 'default');
   const no = (info && info.unsupported_modes) || [];
-  return agentOf(s.meta.agent).modes.filter((x) => !no.includes(x));
+  return agentOf(s.meta.agent).modes.map((x) => x.id).filter((x) => !no.includes(x));
 }
+/** What an agent calls one of its modes. */
+const modeLabel = (agent, id) => (agentOf(agent).modes.find((x) => x.id === id) || { label: id }).label;
+/** The mode a new chat with `agent` starts in (the hub says; its default mode always exists). */
+const startMode = (agent) => { const ids = agentOf(agent).modes.map((x) => x.id), m = S.newChatModes[agent]; return ids.includes(m) ? m : 'ask'; };
 function renderChrome() {
   const s = cur();
   if (!s) return;
   const m = s.meta, st = m.status.state, a = agentOf(m.agent);
-  const statusTxt = st === 'error' ? `Error${m.status.message ? ': ' + m.status.message : ''}` : STATUS[st] || st;
+  const statusTxt = st === 'error' ? `Error${m.status.message ? ': ' + m.status.message : ''}` : statusOf(m);
   $('#shead').innerHTML = `<button class="iconbtn back" data-act="back" aria-label="Back">${ic('back')}</button>${badge(m.agent, 's', st)}
-    <div class="t" data-act="m-rename" data-sid="${m.id}"><div class="t1">${esc(m.title)}</div><div class="t2">${esc(projectName(m.project))}${m.model ? ' · ' + esc(modelName(s.models, m.model)) : ''} · <span class="st-label ${st}">${esc(statusTxt)}</span></div></div>
-    ${termButton(m.id)}<button class="iconbtn" data-act="menu" data-sid="${m.id}" aria-label="Actions">${ic('more')}</button>`;
+    <div class="t" data-act="m-rename" data-sid="${m.id}"><div class="t1">${esc(m.title)}</div><div class="t2">${esc(projectName(m.project))}${prChip(m)}${wtOf(m) ? ` · <span class="wt${wtOf(m).removed ? ' gone' : ''}" title="${esc(wtOf(m).path)}">${ic('branch', 'sm')}${esc(wtOf(m).removed ? 'worktree removed' : wtOf(m).branch)}</span>` : ''}${m.model ? ' · ' + esc(modelName(s.models, m.model)) : ''} · <span class="st-label ${st}">${esc(statusTxt)}</span></div></div>
+    ${changesButton(m)}${termButton(m.id)}<button class="iconbtn" data-act="menu" data-sid="${m.id}" aria-label="Actions">${ic('more')}</button>`;
   const sel = $('#mode'), offered = chatModes(s), modes = offered.includes(m.permission_mode) ? offered : offered.concat([m.permission_mode]);
-  const opts = modes.map((x) => `<option value="${x}"${x === m.permission_mode ? ' selected' : ''}>${esc(MODES[x] || x)}</option>`).join('');
+  const opts = modes.map((x) => `<option value="${x}"${x === m.permission_mode ? ' selected' : ''}>${esc(modeLabel(m.agent, x))}</option>`).join('');
   if (sel.dataset.html !== opts) { sel.innerHTML = opts; sel.dataset.html = opts; }
   sel.value = m.permission_mode;
-  sel.classList.toggle('danger', m.permission_mode === 'allow_all');
+  sel.classList.toggle('danger', DANGEROUS.includes(m.permission_mode));
   const c = m.context || {}, f = c.window_tokens ? c.used_tokens / c.window_tokens : 0;
   $('#ctx').innerHTML = (c.window_tokens ? `<div class="meter ${level(f)}" title="Context window"><i style="width:${Math.min(100, pct(f))}%"></i></div><span>${fmtTok(c.used_tokens)} / ${fmtTok(c.window_tokens)}</span>` : c.used_tokens ? `<span>${fmtTok(c.used_tokens)} tokens</span>` : '')
     + (c.cost_usd != null ? `<span>$${c.cost_usd.toFixed(2)}</span>` : '')
     + (c.credits != null ? `<span title="GitHub Copilot AI credits this chat has used">${fmtCredits(c.credits)}</span>` : '');
-  const busy = st === 'working' || st === 'needs_input' || st === 'starting';
+  const busy = isBusy(m);
   $('#stop').classList.toggle('show', busy);
   $('#banner').innerHTML = st === 'ended' || st === 'error'
     ? `<div class="banner"><span>${st === 'ended' ? 'This session has ended.' : esc(statusTxt)}</span><button class="btn" data-act="m-resume" data-sid="${m.id}">${ic('play', 'sm')} Resume</button></div>` : '';
-  $('#prompt').placeholder = `Message ${a.short}…`;
+  $('#queue').innerHTML = queueHTML(m);
+  $('#prompt').placeholder = busy ? 'Queue a message, or steer…' : `Message ${a.short}…`;
+  renderDeliver();
+}
+/** Messages sent while the agent works wait here until its turn ends (SessionMeta::queue). */
+function queueHTML(m) {
+  return (m.queue || []).map((q) => `<div class="qrow">${ic('queue', 'sm')}<span class="qt">${esc(q.text)}</span><button class="btn" data-act="q-now" data-sid="${m.id}" data-q="${esc(q.id)}">Send now</button><button class="iconbtn" data-act="q-del" data-sid="${m.id}" data-q="${esc(q.id)}" aria-label="Remove from the queue" title="Remove from the queue">${ic('x', 'sm')}</button></div>`).join('');
+}
+/** While the agent works and there is a draft, Send queues it; these two deliver it sooner. */
+function renderDeliver() {
+  const s = cur(), box = $('#deliver');
+  const on = !!s && isBusy(s.meta) && $('#prompt').value.trim() !== '';
+  box.hidden = !on;
+  if (!on) return;
+  const steer = agentOf(s.meta.agent).steer;
+  box.innerHTML = `<span class="hint">${steer ? 'Send queues it · Steer adds it to this turn · Send now stops and sends' : 'Send queues it · Send now stops and sends'}</span>${steer ? '<button class="btn" data-act="send-steer">Steer</button>' : ''}<button class="btn" data-act="send-now">Send now</button>`;
 }
 /* ===== Compact chats: JS port of mothr_core::fold_steps (steps.rs; keep identical semantics) ===== */
 const foldsTool = (e) => e.type === 'tool' && e.status === 'completed' && e.kind !== 'task';
@@ -1075,6 +1227,7 @@ function renderTranscript() {
   S.els.clear();
   if (!s) { box.innerHTML = ''; return; }
   if (isLoading(s.meta.id)) { box.innerHTML = `<div class="empty">Loading chat…</div>`; return; }
+  for (const e of s.entries) if (e.type === 'artifact') ART.seen.add(s.meta.id + ':' + e.id);
   box.innerHTML = s.entries.map((e) => entryHTML(e, s)).join('') || `<div class="empty">No messages yet.</div>`;
   for (const el of box.children) if (el.dataset.eid != null) S.els.set(el.dataset.eid, el);
 }
@@ -1082,6 +1235,7 @@ function showEarlierNote() { $('#earlier').hidden = !S.shown.get(S.current); }
 /** Puts older entries above the ones shown, leaving the reader where they are. */
 function prependEntries(entries) {
   const s = cur(), sc = $('#scroller'), fromEnd = sc.scrollHeight - sc.scrollTop;
+  for (const e of entries) if (e.type === 'artifact') ART.seen.add(s.meta.id + ':' + e.id);
   const nodes = entries.map((e) => frag(entryHTML(e, s)));
   $('#transcript').prepend(...nodes);
   entries.forEach((e, i) => S.els.set(e.id, nodes[i]));
@@ -1122,6 +1276,8 @@ function imgSrc(path) {
   const m = /[\\/]images[\\/]([^\\/]+\.(?:png|jpe?g|gif|webp))$/i.exec(path || '');
   return m ? '/api/images/' + encodeURIComponent(m[1]) : null;
 }
+/** The Copy action under a message or a tool's output; it copies the raw text (Markdown for replies). */
+const copyRow = (eid, cls = '') => `<div class="macts ${cls}"><button class="mact" data-act="copy-msg" data-eid="${esc(eid)}" title="Copy">${ic('copy', 'sm')}<span>Copy</span></button></div>`;
 function entryHTML(e, s) {
   const wrap = (inner, cls = '') => `<div class="entry ${cls}" data-eid="${esc(e.id)}">${inner}</div>`;
   switch (e.type) {
@@ -1129,28 +1285,29 @@ function entryHTML(e, s) {
       const att = (e.attachments || []).map((a) => imgSrc(a.path)
         ? `<a href="${imgSrc(a.path)}" target="_blank" rel="noopener"><img class="pic" src="${imgSrc(a.path)}" alt="${esc(projectName(a.path))}" loading="lazy"></a>`
         : `<span class="att">${ic('read', 'sm')} ${esc(projectName(a.path))}</span>`).join('');
-      return wrap(`<div class="msg user"><div class="bubble">${esc(e.text)}${att}</div></div>`);
+      return wrap(`<div class="msg user"><div class="bubble">${esc(e.text)}${att}</div></div>${e.text ? copyRow(e.id, 'r') : ''}`);
     }
     case 'image': {
       const src = imgSrc(e.path);
       return wrap(src ? `<a href="${src}" target="_blank" rel="noopener"><img class="pic" src="${src}" alt="Image from the agent" loading="lazy"></a>` : `<div class="notice info">${ic('info', 'sm')}<div>Image: ${esc(projectName(e.path))}</div></div>`);
     }
     case 'assistant':
-      return wrap(`<div class="md">${md(e.text)}${e.streaming ? '<span class="caret"></span>' : ''}</div>`);
+      return wrap(`<div class="md">${md(e.text)}${e.streaming ? '<span class="caret"></span>' : ''}</div>${e.streaming || !e.text ? '' : copyRow(e.id)}`);
     case 'thinking': {
       const pv = (e.text || '').trim().split('\n').pop().replace(/[*_`#>]+/g, '').slice(0, 120);
       return wrap(`<details class="think" data-k="${esc(e.id)}:t"${openAttr(e.id + ':t', false)}><summary>${ic('chev', 'sm chev')}${ic('think', 'sm')} ${e.streaming ? 'Thinking…' : 'Thought'} <span class="pv">${esc(pv)}</span></summary><div class="md">${md(e.text)}</div></details>`);
     }
-    case 'tool': return wrap(toolHTML(e));
+    case 'tool': return wrap(toolHTML(e), awaitingPermission(s, e.id) ? 'covered' : '');
     case 'plan':
       return wrap(`<div class="card plan"><h4>${ic('list', 'sm')} Plan</h4><ul>${(e.items || []).map((it) => `<li class="${it.status}"><span class="box">${it.status === 'completed' ? ic('check', 'sm') : ''}</span><span>${esc(it.content)}</span></li>`).join('')}</ul></div>`);
     case 'permission': return wrap(permissionHTML(e));
     case 'question': return wrap(questionHTML(e));
     case 'notice':
       return wrap(`<div class="notice ${esc(e.level)}">${ic(e.level === 'info' ? 'info' : 'warn', 'sm')}<div>${esc(e.text)}</div></div>`);
+    case 'artifact': return wrap(artCard(e));
     case 'turn_end': {
       const parts = [];
-      parts.push(e.stop_reason && e.stop_reason !== 'end_turn' ? e.stop_reason.replace(/_/g, ' ') : 'Done');
+      parts.push(e.stop_reason === 'cancelled' ? 'Stopped' : e.stop_reason && e.stop_reason !== 'end_turn' ? e.stop_reason.replace(/_/g, ' ') : 'Done');
       if (e.duration_ms != null) parts.push(e.duration_ms >= 60000 ? `${Math.floor(e.duration_ms / 60000)}m ${Math.round((e.duration_ms % 60000) / 1000)}s` : `${(e.duration_ms / 1000).toFixed(1)}s`);
       if (e.cost_usd != null) parts.push('$' + e.cost_usd.toFixed(4));
       return wrap(`<div class="turn-end">${parts.map((p) => `<span>${esc(p)}</span>`).join('')}</div>`);
@@ -1158,24 +1315,35 @@ function entryHTML(e, s) {
     default: return wrap('');
   }
 }
-function toolHTML(t) {
-  const st = t.status;
-  const stat = st === 'running' || st === 'pending' ? `<span class="spin"></span>${st === 'pending' ? 'Pending' : ''}` : st === 'failed' ? `${ic('x', 'sm')} Failed` : ic('check', 'sm');
-  const title = t.title || t.name;
-  let html = `<div class="card tool"><div class="tool-h"><span class="kind">${ic(t.kind, 'sm')}</span><span class="ttl" title="${esc(t.name)}">${esc(title)}</span><span class="tstat ${st}">${stat}</span></div>`;
-  if (t.input && t.input.trim() !== String(title).trim()) html += `<div class="tool-in mono">${esc(t.input)}</div>`;
-  (t.diffs || []).forEach((d, i) => {
+/** The permission card says what the tool call would do, so the call waits out of sight until it is answered. */
+function awaitingPermission(s, toolId) {
+  for (let i = s.entries.length - 1; i >= 0; i--) {
+    const e = s.entries[i];
+    if (e.type === 'permission' && e.resolved == null && e.tool_call_id === toolId) return true;
+  }
+  return false;
+}
+function diffsHTML(id, diffs) {
+  return (diffs || []).map((d, i) => {
     const rows = lineDiff(d.old_text == null ? [] : d.old_text.split('\n'), d.new_text.split('\n'));
     const add = rows.filter((r) => r[0] === 'a').length, del = rows.filter((r) => r[0] === 'd').length;
-    const key = `${t.id}:d${i}`;
-    html += `<details class="sub" data-k="${esc(key)}"${openAttr(key, rows.length <= 40)}><summary>${ic('chev', 'sm chev')}<span class="p">${esc(d.path)}</span><span class="plus">+${add}</span><span class="minus">−${del}</span></summary>
+    const key = `${id}:d${i}`;
+    return `<details class="sub" data-k="${esc(key)}"${openAttr(key, rows.length <= 40)}><summary>${ic('chev', 'sm chev')}<span class="p">${esc(d.path)}</span><span class="plus">+${add}</span><span class="minus">−${del}</span></summary>
       <div class="diff">${rows.map(([k, l]) => `<div class="${k}">${k === 'g' ? '⋯' : (k === 'a' ? '+ ' : k === 'd' ? '- ' : '  ') + esc(l)}</div>`).join('')}</div></details>`;
-  });
+  }).join('');
+}
+function toolHTML(t) {
+  const st = t.status;
+  const stat = st === 'running' || st === 'pending' ? `<span class="spin"></span>${st === 'pending' ? 'Pending' : ''}` : st === 'failed' ? `${ic('x', 'sm')} ${t.declined ? 'Not run' : 'Failed'}` : ic('check', 'sm');
+  const title = t.title || t.name;
+  let html = `<div class="card tool"><div class="tool-h"><span class="kind">${ic(t.kind, 'sm')}</span><span class="ttl" title="${esc(t.name)}">${esc(title)}</span><span class="tstat ${t.declined ? 'declined' : st}">${stat}</span></div>`;
+  if (t.input && t.input.trim() !== String(title).trim()) html += `<div class="tool-in mono">${esc(t.input)}</div>`;
+  html += diffsHTML(t.id, t.diffs);
   if (!(t.diffs || []).length && (t.locations || []).length) html += `<div class="tool-in mono">${t.locations.map(esc).join('\n')}</div>`;
   if (t.output) {
     const out = t.output.length > 30000 ? t.output.slice(0, 30000) + '\n… (truncated)' : t.output;
     const key = `${t.id}:o`, lines = t.output.split('\n').length;
-    html += `<details class="sub" data-k="${esc(key)}"${openAttr(key, st === 'failed')}><summary>${ic('chev', 'sm chev')}<span class="p">Output · ${lines} line${lines === 1 ? '' : 's'}</span></summary><pre class="box">${esc(out)}</pre></details>`;
+    html += `<details class="sub" data-k="${esc(key)}"${openAttr(key, st === 'failed' && !t.declined)}><summary>${ic('chev', 'sm chev')}<span class="p">Output · ${lines} line${lines === 1 ? '' : 's'}</span></summary><pre class="box">${esc(out)}</pre>${copyRow(t.id, 'keep')}</details>`;
   }
   return html + '</div>';
 }
@@ -1218,7 +1386,7 @@ function permissionHTML(p) {
   const done = p.resolved != null;
   const chosen = done ? (p.options.find((o) => o.id === p.resolved) || { label: p.resolved === 'dismissed' ? 'Dismissed' : p.resolved }).label : '';
   return `<div class="card ask${done ? ' done' : ''}"><div class="ask-h">${ic(p.kind, 'sm')} ${done ? 'Permission' : 'Permission needed'}</div>
-    <div class="ask-t">${esc(p.title)}</div>${p.detail ? `<pre class="box">${esc(p.detail)}</pre>` : ''}
+    <div class="ask-t">${esc(p.title)}</div>${p.detail ? `<pre class="box">${esc(p.detail)}</pre>` : ''}${done ? '' : diffsHTML(p.id, p.diffs)}
     <div class="opts">${p.options.map((o) => `<button class="btn ${esc(o.kind)}${p.resolved === o.id ? ' chosen' : ''}" data-act="perm" data-eid="${esc(p.id)}" data-opt="${esc(o.id)}"${done ? ' disabled' : ''}>${esc(o.label)}</button>`).join('')}</div>
     ${done ? `<div class="resolved">${ic('check', 'sm')} ${esc(chosen)}</div>` : ''}</div>`;
 }
@@ -1249,6 +1417,7 @@ function dockAnswers(q) {
 function renderDock(force) {
   const foot = $('#composer'), dock = $('#qdock'), q = pendingQuestion();
   foot.classList.toggle('asking', !!q);
+  if (q) setFull(false);
   if (!q) { dock.innerHTML = ''; S.dockKey = ''; return; }
   const st = qState(q), n = q.questions.length, qi = Math.min(st.step, n - 1);
   const key = `${q.id}|${qi}|${[...st.sel[qi]].join(',')}`;
@@ -1279,7 +1448,7 @@ function mdBlocks(lines) {
       i++;
       while (i < lines.length && !lines[i].trim().startsWith(fence)) buf.push(lines[i++]);
       i++;
-      out += `<div class="code"><div class="code-h"><span>${mt[2] || 'code'}</span><button data-act="copy">Copy</button></div><pre><code>${buf.join('\n')}</code></pre></div>`;
+      out += `<div class="code"><div class="code-h"><span>${mt[2] || 'code'}</span><button class="cp" data-act="copy" title="Copy code">${ic('copy', 'sm')}<span>Copy</span></button></div><pre><code>${buf.join('\n')}</code></pre></div>`;
     } else if (!l.trim()) i++;
     else if ((mt = l.match(RX.heading))) { const n = mt[1].length; out += `<h${n}>${inl(mt[2])}</h${n}>`; i++; }
     else if (RX.hr.test(l)) { out += '<hr>'; i++; }
@@ -1342,17 +1511,26 @@ function inl(s) {
 }
 
 /* ======================= new chat sheet ======================= */
-const NC = { agent: null, project: null, mode: 'ask', kind: 'chat', q: '', hits: null, seq: 0, timer: 0 };
+const NC = { agent: null, project: null, mode: null, kind: 'chat', q: '', hits: null, seq: 0, timer: 0 };
+/* Whether a repo's chats run in a worktree of their own is remembered per repo, on this device. */
+const WT_KEY = 'mothr.worktree';
+const wtChoices = () => { try { return JSON.parse(localStorage.getItem(WT_KEY) || '{}'); } catch (e) { return {}; } };
+const wtWanted = (path) => !!wtChoices()[path];
+const wtRemember = (path, on) => { try { const c = wtChoices(); if (on) c[path] = true; else delete c[path]; localStorage.setItem(WT_KEY, JSON.stringify(c)); } catch (e) { /* private mode */ } };
+/** The chosen repo is one a worktree can be made of (unknown counts: Mothr says if it isn't). */
+const ncGit = () => NC.kind === 'chat' && NC.project && NC.project.git !== false;
 function availableAgents() { return S.agents.filter((a) => a.transport != null); }
 function openNewChat() {
   const avail = availableAgents();
   if (!avail.some((a) => a.kind === NC.agent)) NC.agent = avail.length ? avail[0].kind : null;
   if (!NC.agent) { toast('No agents are available on this machine', 'warning'); return; }
-  NC.q = ''; NC.hits = null;
+  // Design is chosen per chat: a sheet opens as a plain chat.
+  NC.q = ''; NC.hits = null; NC.mode = null; NC.kind = 'chat';
   if (!NC.project && S.current) { const s = cur(); if (s) NC.project = { path: s.meta.project, name: projectName(s.meta.project) }; }
+  NC.worktree = NC.project ? wtWanted(NC.project.path) : false;
   openSheet(`<h2>New chat</h2>
     <div class="lbl">Agent</div><div class="agents" id="nc-agents"></div>
-    <div class="lbl">Repo</div><div id="nc-proj"></div>
+    <div class="lbl">Repo</div><div id="nc-proj"></div><div id="nc-wt"></div>
     <div class="lbl">Permission mode</div><div class="rowx"><select class="sel" id="nc-mode" style="padding:8px 28px 8px 11px;font-size:14px"></select>
       <label class="switch${NC.kind === 'design' ? ' on' : ''}" id="nc-kind" data-act="nc-kind" style="margin-left:auto"><i></i>Design</label></div>
     <div class="lbl">First message</div><textarea class="field" id="nc-prompt" placeholder="What should we work on?"></textarea>
@@ -1362,13 +1540,20 @@ function openNewChat() {
 function renderNC() {
   $('#nc-agents').innerHTML = availableAgents().map((a) => { const g = agentOf(a.kind); return `<button class="agent${a.kind === NC.agent ? ' on' : ''}" style="--c:${g.color}" data-act="nc-agent" data-agent="${a.kind}">${badge(a.kind, 's')}${esc(g.short)}</button>`; }).join('');
   const modes = agentOf(NC.agent).modes;
-  if (!modes.includes(NC.mode)) NC.mode = 'ask';
-  $('#nc-mode').innerHTML = modes.map((x) => `<option value="${x}"${x === NC.mode ? ' selected' : ''}>${esc(MODES[x])}</option>`).join('');
+  if (!modes.some((x) => x.id === NC.mode)) NC.mode = startMode(NC.agent);
+  $('#nc-mode').innerHTML = modes.map((x) => `<option value="${x.id}"${x.id === NC.mode ? ' selected' : ''} title="${esc(x.desc)}">${esc(x.label)}</option>`).join('');
   renderNCProject();
+}
+/** "New worktree" under the repo: its own branch and folder, so other chats on the repo don't share files. */
+function renderNCWorktree() {
+  const box = $('#nc-wt');
+  if (!box) return;
+  box.innerHTML = ncGit() ? `<label class="switch${NC.worktree ? ' on' : ''}" data-act="nc-wt" style="margin-top:10px"><i></i><span>New worktree<br><small style="color:var(--dim)">Its own branch and folder, apart from the repo's checkout</small></span></label>` : '';
 }
 function renderNCProject() {
   const box = $('#nc-proj');
   if (!box) return;
+  renderNCWorktree();
   if (NC.project) {
     box.innerHTML = `<div class="chosen-proj">${ic('read', 'sm')}<div><div class="pn">${esc(NC.project.name)}</div><div class="pp mono" style="color:var(--dim);font-size:12px;overflow:hidden;text-overflow:ellipsis">${esc(NC.project.path)}</div></div><button class="iconbtn" data-act="nc-clear" aria-label="Change project">${ic('x', 'sm')}</button></div>`;
     return;
@@ -1414,7 +1599,8 @@ async function startNewChat() {
   const prompt = $('#nc-prompt').value.trim();
   const btn = $('[data-act="nc-start"]');
   btn.disabled = true;
-  const r = await send({ type: 'new_session', agent: NC.agent, kind: NC.kind, project: NC.project ? NC.project.path : '', mode: NC.mode, model: null, prompt: prompt || null });
+  const worktree = ncGit() && NC.worktree ? {} : null;
+  const r = await send({ type: 'new_session', agent: NC.agent, kind: NC.kind, project: NC.project ? NC.project.path : '', mode: NC.mode, model: null, prompt: prompt || null, worktree });
   btn.disabled = false;
   if (!r.ok) return;
   closeSheet();
@@ -1422,8 +1608,237 @@ async function startNewChat() {
   if (r.session_id) { if (S.sessions.has(r.session_id)) openSession(r.session_id); else S.pendingOpen = r.session_id; }
 }
 
+/* ======================= worktrees ======================= */
+/** What removing a chat's worktree would lose, as Mothr says it ("1 uncommitted file and 2 commits not merged or pushed"). */
+async function worktreeRisk(id) {
+  try {
+    const r = await fetch(`/api/sessions/${encodeURIComponent(id)}/worktree`, { credentials: 'same-origin' });
+    if (r.status === 401) { checkAuth(); return ''; }
+    const st = await r.json();
+    const bits = [];
+    if (st.uncommitted) bits.push(`${st.uncommitted} uncommitted file${st.uncommitted === 1 ? '' : 's'}`);
+    if (st.unmerged) bits.push(`${st.unmerged} commit${st.unmerged === 1 ? '' : 's'} not merged or pushed`);
+    return bits.join(' and ');
+  } catch (e) { return ''; }
+}
+/** Ask whether to remove the chat's worktree (and its branch), then do it. */
+async function askRemoveWorktree(s, deleting) {
+  const w = wtOf(s.meta), risk = await worktreeRisk(s.meta.id);
+  const warn = risk ? `\n\nIt has ${risk}. Removing the folder loses the uncommitted files; deleting the branch loses the commits.` : '';
+  if (!window.confirm(`${deleting ? 'Also remove' : 'Remove'} the worktree of "${s.meta.title}"?\n\n${w.path}${warn}\n\nOK removes the folder${deleting ? '; Cancel keeps it' : ''}. The branch ${w.branch} is kept unless you say otherwise next.`)) return;
+  const branch = window.confirm(`Also delete the branch ${w.branch}?${risk ? ' Its commits would be lost.' : ''}\n\nOK deletes it; Cancel keeps it.`);
+  await send({ type: 'remove_worktree', id: s.meta.id, delete_branch: branch, force: !!risk });
+}
+
+/* ======================= pull requests ======================= */
+// A chat's way out: commit, push, open a pull request, watch it, send its failing checks and
+// review comments back to the agent, merge. The hub does the work (git and gh on the computer);
+// this is the panel for it (mirrors apps/desktop/src/ui/pr.rs).
+const PRUI = { id: null, form: null, vals: {}, picks: new Map(), writing: null };
+const PR_STATE = { open: 'open', draft: 'draft', merged: 'merged', closed: 'closed' };
+function prChip(m) {
+  const p = m.pr;
+  if (!p) return '';
+  const c = p.state === 'open' || p.state === 'draft' ? p.checks : 'none';
+  return ` · <button class="prchip ${p.state}" data-act="pr-open" data-sid="${m.id}" title="Pull request #${p.number}">${ic('pr', 'sm')}#${p.number} ${PR_STATE[p.state] || p.state}${c !== 'none' ? `<i class="pd ${c}"></i>` : ''}</button>`;
+}
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const CHECK_WORD = { passing: 'Passed', failing: 'Failed', pending: 'Running', skipped: 'Skipped' };
+const REVIEW_WORD = { approved: 'Approved', changes_requested: 'Changes requested', review_required: 'Review required' };
+const METHOD_WORD = { squash: 'Squash and merge', merge: 'Create a merge commit', rebase: 'Rebase and merge' };
+/** The review threads ticked to send: until something is ticked, the open ones. */
+function prPicked(id, d) {
+  const set = PRUI.picks.get(id);
+  return set ? new Set([...set].filter((t) => d.threads.some((x) => x.id === t))) : new Set(d.threads.filter((t) => !t.resolved).map((t) => t.id));
+}
+function prConnectHtml() {
+  const g = S.gh, auth = S.ghAuth;
+  if (auth) return `<div class="pr-note">${esc(auth.purpose)}: ${auth.code ? `enter <b class="mono">${esc(auth.code)}</b> at <a href="${esc(auth.url)}" target="_blank" rel="noopener noreferrer">${esc(auth.url)}</a> on any device, then come back.` : 'starting…'}</div><div class="pr-form"><div class="acts"><button class="btn" data-act="gh-cancel">Cancel</button></div></div>`;
+  if (g.state === 'missing') return '<div class="pr-note warn">The GitHub CLI (gh) isn\'t installed on the computer running Mothr. It opens and merges pull requests.</div>';
+  if (g.state === 'signed_out') return `<div class="pr-note">Sign in to GitHub to open and merge pull requests from here.</div><div class="pr-form"><div class="acts"><button class="btn pri" data-act="gh-signin">Sign in with GitHub</button></div></div>`;
+  if (g.state === 'needs_access') return `<div class="pr-note">Signed in as ${esc(g.user)}, but the token needs the ${esc((g.missing || []).join(', '))} permission.</div><div class="pr-form"><div class="acts"><button class="btn pri" data-act="gh-grant">Grant access</button></div></div>`;
+  if (g.state !== 'ready') return '<div class="pr-note">Checking GitHub…</div>';
+  return '';
+}
+function prFormHtml(id, st) {
+  const v = PRUI.vals, g = st.git;
+  const field = (key, tag, ph, rows) => tag === 'ta' ? `<textarea class="field" data-prf="${key}" rows="${rows || 4}" placeholder="${ph}">${esc(v[key] || '')}</textarea>` : `<input class="field" data-prf="${key}" placeholder="${ph}" value="${esc(v[key] || '')}">`;
+  const write = (what) => `<button class="btn" data-act="pr-write" data-what="${what}"${PRUI.writing === what ? ' disabled' : ''}>${PRUI.writing === what ? 'Writing…' : 'Write it for me'}</button>`;
+  if (PRUI.form === 'commit') return `<div class="pr-form">${field('msg', 'ta', 'Commit message', 5)}<div class="acts">${write('commit')}<span style="flex:1"></span><button class="btn" data-act="pr-form" data-f="">Cancel</button><button class="btn pri" data-act="pr-commit">Commit</button></div></div>`;
+  if (PRUI.form === 'branch') return `<div class="pr-form"><div class="pr-note">The branch starts here and keeps your changes.</div>${field('branch', 'in', 'Branch name')}<div class="acts"><span style="flex:1"></span><button class="btn" data-act="pr-form" data-f="">Cancel</button><button class="btn pri" data-act="pr-branch-go">Start branch</button></div></div>`;
+  if (PRUI.form === 'create') return `<div class="pr-form">${field('title', 'in', 'Title')}${field('body', 'ta', 'Description', 7)}${field('base', 'in', 'Merge into')}<div class="acts"><label class="switch${v.draft ? ' on' : ''}" data-act="pr-draft-toggle"><i></i><span>Draft</span></label><span style="flex:1"></span>${write('pull_request')}</div><div class="acts"><span style="flex:1"></span><button class="btn" data-act="pr-form" data-f="">Cancel</button><button class="btn pri" data-act="pr-create-go">Create</button></div></div>`;
+  return '';
+}
+function prStepsHtml(id, m, st, ready, withOpen) {
+  const g = st.git, files = g.uncommitted, pushed = g.pushed && g.unpushed === 0;
+  const row = (done, title, sub, btn) => `<div class="pr-row"><span class="ck ${done ? 'passing' : 'none'}">${ic(done ? 'check' : 'info')}</span><div class="grow">${esc(title)}${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</div>${btn || ''}</div>`;
+  let h = `<div class="pr-sec"><div class="lbl">${withOpen ? 'Open a pull request' : 'More work'}</div>`;
+  if (!g.remote || !g.github) h += `<div class="pr-note">${g.remote ? 'The origin isn\'t a GitHub repo' : 'This checkout has no origin to push to'}</div>`;
+  h += row(files === 0, files === 0 ? 'Everything is committed' : plural(files, 'file changed', 'files changed'), g.branch ? `on ${g.branch}` : '', files ? '<button class="btn" data-act="pr-form" data-f="commit">Commit…</button>' : '');
+  const onMain = g.branch && g.default_branch && g.branch === g.default_branch;
+  if (onMain) {
+    h += row(false, `On ${g.default_branch}, the main branch`, 'Start a branch for this work before pushing', '<button class="btn" data-act="pr-form" data-f="branch">Start a branch…</button>');
+    return h + '</div>' + prFormHtml(id, st);
+  }
+  if (!ready) return h + '</div>' + prFormHtml(id, st) + prConnectHtml();
+  const can = g.remote && g.github && g.branch;
+  h += row(pushed, pushed ? 'Pushed' : g.pushed ? plural(g.unpushed, 'commit not pushed', 'commits not pushed') : g.unpushed ? `${plural(g.unpushed, 'commit', 'commits')} to publish` : 'Not pushed yet', pushed || !g.branch ? '' : `to origin/${g.branch}`, can && !pushed ? '<button class="btn" data-act="pr-push">Push</button>' : '');
+  if (withOpen) h += row(false, 'No pull request yet', g.base ? `into ${g.base}` : '', can && pushed ? '<button class="btn pri" data-act="pr-form" data-f="create">Create pull request…</button>' : '');
+  return h + '</div>' + prFormHtml(id, st);
+}
+function prSheetHtml(id) {
+  const s = S.sessions.get(id);
+  if (!s) return '';
+  const m = s.meta, st = S.prs.get(id), ready = S.gh.state === 'ready';
+  const d = st && st.pr;
+  const head = (title, state, url) => `<div class="rowx" style="margin-bottom:4px"><span class="prchip ${state || ''}">${ic('pr')}</span><b style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(title)}</b>${state ? `<span class="pr-note">${esc(PR_STATE[state])}</span>` : ''}<button class="iconbtn" data-act="pr-refresh" aria-label="Check GitHub now">${ic('refresh')}</button>${url ? `<a class="iconbtn" href="${esc(url)}" target="_blank" rel="noopener noreferrer" aria-label="Open on GitHub">${ic('chev')}</a>` : ''}</div>`;
+  if (!st) return head(m.pr ? `#${m.pr.number}` : 'Pull request', m.pr && m.pr.state, m.pr && m.pr.url) + '<div class="pr-note">Reading the checkout…</div>';
+  let h = '';
+  if (st.error) h += `<div class="pr-note warn">${esc(st.error)}</div>`;
+  if (!d) return head('Pull request', null, null) + h + prStepsHtml(id, m, st, ready, true);
+  const live = d.state === 'open' || d.state === 'draft';
+  h = head(`#${d.number} ${d.title}`, d.state, d.url) + h;
+  h += `<div class="pr-note">${ic('branch', 'sm')} ${esc(d.head)} → ${esc(d.base)}${d.review !== 'none' ? ` · ${esc(REVIEW_WORD[d.review] || d.review)}` : ''}${d.mergeable === 'conflicting' ? ' · <span style="color:var(--warn)">Has conflicts</span>' : ''}</div>`;
+  if (live && !ready) return h + prConnectHtml();
+  if (live) {
+    const failing = d.checks.filter((c) => c.state === 'failing').length, running = d.checks.filter((c) => c.state === 'pending').length, passed = d.checks.filter((c) => c.state === 'passing').length;
+    const parts = [failing && `${failing} failing`, running && `${running} running`, passed && `${passed} passed`].filter(Boolean).join(' · ');
+    h += `<div class="pr-sec"><div class="lbl">Checks <span style="text-transform:none;letter-spacing:0;font-weight:400">${esc(parts)}</span><span class="sp"></span>${failing ? '<button class="btn" data-act="pr-fix">Fix failing checks</button>' : ''}</div>`;
+    h += d.checks.length ? d.checks.map((c) => `<div class="pr-row"><span class="ck ${c.state === 'skipped' ? 'none' : c.state}">${ic(c.state === 'passing' ? 'check' : c.state === 'failing' ? 'x' : 'info')}</span><div class="grow">${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">` : ''}${esc(c.workflow && c.workflow !== c.name ? c.workflow + ' / ' + c.name : c.name)}${c.url ? '</a>' : ''}</div><span class="sub">${CHECK_WORD[c.state] || c.state}</span></div>`).join('') : '<div class="pr-note">No checks reported</div>';
+    h += '</div>';
+    const picked = prPicked(id, d), open = d.threads.filter((t) => !t.resolved).length;
+    h += `<div class="pr-sec"><div class="lbl">Review comments <span style="text-transform:none;letter-spacing:0;font-weight:400">${open} open</span><span class="sp"></span>${d.threads.length ? `<button class="btn" data-act="pr-send"${picked.size ? '' : ' disabled'}>Send ${picked.size || ''} to the agent</button>` : ''}</div>`;
+    h += d.threads.length ? d.threads.map((t) => {
+      const c = t.comments[0] || {}, by = [...new Set(t.comments.map((x) => x.author))].join(', ');
+      const place = t.path ? (t.line ? `${t.path}:${t.line}` : t.path) : 'Pull request';
+      return `<div class="pr-row"><input type="checkbox" data-act="pr-pick" data-t="${esc(t.id)}"${picked.has(t.id) ? ' checked' : ''}><div class="grow"><div class="place">${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc(place)}</a>` : esc(place)}${t.resolved ? ' <span style="color:var(--ok)">resolved</span>' : t.outdated ? ' <span class="sub">outdated</span>' : ''}</div><div class="quote">${esc((c.body || '').trim())}</div><div class="sub">${esc(by)}${t.comments.length > 1 ? ' · ' + plural(t.comments.length, 'comment', 'comments') : ''}</div></div></div>`;
+    }).join('') : '<div class="pr-note">No comments yet</div>';
+    h += '</div>';
+    const blocked = d.mergeable === 'conflicting' || d.state === 'draft';
+    const methods = d.merge_methods.length ? d.merge_methods : ['squash', 'merge', 'rebase'];
+    h += `<div class="pr-sec"><div class="pr-form"><div class="acts"><span class="pr-note${blocked ? ' warn' : ''}" style="flex:1">${d.mergeable === 'conflicting' ? 'Resolve the conflicts before merging' : d.state === 'draft' ? 'Still a draft' : ''}</span><select class="field" id="pr-method" style="width:auto">${methods.map((x) => `<option value="${x}">${esc(METHOD_WORD[x] || x)}</option>`).join('')}</select><button class="btn pri" data-act="pr-merge"${blocked ? ' disabled' : ''}>Merge…</button></div></div></div>`;
+    h += prStepsHtml(id, m, st, ready, false);
+  } else {
+    const tidy = d.state === 'merged' && !m.worktree && d.base ? `<button class="btn" data-act="pr-switch">Switch to ${esc(d.base)}</button>` : d.state === 'merged' && wtLive(m) ? '<button class="btn" data-act="m-wt-remove" data-sid="' + id + '">Remove worktree…</button>' : '';
+    h += `<div class="pr-sec"><div class="acts pr-form"><span class="pr-note" style="flex:1">${d.state === 'merged' ? 'Merged into ' + esc(d.base) + '.' : 'Closed without merging.'}</span>${tidy}</div></div>`;
+  }
+  return h;
+}
+function renderPrSheet() {
+  if (!PRUI.id || !$('#sheet-wrap').classList.contains('open')) return;
+  // Don't pull the form from under someone typing.
+  const a = document.activeElement;
+  if (a && $('#sheet').contains(a) && a.matches('input[type=text],input:not([type]),textarea')) return;
+  const sc = $('#sheet').scrollTop;
+  $('#sheet').innerHTML = `<div class="grab"></div>${prSheetHtml(PRUI.id)}`;
+  $('#sheet').scrollTop = sc;
+}
+function openPrSheet(id) {
+  PRUI.id = id; PRUI.form = null; PRUI.vals = {}; PRUI.writing = null;
+  openSheet(prSheetHtml(id));
+  send({ type: 'pr_refresh', id }, true);
+}
+$('#sheet-wrap').addEventListener('transitionend', () => { if (!$('#sheet-wrap').classList.contains('open')) PRUI.id = null; });
+function onPrDraft(ev) {
+  if (ev.id !== PRUI.id) return;
+  const asked = PRUI.writing === ev.what;
+  PRUI.writing = null;
+  if (ev.error) toast(ev.error, 'warning');
+  if (!ev.error && ev.what === 'commit') PRUI.vals.msg = ev.body ? `${ev.title}\n\n${ev.body}` : ev.title;
+  if (!ev.error && ev.what === 'pull_request' && ev.title && (asked || !PRUI.vals.title || !PRUI.vals.body)) { PRUI.vals.title = ev.title; PRUI.vals.body = ev.body; }
+  const a = document.activeElement; if (a) a.blur();
+  renderPrSheet();
+}
+const prDetails = () => { const st = S.prs.get(PRUI.id); return st && st.pr; };
+
+/* ======================= changes ======================= */
+/* What git says changed in the chat's checkout (scripts and formatters too, not only the agent's
+   edit tool), fetched on demand: patches are too big for the snapshot. */
+const CHG = { id: null, data: null, error: '', open: new Map(), timer: 0 };
+const CHG_LETTER = { added: 'A', modified: 'M', deleted: 'D', renamed: 'R' };
+const changesButton = (m) => (m.kind === 'chat' && !m.parent && !m.general ? `<button class="iconbtn" data-act="chg-open" data-sid="${m.id}" aria-label="Changes" title="Changes">${ic('diff')}</button>` : '');
+async function chgFetch(id, path) {
+  const r = await fetch(`/api/sessions/${encodeURIComponent(id)}/changes${path ? `?path=${encodeURIComponent(path)}` : ''}`, { credentials: 'same-origin', cache: 'no-store' });
+  if (r.status === 401) { checkAuth(); throw new Error('Sign in again'); }
+  const body = await r.json();
+  if (!r.ok) throw new Error(body.error || "Couldn't read the changes");
+  return body;
+}
+function chgNote(f) {
+  const bits = [];
+  if (f.old_path) bits.push(`from ${f.old_path}`);
+  if (f.untracked) bits.push('untracked');
+  if (f.binary) bits.push('binary');
+  if (f.mode) bits.push(`mode ${f.mode[0].replace(/^100/, '')} → ${f.mode[1].replace(/^100/, '')}`);
+  if (f.clipped) bits.push('too large to show in full');
+  return bits.join(' · ');
+}
+function chgPatchHtml(f, p) {
+  if (!p || p.loading) return '<div class="pr-note" style="padding:6px 2px">Loading…</div>';
+  if (p.error) return `<div class="pr-note warn" style="padding:6px 2px">${esc(p.error)}</div>`;
+  const i = p.patch.indexOf('\n@@ ');
+  if (i < 0) return `<div class="pr-note" style="padding:6px 2px">${f.binary ? 'A binary file: no lines to show.' : f.clipped ? 'Too large to show.' : 'No lines changed.'}</div>`;
+  const lines = p.patch.slice(i + 1).trimEnd().split('\n').map((l) => `<div class="${l[0] === '+' ? 'a' : l[0] === '-' ? 'd' : l[0] === '@' ? 'h' : ''}">${esc(l) || ' '}</div>`).join('');
+  return `<div class="chg-patch">${lines}</div>${f.clipped ? '<div class="pr-note" style="padding:2px">The rest of this file is cut.</div>' : ''}`;
+}
+function changesSheetHtml() {
+  const d = CHG.data, head = (sub) => `<div class="rowx" style="margin-bottom:4px"><span class="prchip">${ic('diff')}</span><b style="flex:1;min-width:0">Changes${sub ? ` <span class="pr-note" style="font-weight:400">${esc(sub)}</span>` : ''}</b><button class="iconbtn" data-act="chg-refresh" aria-label="Read the checkout again">${ic('refresh')}</button></div>`;
+  if (CHG.error) return head('') + `<div class="pr-note warn">${esc(CHG.error)}</div>`;
+  if (!d) return head('') + '<div class="pr-note">Reading the checkout…</div>';
+  const added = d.files.reduce((n, f) => n + f.added, 0), removed = d.files.reduce((n, f) => n + f.removed, 0);
+  let h = head(`vs ${d.against}`);
+  if (!d.files.length) return h + `<div class="pr-note">Nothing differs from ${esc(d.against === 'HEAD' ? 'the last commit' : d.against)} in this checkout.</div>`;
+  h += `<div class="pr-note" style="margin-bottom:6px">${plural(d.files.length + (d.omitted || 0), 'file', 'files')} · <span style="color:var(--ok)">+${added}</span> <span style="color:var(--crit)">−${removed}</span></div>`;
+  for (const f of d.files) {
+    const slash = f.path.lastIndexOf('/'), name = f.path.slice(slash + 1), dir = slash >= 0 ? f.path.slice(0, slash) : '', note = chgNote(f), open = CHG.open.has(f.path);
+    h += `<button class="chg-f" data-act="chg-file" data-p="${esc(f.path)}"><span class="st ${f.status}">${CHG_LETTER[f.status] || 'M'}</span><span class="nm"><b>${esc(name)}</b><span class="where">${esc([dir, note].filter(Boolean).join(' · '))}</span></span><span class="num">${f.added ? `<span class="a">+${f.added}</span>` : ''}${f.removed ? `<span class="d">−${f.removed}</span>` : ''}</span></button>`;
+    if (open) h += chgPatchHtml(f, CHG.open.get(f.path));
+  }
+  if (d.omitted) h += `<div class="pr-note" style="margin-top:8px">${plural(d.omitted, 'more changed file', 'more changed files')} aren't listed.</div>`;
+  return h;
+}
+function renderChangesSheet() {
+  if (!CHG.id || $('#sheet').dataset.kind !== 'changes' || !$('#sheet-wrap').classList.contains('open')) return;
+  const sc = $('#sheet').scrollTop;
+  $('#sheet').innerHTML = `<div class="grab"></div>${changesSheetHtml()}`;
+  $('#sheet').scrollTop = sc;
+}
+async function chgPatch(path) {
+  const id = CHG.id;
+  try {
+    const r = await chgFetch(id, path), f = r.files[0];
+    if (CHG.id === id && CHG.open.has(path)) CHG.open.set(path, f ? { patch: f.patch || '' } : { error: 'That file has no changes any more.' });
+  } catch (e) { if (CHG.id === id && CHG.open.has(path)) CHG.open.set(path, { error: e.message }); }
+  renderChangesSheet();
+}
+async function chgLoad() {
+  const id = CHG.id;
+  if (!id) return;
+  try {
+    const d = await chgFetch(id);
+    if (CHG.id !== id) return;
+    CHG.data = d; CHG.error = '';
+    for (const p of [...CHG.open.keys()]) { if (d.files.some((f) => f.path === p)) chgPatch(p); else CHG.open.delete(p); }
+  } catch (e) { if (CHG.id === id) CHG.error = e.message; }
+  renderChangesSheet();
+}
+/** The chat finished a tool call or a turn: read the checkout again, but not more than once in a while. */
+function chgMaybe(ev) {
+  const done = ev.event === 'status' || (ev.event === 'upsert' && ev.entry.type === 'tool' && (ev.entry.status === 'completed' || ev.entry.status === 'failed'));
+  if (!done || CHG.timer) return;
+  CHG.timer = setTimeout(() => { CHG.timer = 0; chgLoad(); }, 1200);
+}
+function openChanges(id) {
+  CHG.id = id; CHG.data = null; CHG.error = ''; CHG.open = new Map();
+  openSheet(changesSheetHtml());
+  $('#sheet').dataset.kind = 'changes';
+  chgLoad();
+}
+$('#sheet-wrap').addEventListener('transitionend', () => { if (!$('#sheet-wrap').classList.contains('open')) CHG.id = null; });
+
 /* ======================= sheet ======================= */
 function openSheet(html) {
+  $('#sheet').dataset.kind = '';
   $('#sheet').innerHTML = `<div class="grab"></div>${html}`;
   $('#sheet-wrap').classList.add('open');
 }
@@ -1434,17 +1849,33 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('#shee
 /* ======================= composer ======================= */
 function autosize(ta) { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight + 2, window.innerHeight * 0.4) + 'px'; }
 function saveDraft() { if (S.current) { const v = $('#prompt').value; if (v) S.drafts.set(S.current, v); else S.drafts.delete(S.current); } }
-async function sendPrompt() {
+/** The full-screen editor: the composer's own textarea, enlarged, so the draft is the same text. */
+function setFull(on) {
+  const foot = $('#composer');
+  if (foot.classList.contains('full') === on) return;
+  foot.classList.toggle('full', on);
+  $('#expand').innerHTML = ic(on ? 'shrink' : 'expand');
+  const ta = $('#prompt');
+  if (on) ta.focus(); else autosize(ta);
+}
+$('#expand').innerHTML = ic('expand');
+/** `delivery`: normal (queued while the agent works), steer (into the running turn) or interrupt (stop, then send). */
+async function sendPrompt(delivery = 'normal') {
   const ta = $('#prompt'), text = ta.value.trim(), id = S.current;
   if (!text || !id) return;
-  ta.value = ''; S.drafts.delete(id); autosize(ta);
-  const r = await sessionCmd(id, { command: 'prompt', text, attachments: [] });
+  setFull(false);
+  ta.value = ''; S.drafts.delete(id); autosize(ta); renderDeliver();
+  const r = await sessionCmd(id, { command: 'prompt', text, attachments: [], delivery });
   if (!r.ok && !ta.value && S.current === id) { ta.value = text; autosize(ta); }
   else { const sc = $('#scroller'); sc.scrollTop = sc.scrollHeight; }
 }
-$('#prompt').addEventListener('input', (e) => { autosize(e.target); saveDraft(); });
+$('#prompt').addEventListener('input', (e) => { autosize(e.target); saveDraft(); renderDeliver(); });
 $('#prompt').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !isTouch) { e.preventDefault(); sendPrompt(); }
+  const full = $('#composer').classList.contains('full');
+  // Full screen, Enter is a newline and Ctrl/Cmd+Enter sends; Esc goes back.
+  if (e.key === 'Enter' && !e.isComposing && (full ? e.ctrlKey || e.metaKey : !e.shiftKey && !isTouch)) { e.preventDefault(); sendPrompt(); }
+  else if (e.key === 'Escape' && full) setFull(false);
+  else if ((e.key === 'e' || e.key === 'E') && e.shiftKey && (e.ctrlKey || e.metaKey) && !e.altKey) { e.preventDefault(); setFull(!full); }
 });
 $('#mode').addEventListener('change', (e) => { if (S.current) sessionCmd(S.current, { command: 'set_mode', mode: e.target.value }); });
 $('#scroller').addEventListener('scroll', () => { if (!rafId) updateJump(); maybeLoadEarlier(); }, { passive: true });
@@ -1731,14 +2162,27 @@ function termReset() { const ta = $('#term-in'); ta.value = TSENT; T.prev = TSEN
 const SOFT_KEYS = { esc: () => '\x1b', tab: () => '\t', up: () => cursorKey('A'), down: () => cursorKey('B'), left: () => cursorKey('D'), right: () => cursorKey('C'), intr: () => '\x03' };
 
 /* ======================= actions ======================= */
-async function copyText(text) {
-  try { await navigator.clipboard.writeText(text); }
+/** Copies text, with a fallback for plain-http pages, where `navigator.clipboard` doesn't exist. */
+async function copyText(text, btn) {
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; }
   catch (_) {
+    const prev = document.activeElement;
     const ta = document.createElement('textarea');
-    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
-    document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+    ta.value = text; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+    document.body.appendChild(ta); ta.select();
+    try { ok = document.execCommand('copy'); } catch (_) { ok = false; }
+    ta.remove();
+    if (prev && prev.focus) prev.focus({ preventScroll: true });
   }
-  toast('Copied');
+  if (!ok) { toast("Couldn't copy", 'error'); return; }
+  if (!btn) { toast('Copied'); return; }
+  // The button shows a check for a moment, then goes back to what it was.
+  if (btn.dataset.was == null) btn.dataset.was = btn.innerHTML;
+  btn.innerHTML = `${ic('check', 'sm')}<span>Copied</span>`;
+  btn.classList.add('done');
+  clearTimeout(btn._t);
+  btn._t = setTimeout(() => { btn.innerHTML = btn.dataset.was; btn.classList.remove('done'); }, 1500);
 }
 function findEntry(eid) { const s = cur(); if (!s) return null; const i = findPos(s, eid); return i >= 0 ? s.entries[i] : null; }
 const ACTIONS = {
@@ -1750,13 +2194,27 @@ const ACTIONS = {
   'refresh-usage': () => { send({ type: 'refresh_usage' }); toast('Refreshing usage…'); closeSheet(); },
   'toggle-archived': () => { S.showArchived = !S.showArchived; mark({ list: true }); },
   send: () => sendPrompt(),
+  'send-steer': () => sendPrompt('steer'),
+  'send-now': () => sendPrompt('interrupt'),
+  'q-del': (d) => send({ type: 'dequeue', id: d.sid, queue_id: d.q }),
+  'q-now': async (d) => {
+    const s = S.sessions.get(d.sid), q = s && (s.meta.queue || []).find((x) => x.id === d.q);
+    if (!q) return;
+    const r = await send({ type: 'dequeue', id: d.sid, queue_id: d.q });
+    if (r.ok) sessionCmd(d.sid, { command: 'prompt', text: q.text, attachments: q.attachments || [], delivery: 'interrupt' });
+  },
+  expand: () => { const on = !$('#composer').classList.contains('full'); setFull(on); },
   stop: () => S.current && sessionCmd(S.current, { command: 'cancel' }),
   jump: () => {
     const sc = $('#scroller'), s = cur();
     const pending = s && s.entries.find(isPending), el = pending && S.els.get(pending.id);
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' }); else sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' });
   },
-  copy: (d, el) => { const code = el.closest('.code').querySelector('code'); copyText(code.textContent); },
+  'art-open': (d) => openArtifact(d.eid),
+  'art-close': () => closeArtifact(),
+  'art-slide': (d) => { ART.slide = d.to != null ? +d.to : ART.slide + +d.d; artRender(); },
+  copy: (d, el) => { const code = el.closest('.code').querySelector('code'); copyText(code.textContent, el); },
+  'copy-msg': (d, el) => { const e = findEntry(d.eid); if (e) copyText(e.type === 'tool' ? e.output || '' : e.text || '', el); },
   perm: (d, el) => {
     el.closest('.opts').querySelectorAll('button').forEach((b) => { b.disabled = true; });
     sessionCmd(S.current, { command: 'respond_permission', entry_id: d.eid, option_id: d.opt }).then((r) => { if (!r.ok) mark({ all: true }); });
@@ -1806,14 +2264,26 @@ const ACTIONS = {
   'm-read': (d) => { send({ type: 'mark_read', id: d.sid }); closeSheet(); },
   'm-resume': (d) => { send({ type: 'resume', id: d.sid }); closeSheet(); },
   'm-archive': (d) => { const s = S.sessions.get(d.sid); if (s) send({ type: 'archive', id: d.sid, archived: !s.meta.archived }); closeSheet(); },
-  'm-delete': (d) => {
+  'm-delete': async (d) => {
     const s = S.sessions.get(d.sid);
     closeSheet();
-    if (s && window.confirm(`Delete "${s.meta.title}"? This cannot be undone.`)) send({ type: 'delete', id: d.sid });
+    if (!s || !window.confirm(`Delete "${s.meta.title}"? This cannot be undone.`)) return;
+    // A chat with a worktree asks what happens to it; nothing is removed without a yes.
+    if (wtLive(s.meta) && !s.meta.parent) await askRemoveWorktree(s, true);
+    send({ type: 'delete', id: d.sid });
   },
-  'nc-agent': (d) => { NC.agent = d.agent; renderNC(); },
-  'nc-kind': () => { NC.kind = NC.kind === 'design' ? 'chat' : 'design'; $('#nc-kind').classList.toggle('on', NC.kind === 'design'); },
-  'nc-pick': (d) => { const r = NC.rows[+d.i]; if (r) { NC.project = { path: r.p.path, name: r.p.name }; renderNCProject(); } },
+  'm-wt-copy': (d) => { const s = S.sessions.get(d.sid); closeSheet(); if (s && wtOf(s.meta)) copyText(wtOf(s.meta).path); },
+  'm-wt-remove': async (d) => { const s = S.sessions.get(d.sid); closeSheet(); if (s) await askRemoveWorktree(s, false); },
+  'nc-agent': (d) => { NC.agent = d.agent; NC.mode = null; renderNC(); },
+  'nc-kind': () => { NC.kind = NC.kind === 'design' ? 'chat' : 'design'; $('#nc-kind').classList.toggle('on', NC.kind === 'design'); renderNCWorktree(); },
+  'nc-wt': () => { NC.worktree = !NC.worktree; if (NC.project) wtRemember(NC.project.path, NC.worktree); renderNCWorktree(); },
+  'nc-pick': (d) => {
+    const r = NC.rows[+d.i];
+    if (!r) return;
+    NC.project = { path: r.p.path, name: r.p.name, git: (r.p.tags || []).includes('git') || !!r.p.git_branch };
+    NC.worktree = wtWanted(NC.project.path);
+    renderNCProject();
+  },
   'nc-clear': () => { NC.project = null; NC.q = ''; NC.hits = null; renderNCProject(); const q = $('#nc-q'); if (q) q.focus(); },
   'nc-start': () => startNewChat(),
   term: () => { if (S.current && T.shown.has(S.current)) termHide(); else termOpen(); },
@@ -1842,6 +2312,58 @@ const ACTIONS = {
     }
   },
 };
+/* Pull request actions (the panel is above). */
+Object.assign(ACTIONS, {
+  'pr-open': (d) => openPrSheet(d.sid),
+  'pr-refresh': () => { send({ type: 'pr_refresh', id: PRUI.id }); toast('Checking GitHub…'); },
+  'pr-form': (d) => {
+    PRUI.form = d.f || null;
+    const st = S.prs.get(PRUI.id);
+    if (d.f === 'create' && st) { PRUI.vals.base = PRUI.vals.base || st.git.base || ''; send({ type: 'pr_draft', id: PRUI.id, what: 'pull_request', generate: false }, true); }
+    if (d.f === 'branch' && st && !PRUI.vals.branch) PRUI.vals.branch = st.git.suggested_branch || '';
+    renderPrSheet();
+  },
+  'pr-write': (d) => { PRUI.writing = d.what; send({ type: 'pr_draft', id: PRUI.id, what: d.what, generate: true }); renderPrSheet(); },
+  'pr-draft-toggle': () => { PRUI.vals.draft = !PRUI.vals.draft; renderPrSheet(); },
+  'pr-commit': () => { const message = (PRUI.vals.msg || '').trim(); if (!message) return toast('Write a commit message first', 'warning'); send({ type: 'git_commit', id: PRUI.id, message }); PRUI.form = null; PRUI.vals.msg = ''; renderPrSheet(); },
+  'pr-branch-go': () => { const name = (PRUI.vals.branch || '').trim(); if (!name) return; send({ type: 'git_start_branch', id: PRUI.id, name }); PRUI.form = null; renderPrSheet(); },
+  'pr-push': () => send({ type: 'git_push', id: PRUI.id }),
+  'pr-create-go': () => {
+    const v = PRUI.vals;
+    if (!(v.title || '').trim()) return toast('Give the pull request a title', 'warning');
+    send({ type: 'pr_create', id: PRUI.id, title: v.title.trim(), body: v.body || '', base: (v.base || '').trim() || null, draft: !!v.draft });
+    PRUI.form = null; renderPrSheet();
+  },
+  'pr-pick': (d, el) => { const d2 = prDetails(); if (!d2) return; const set = prPicked(PRUI.id, d2); if (set.has(d.t)) set.delete(d.t); else set.add(d.t); PRUI.picks.set(PRUI.id, set); renderPrSheet(); },
+  'pr-fix': () => send({ type: 'pr_fix_checks', id: PRUI.id }).then((r) => { if (r.ok) closeSheet(); }),
+  'pr-send': () => { const d = prDetails(); if (d) send({ type: 'pr_send_comments', id: PRUI.id, threads: [...prPicked(PRUI.id, d)] }).then((r) => { if (r.ok) closeSheet(); }); },
+  'pr-merge': () => {
+    const d = prDetails(), method = $('#pr-method') ? $('#pr-method').value : 'squash';
+    if (!d || !window.confirm(`Merge #${d.number} into ${d.base} (${METHOD_WORD[method] || method})? Mothr can't undo it.`)) return;
+    send({ type: 'pr_merge', id: PRUI.id, method });
+  },
+  'pr-switch': () => send({ type: 'pr_switch_to_base', id: PRUI.id }),
+  'gh-signin': () => send({ type: 'github_sign_in' }),
+  'gh-grant': () => send({ type: 'github_grant_access' }),
+  'gh-cancel': () => send({ type: 'github_cancel_auth' }),
+});
+/* Changes sheet actions (the sheet is above). */
+Object.assign(ACTIONS, {
+  'chg-open': (d) => openChanges(d.sid),
+  'chg-refresh': () => chgLoad(),
+  'chg-file': (d) => {
+    if (CHG.open.has(d.p)) CHG.open.delete(d.p);
+    else { CHG.open.set(d.p, { loading: true }); chgPatch(d.p); }
+    renderChangesSheet();
+  },
+});
+// The open chat keeps its checkout and pull request read while it's on screen.
+setInterval(() => {
+  const s = cur();
+  if (document.hidden || !s || s.meta.parent || s.meta.general || s.meta.kind === 'design') return;
+  send({ type: 'pr_refresh', id: s.meta.id }, true);
+}, 45000);
+
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
   if (!el) return;
@@ -1854,6 +2376,7 @@ document.addEventListener('click', (e) => {
 document.addEventListener('input', (e) => {
   const t = e.target;
   if (t.id === 'nc-q') { NC.q = t.value; searchProjects(); }
+  else if (t.dataset && t.dataset.prf) PRUI.vals[t.dataset.prf] = t.value;
   else if (t.classList.contains('qother')) {
     const q = findEntry(t.dataset.eid);
     if (q) { qState(q).other[+t.dataset.q] = t.value; const b = $('#qnext'); if (b) b.disabled = !dockReady(q); }
@@ -1862,6 +2385,169 @@ document.addEventListener('input', (e) => {
 document.addEventListener('change', (e) => { if (e.target.id === 'nc-mode') NC.mode = e.target.value; });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.id === 'nc-q' && NC.rows && NC.rows.length) { e.preventDefault(); ACTIONS['nc-pick']({ i: 0 }); }
+});
+
+/* ======================= artifacts ======================= */
+/* What the agent made (an `artifact` entry): a card in the chat and a panel beside it. The panel mirrors
+   the desktop's: Markdown documents, paged slides, sandboxed web pages, pictures, and export. */
+// What each kind can be exported as (mirrors `ArtifactKind::formats` in artifact.rs).
+const ART_FORMATS = {
+  document: [['pdf', 'PDF'], ['docx', 'Word (.docx)'], ['html', 'Web page (HTML)'], ['source', 'Markdown']],
+  slides: [['pdf', 'PDF'], ['pptx', 'PowerPoint (.pptx)'], ['html', 'HTML slideshow'], ['source', 'Markdown']],
+  html: [['source', 'HTML file'], ['pdf', 'PDF']],
+  image: [['source', 'Original file']],
+  other: [['source', 'Original file']],
+};
+const ART_KIND = { document: ['doc', 'Document'], slides: ['slides', 'Slides'], html: ['fetch', 'Web page'], image: ['image', 'Image'], link: ['fetch', 'On claude.ai'], other: ['read', 'File'] };
+const ART = { sid: null, eid: null, version: null, slide: 0, text: null, error: null, timer: 0, seen: new Set(), want: 0 };
+const artEntry = () => { const s = ART.sid && S.sessions.get(ART.sid); const i = s ? findPos(s, ART.eid) : -1; return i >= 0 && s.entries[i].type === 'artifact' ? s.entries[i] : null; };
+function artUrl(e, extra = '') {
+  const q = [];
+  if (ART.version) q.push('version=' + ART.version);
+  if (extra) q.push(extra);
+  return `/api/sessions/${encodeURIComponent(ART.sid)}/artifacts/${encodeURIComponent(e.id)}${q.length ? '?' + q.join('&') : ''}`;
+}
+function artCard(e) {
+  const [icon, label] = ART_KIND[e.kind] || ART_KIND.other, n = (e.versions || []).length;
+  // A page on claude.ai (a design or an artifact the agent published): claude.ai can't be framed here
+  // and needs its own sign-in, so it opens in a tab of its own.
+  if (e.kind === 'link' && /^https:\/\//.test(e.url || '')) {
+    return `<a class="art-card" href="${esc(e.url)}" target="_blank" rel="noopener noreferrer"><span class="ai">${ic(icon)}</span><span class="at"><b>${esc(e.title)}</b><span>Opens claude.ai in a new tab</span></span>${ic('chev', 'sm')}</a>`;
+  }
+  const on = ART.eid === e.id && S.current === ART.sid;
+  return `<button class="art-card${on ? ' on' : ''}" data-act="art-open" data-eid="${esc(e.id)}"><span class="ai">${ic(icon)}</span><span class="at"><b>${esc(e.title)}</b><span>${esc(label)} · ${esc(projectName(e.path))}${n > 1 ? ` · ${n} versions` : ''}</span></span>${ic('chev', 'sm')}</button>`;
+}
+function openArtifact(eid) {
+  const s = cur();
+  if (!s) return;
+  if (ART.sid !== s.meta.id || ART.eid !== eid) { ART.version = null; ART.slide = 0; ART.text = null; ART.error = null; }
+  ART.sid = s.meta.id; ART.eid = eid;
+  document.body.classList.add('art-open');
+  artRender(true);
+  artWatch();
+  document.querySelectorAll('.art-card').forEach((c) => c.classList.toggle('on', c.dataset.eid === eid));
+}
+function closeArtifact() {
+  ART.eid = null;
+  document.body.classList.remove('art-open');
+  clearInterval(ART.timer); ART.timer = 0;
+  document.querySelectorAll('.art-card.on').forEach((c) => c.classList.remove('on'));
+}
+/** Slides: a line holding only `---` ends one (JS port of `split_deck` in mothr-core's slides.rs). */
+function splitDeck(text) {
+  let t = String(text).replace(/^﻿/, ''), title = null;
+  const fm = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(t);
+  if (fm && fm[1].trim() && fm[1].split('\n').every((l) => !l.trim() || l.includes(':'))) {
+    const tl = fm[1].split('\n').map((l) => l.trim()).find((l) => l.startsWith('title:'));
+    if (tl) title = tl.slice(6).trim().replace(/^["']|["']$/g, '') || null;
+    t = t.slice(fm[0].length);
+  }
+  const parts = [['']];
+  let fence = null;
+  for (const line of t.split('\n')) {
+    const lt = line.trimStart(), mk = lt.startsWith('```') ? '```' : lt.startsWith('~~~') ? '~~~' : null;
+    if (mk && !fence) fence = mk; else if (mk && fence === mk) fence = null;
+    if (!fence && !mk && line.replace(/\s+$/, '') === '---') { parts.push(['']); continue; }
+    parts[parts.length - 1][0] += line + '\n';
+  }
+  const slides = [];
+  for (const [part] of parts) {
+    let body = '', notes = '', fenced = false, inC = false;
+    for (const line of (part.match(/[^\n]*\n|[^\n]+$/g) || [])) {
+      const lt = line.trimStart();
+      if (!inC && (lt.startsWith('```') || lt.startsWith('~~~'))) fenced = !fenced;
+      if (fenced) { body += line; continue; }
+      let rest = line;
+      while (rest) {
+        if (inC) { const k = rest.indexOf('-->'); if (k < 0) { notes += rest; rest = ''; } else { notes += rest.slice(0, k); rest = rest.slice(k + 3); inC = false; } }
+        else { const k = rest.indexOf('<!--'); if (k < 0) { body += rest; rest = ''; } else { body += rest.slice(0, k); if (notes && !notes.endsWith('\n')) notes += '\n'; rest = rest.slice(k + 4); inC = true; } }
+      }
+    }
+    body = body.trim();
+    if (body) slides.push({ md: body, notes: notes.trim() });
+  }
+  return { title, slides };
+}
+const slideCover = (md) => { const ls = md.split('\n').filter((l) => l.trim()); return /^# /.test(ls[0] || '') && ls.length <= 3 && ls.slice(1).every((l) => !/^\s*([-*+]|\d+[.)]|\||```|>)/.test(l)); };
+const slideHTML = (sl) => `<div class="slide${slideCover(sl.md) ? ' cover' : ''}"><div class="md">${md(sl.md)}</div></div>`;
+function artRender(full) {
+  const e = artEntry(), pane = $('#art');
+  if (!e) { if (ART.eid) closeArtifact(); return; }
+  const [icon, label] = ART_KIND[e.kind] || ART_KIND.other, vs = e.versions || [];
+  const head = `<header class="art-h"><button class="iconbtn" data-act="art-close" aria-label="Close" title="Close">${ic('x')}</button>
+    <div class="ti">${ic(icon, 'sm')}<b>${esc(e.title)}</b><span>${esc(label)}</span></div>
+    ${vs.length > 1 ? `<select class="sel" id="art-ver" aria-label="Version"><option value="">Latest</option>${vs.map((v, i) => `<option value="${i + 1}"${ART.version === i + 1 ? ' selected' : ''}>Version ${i + 1} · ${esc(new Date(v.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }))}</option>`).join('')}</select>` : ''}
+    <select class="sel" id="art-exp" aria-label="Export"><option value="">Export…</option>${(ART_FORMATS[e.kind] || ART_FORMATS.other).map(([id, l]) => `<option value="${id}">${esc(l)}</option>`).join('')}</select>
+    <a class="iconbtn" href="${artUrl(e)}" target="_blank" rel="noopener" aria-label="Open in a tab" title="Open in a tab">${ic('expand')}</a></header>`;
+  let body;
+  if (e.kind === 'html') {
+    // A page of the agent runs in a sandbox: scripts work, but it can't reach this app.
+    body = `<iframe class="art-frame" sandbox="allow-scripts allow-popups allow-forms" src="${artUrl(e)}"></iframe>`;
+  } else if (e.kind === 'image') body = `<img class="art-img" src="${artUrl(e)}" alt="${esc(e.title)}">`;
+  else if (e.kind === 'other') body = `<div class="art-miss">No preview for this file.<br><a href="${artUrl(e, 'download=true')}">Download it</a></div>`;
+  else if (ART.error) body = `<div class="art-miss">${esc(ART.error)}</div>`;
+  else if (ART.text == null) body = `<div class="art-miss">Loading…</div>`;
+  else if (e.kind === 'slides') {
+    const deck = splitDeck(ART.text), n = deck.slides.length;
+    ART.slide = Math.max(0, Math.min(ART.slide, n - 1));
+    const sl = deck.slides[ART.slide];
+    body = !sl ? `<div class="art-miss">No slides yet.</div>` : `<div class="art-slides"><div class="stage">${slideHTML(sl)}</div>
+      <div class="slide-ctl"><button class="iconbtn" data-act="art-slide" data-d="-1" aria-label="Previous"${ART.slide ? '' : ' disabled'}>${ic('back')}</button><span>${ART.slide + 1} / ${n}</span><button class="iconbtn" data-act="art-slide" data-d="1" aria-label="Next"${ART.slide + 1 < n ? '' : ' disabled'}>${ic('chev')}</button></div>
+      ${sl.notes ? `<div class="slide-notes">Notes: ${esc(sl.notes)}</div>` : ''}
+      <div class="strip">${deck.slides.map((s, i) => `<div class="thumb${i === ART.slide ? ' on' : ''}" role="button" tabindex="0" data-act="art-slide" data-to="${i}" aria-label="Slide ${i + 1}">${slideHTML(s)}</div>`).join('')}</div></div>`;
+  } else body = `<div class="art-doc"><div class="md">${md(ART.text)}</div></div>`;
+  const keepScroll = !full && $('.art-b', pane) ? $('.art-b', pane).scrollTop : 0;
+  pane.innerHTML = head + `<div class="art-b">${body}</div>`;
+  if (keepScroll) $('.art-b', pane).scrollTop = keepScroll;
+  if (full || (ART.text == null && !ART.error && (e.kind === 'document' || e.kind === 'slides'))) artFetch();
+}
+/** Read the file (Markdown kinds); the panel redraws when it changed. */
+async function artFetch() {
+  const e = artEntry();
+  if (!e || (e.kind !== 'document' && e.kind !== 'slides')) return;
+  const want = ++ART.want, key = ART.eid + ':' + ART.version;
+  try {
+    const r = await fetch(artUrl(e), { credentials: 'same-origin', cache: 'no-store' });
+    if (want !== ART.want || key !== ART.eid + ':' + ART.version) return;
+    if (!r.ok) { const j = await r.json().catch(() => ({})); const msg = j.error || 'The file is not available'; if (ART.error !== msg) { ART.error = msg; ART.text = null; artRender(); } return; }
+    const text = await r.text();
+    if (text !== ART.text || ART.error) { ART.text = text; ART.error = null; artRender(); }
+  } catch (_) { /* offline: keep what is shown */ }
+}
+/** The agent may rewrite the file while it is open. */
+function artWatch() {
+  clearInterval(ART.timer);
+  ART.timer = setInterval(() => { if (!document.hidden && !ART.version) artFetch(); }, 2500);
+}
+async function artExport(fmt) {
+  const e = artEntry();
+  if (!e || !fmt) return;
+  toast('Making ' + (ART_FORMATS[e.kind].find(([id]) => id === fmt) || [0, fmt])[1] + '…');
+  try {
+    const r = await fetch(artUrl(e, `format=${fmt}&download=true`), { credentials: 'same-origin' });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); toast(j.error || 'Could not export', 'error'); return; }
+    const name = ((r.headers.get('content-disposition') || '').match(/filename="([^"]+)"/) || [])[1] || 'artifact';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(await r.blob());
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  } catch (_) { toast('Could not export', 'error'); }
+}
+document.addEventListener('change', (ev) => {
+  const t = ev.target;
+  if (t.id === 'art-ver') { ART.version = t.value ? +t.value : null; ART.text = null; ART.error = null; artRender(true); }
+  else if (t.id === 'art-exp') { const v = t.value; t.value = ''; artExport(v); }
+});
+document.addEventListener('keydown', (ev) => {
+  if (!ART.eid || /^(INPUT|TEXTAREA|SELECT)$/.test((ev.target.tagName || ''))) return;
+  const e = artEntry();
+  if (!e) return;
+  if (e.kind === 'slides' && ART.text != null && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+    const d = ['ArrowRight', 'ArrowDown', 'PageDown', ' '].includes(ev.key) ? 1 : ['ArrowLeft', 'ArrowUp', 'PageUp'].includes(ev.key) ? -1 : 0;
+    if (d) { ev.preventDefault(); ART.slide += d; artRender(); }
+  }
+  if (ev.key === 'Escape') closeArtifact();
 });
 
 /* ======================= boot ======================= */

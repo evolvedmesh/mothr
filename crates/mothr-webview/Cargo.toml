@@ -1,0 +1,20 @@
+[package]
+name = "mothr-webview"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A window that shows one web page (a local file or a web address), with a profile that keeps sign-ins. Mothr opens artifacts, Storybook and other sites in it."
+
+[[bin]]
+name = "mothr-webview"
+path = "src/main.rs"
+required-features = ["window"]
+
+[features]
+# The window itself needs the platform's web view (WebKitGTK on Linux), so it isn't built by
+# default: `cargo build -p mothr-webview --features window`.
+window = ["dep:wry", "dep:tao"]
+
+[dependencies]
+wry = { version = "0.58", optional = true }
+tao = { version = "0.38", optional = true }

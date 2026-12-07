@@ -5,6 +5,7 @@ mod composer;
 mod export;
 mod gallery;
 mod pages;
+mod studio;
 mod viewer;
 
 pub use gallery::{DesignsEvent, DesignsPage};

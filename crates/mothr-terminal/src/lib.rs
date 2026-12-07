@@ -1,8 +1,10 @@
 //! Terminals beside chats: the user's own shell on a pty, started in the chat's primary repo.
 //!
 //! The hub owns every terminal, so the desktop, the web client and the phone all see the same
-//! shell. `alacritty_terminal` runs the pty and keeps the screen grid. The desktop paints that
-//! grid directly ([`Terminal::term`]); remote clients get [`TerminalScreen`] snapshots.
+//! shell. `alacritty_terminal` runs the pty and keeps the screen grid. Remote clients get
+//! [`TerminalScreen`] snapshots. The desktop app, which runs in another process than the hub,
+//! attaches to the raw bytes of the shell ([`Terminal::attach`]) and paints a [`Mirror`] of its
+//! own that they feed.
 
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
@@ -21,7 +23,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use tokio::sync::{broadcast, watch};
 
+mod mirror;
+mod stream;
+mod tee;
+
 pub use alacritty_terminal;
+pub use mirror::Mirror;
+pub use stream::{Chunk, Replay, ResizeRequest, StreamStatus};
+use stream::RawStream;
 
 const SCROLLBACK: usize = 10_000;
 /// A size a viewer can't sensibly ask for is clamped to this range.
@@ -31,26 +40,43 @@ const MAX_ROWS: u16 = 200;
 /// The emulator state a viewer paints from.
 pub type SharedTerm = Arc<FairMutex<Term<Listener>>>;
 
-/// Forwards what the emulator reports (new output, a title, the shell exiting) to its terminal.
+/// Whoever an emulator reports to: the hub's [`Terminal`], or a viewer's [`Mirror`].
+pub(crate) trait Events: Send + Sync {
+    fn on_event(&self, run: u64, event: TermEvent);
+}
+
+/// Forwards what the emulator reports (new output, a title, the shell exiting) to its owner.
 #[derive(Clone)]
 pub struct Listener {
-    terminal: Weak<Terminal>,
+    sink: Weak<dyn Events>,
     /// Which run of the shell this is; a restarted terminal ignores the old one's last words.
     run: u64,
 }
 
+impl Listener {
+    pub(crate) fn new(sink: Weak<dyn Events>, run: u64) -> Self {
+        Self { sink, run }
+    }
+}
+
 impl EventListener for Listener {
     fn send_event(&self, event: TermEvent) {
-        if let Some(t) = self.terminal.upgrade() {
+        if let Some(t) = self.sink.upgrade() {
             t.on_event(self.run, event);
         }
     }
 }
 
+impl Events for Terminal {
+    fn on_event(&self, run: u64, event: TermEvent) {
+        Terminal::on_event(self, run, event);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
-struct Size {
-    cols: usize,
-    rows: usize,
+pub(crate) struct Size {
+    pub(crate) cols: usize,
+    pub(crate) rows: usize,
 }
 
 impl Dimensions for Size {
@@ -96,6 +122,8 @@ pub struct Terminal {
     changed: watch::Sender<u64>,
     /// Text a program asked to put on the clipboard (OSC 52); the desktop copies it.
     clipboard: broadcast::Sender<String>,
+    /// What the shell wrote, for viewers that run an emulator of their own.
+    stream: Arc<RawStream>,
     on_change: Arc<dyn Fn(TerminalId) + Send + Sync>,
 }
 
@@ -120,6 +148,11 @@ impl Terminal {
     /// The emulator, while the shell runs.
     pub fn term(&self) -> Option<SharedTerm> {
         self.state.lock().running.as_ref().map(|r| r.term.clone())
+    }
+
+    /// What the shell wrote so far, and then what it writes, for a viewer's [`Mirror`].
+    pub fn attach(&self) -> Replay {
+        self.stream.attach()
     }
 
     /// Wakes whenever the screen, the title or the running state changes.
@@ -150,8 +183,12 @@ impl Terminal {
         st.exited = None;
         let (cols, rows) = st.size.unwrap_or((80, 24));
         let size = Size { cols: cols as usize, rows: rows as usize };
-        let listener = Listener { terminal: Arc::downgrade(self), run: st.run };
-        match spawn_shell(&self.cwd, size, st.cell, listener) {
+        let sink: Arc<dyn Events> = self.clone();
+        let listener = Listener::new(Arc::downgrade(&sink), st.run);
+        let stream = self.stream.clone();
+        let run = stream.reset(cols, rows);
+        let tap: tee::Tap = Arc::new(move |bytes| stream.write(run, bytes));
+        match spawn_shell(&self.cwd, size, st.cell, listener, tap) {
             Ok(r) => {
                 st.running = Some(r);
                 st.size = Some((cols, rows));
@@ -183,6 +220,7 @@ impl Terminal {
         if let Some(r) = &st.running {
             r.term.lock().resize(Size { cols: cols as usize, rows: rows as usize });
             let _ = r.pty.send(Msg::Resize(window_size(cols, rows, st.cell)));
+            self.stream.resize(cols, rows);
         }
         drop(st);
         self.touch();
@@ -287,6 +325,7 @@ impl Terminals {
             state: Mutex::new(State::default()),
             changed: watch::channel(0).0,
             clipboard: broadcast::channel(8).0,
+            stream: Arc::new(RawStream::new()),
             on_change: self.on_change.clone(),
         });
         self.map.lock().insert(id, t.clone());
@@ -336,7 +375,7 @@ fn window_size(cols: u16, rows: u16, cell: (u16, u16)) -> WindowSize {
     WindowSize { num_lines: rows, num_cols: cols, cell_width: w, cell_height: h }
 }
 
-fn spawn_shell(cwd: &Path, size: Size, cell: (u16, u16), listener: Listener) -> anyhow::Result<Running> {
+fn spawn_shell(cwd: &Path, size: Size, cell: (u16, u16), listener: Listener, tap: tee::Tap) -> anyhow::Result<Running> {
     let mut env = HashMap::new();
     env.insert("TERM".to_string(), "xterm-256color".to_string());
     env.insert("COLORTERM".to_string(), "truecolor".to_string());
@@ -350,7 +389,7 @@ fn spawn_shell(cwd: &Path, size: Size, cell: (u16, u16), listener: Listener) -> 
     let config = Config { scrolling_history: SCROLLBACK, ..Default::default() };
     let term = Arc::new(FairMutex::new(Term::new(config, &size, listener.clone())));
     let pty = tty::new(&options, window_size(size.cols as u16, size.rows as u16, cell), 0)?;
-    let event_loop = EventLoop::new(term.clone(), listener, pty, false, false)?;
+    let event_loop = EventLoop::new(term.clone(), listener, tee::Tee::new(pty, tap), false, false)?;
     let sender = event_loop.channel();
     event_loop.spawn();
     Ok(Running { term, pty: sender })
@@ -516,5 +555,58 @@ mod tests {
         assert_eq!((s.cols, s.rows), (60, 10));
         assert!(terminals.close(id));
         assert!(terminals.get(id).is_none());
+    }
+
+    /// The text on the screen of a viewer's emulator, rows joined by newlines.
+    fn mirror_text(m: &Mirror) -> String {
+        use alacritty_terminal::grid::Dimensions as _;
+        let Some(term) = m.term() else { return String::new() };
+        let term = term.lock();
+        (0..term.screen_lines() as i32)
+            .map(|r| (0..term.columns()).map(|c| term.grid()[Line(r)][Column(c)].c).collect::<String>().trim_end().to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn a_mirror_fed_from_the_stream_shows_the_shell_before_and_after_it_attached() {
+        if cfg!(windows) {
+            return;
+        }
+        let terminals = Terminals::new(|_| {});
+        let t = terminals.open(TerminalId::new_v4(), std::env::temp_dir());
+        t.resize(70, 12, None);
+        t.write(b"echo mothr-fi''rst\r".to_vec());
+        let wait_for = |what: &str, mirror: &Mirror| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < deadline && !mirror_text(mirror).contains(what) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(mirror_text(mirror).contains(what), "mirror was:\n{}", mirror_text(mirror));
+        };
+        // Wait until the shell has said it, so the viewer below attaches late.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline && !t.screen().text().contains("mothr-first") {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let mirror = Mirror::new();
+        let mut replay = t.attach();
+        mirror.apply_all(std::mem::take(&mut replay.chunks), true);
+        assert_eq!(mirror.size(), Some((70, 12)));
+        wait_for("mothr-first", &mirror);
+        // What the shell writes next comes live, in the size it was resized to.
+        t.resize(50, 10, None);
+        t.write(b"echo mothr-se''cond\r".to_vec());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline && !mirror_text(&mirror).contains("mothr-second") {
+            while let Ok(chunk) = replay.live.try_recv() {
+                mirror.apply(chunk);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(mirror.size(), Some((50, 10)));
+        wait_for("mothr-second", &mirror);
+        assert!(mirror_text(&mirror).contains("mothr-first"));
+        terminals.close_all();
     }
 }

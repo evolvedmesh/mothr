@@ -5,7 +5,7 @@
 //! MOTHR_DEMO_TOKEN=devtoken-devtoken-devtoken cargo run -p mothr-remote --example demo
 //! ```
 //!
-//! With `MOTHR_HOME` set (a temp dir), the Claude chat's picture is written there and served.
+//! With `MOTHR_HOME` set (a temp dir), the Claude chat's picture and artifacts are written there and served.
 
 use chrono::Utc;
 use mothr_core::*;
@@ -18,6 +18,13 @@ use tokio::sync::{Notify, broadcast};
 
 /// The picture in the demo's Claude chat, served from the images folder.
 const DEMO_IMAGE: &str = "demo-chart.png";
+/// The files the Claude chat "made" (written under the throwaway profile's artifacts folder).
+const DEMO_ARTIFACTS: [(&str, &str, &str, ArtifactKind); 3] = [
+    ("art-doc", "demo-artifact.md", include_str!("demo-artifact.md"), ArtifactKind::Document),
+    ("art-deck", "demo-deck.md", include_str!("demo-deck.md"), ArtifactKind::Slides),
+    ("art-page", "demo-page.html", include_str!("demo-page.html"), ArtifactKind::Html),
+];
+const DEMO_TITLES: [&str; 3] = ["Mothr artifacts", "Why artifacts", "A web page"];
 
 /// Terminals with a new screen to send, and the wake-up for the task that sends them.
 type Dirty = Arc<(Mutex<HashSet<TerminalId>>, Notify)>;
@@ -141,6 +148,7 @@ impl DemoHub {
                 output: None,
                 diffs: vec![],
                 locations: vec![],
+                declined: false,
             };
             hub.emit(
                 id,
@@ -157,15 +165,33 @@ impl DemoHub {
                     entry: Entry::Tool(tool),
                 },
             );
+            // "slow" in the prompt: keep working for a while, to try what the composer offers while busy.
+            if prompt.to_lowercase().contains("slow") {
+                pause(20_000);
+            }
             // "permission" / "question" in the prompt: stop and wait for the user, like a real
             // agent would ("later" waits a few seconds first, to test phone notifications).
             let lower = prompt.to_lowercase();
             if lower.contains("permission") || lower.contains("question") {
                 pause(if lower.contains("later") { 8_000 } else { 300 });
                 let entry = if lower.contains("permission") {
+                    // The tool call the permission is for, waiting like a real agent's.
+                    let waiting = ToolCall {
+                        id: new_entry_id(),
+                        name: "Bash".into(),
+                        title: "cargo publish -p mothr-core".into(),
+                        kind: ToolKind::Execute,
+                        status: ToolStatus::Pending,
+                        input: Some("cargo publish -p mothr-core".into()),
+                        output: None,
+                        diffs: vec![],
+                        locations: vec![],
+                        declined: false,
+                    };
+                    hub.emit(id, SessionEvent::Upsert { entry: Entry::Tool(waiting.clone()) });
                     Entry::Permission(PermissionRequest {
                         id: new_entry_id(),
-                        tool_call_id: None,
+                        tool_call_id: Some(waiting.id),
                         title: "Run `cargo publish`".into(),
                         detail: Some("cargo publish -p mothr-core".into()),
                         kind: ToolKind::Execute,
@@ -243,6 +269,15 @@ impl DemoHub {
                     status: SessionStatus::Idle,
                 },
             );
+            // What was queued while it worked goes next, like the hub does.
+            let next = {
+                let mut list = hub.sessions.lock().unwrap();
+                list.iter_mut().find(|s| s.meta.id == id).and_then(|s| (!s.meta.queue.is_empty()).then(|| s.meta.queue.remove(0)))
+            };
+            if let Some(q) = next {
+                hub.with_meta(id, |_| {});
+                hub.fake_turn(id, q.text);
+            }
         });
     }
 }
@@ -276,8 +311,10 @@ impl HubApi for DemoHub {
             tags: vec!["rust".into()],
             ..ProjectRef::from_path(p.into())
         };
+        let sessions = self.sessions.lock().unwrap().clone();
+        let pull_requests = sessions.iter().filter(|s| s.meta.pr.is_some()).map(|s| demo_pr_status(s.meta.id)).collect();
         HubSnapshot {
-            sessions: self.sessions.lock().unwrap().clone(),
+            sessions,
             agents: vec![
                 agent(AgentKind::ClaudeCode, true),
                 agent(AgentKind::Codex, true),
@@ -294,6 +331,8 @@ impl HubApi for DemoHub {
             terminals: self.terminals.screens(),
             agent_models: [(AgentKind::ClaudeCode, claude_models())].into(),
             drafts: self.drafts.lock().unwrap().clone(),
+            github: GithubSnapshot { status: GithubStatus::Ready { user: "me".into() }, ..Default::default() },
+            pull_requests,
             ..Default::default()
         }
     }
@@ -321,9 +360,17 @@ impl HubApi for DemoHub {
                 project,
                 mode,
                 prompt,
+                worktree,
                 ..
             } => {
-                let state = SessionState::new(SessionMeta::new(agent, kind, project, mode));
+                let mut meta = SessionMeta::new(agent, kind, project, mode);
+                if worktree.is_some() {
+                    // No real checkout here: just what the views show for one.
+                    let words: Vec<String> = prompt.as_deref().unwrap_or_default().split_whitespace().take(4).map(|w| w.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase()).filter(|w| !w.is_empty()).collect();
+                    let slug = if words.is_empty() { "chat".to_string() } else { words.join("-") };
+                    meta.worktree = Some(Worktree { path: format!("/tmp/mothr-demo/worktrees/{slug}").into(), branch: format!("mothr/{slug}"), base: "main".into(), creating: false, removed: false });
+                }
+                let state = SessionState::new(meta);
                 let id = state.meta.id;
                 self.sessions.lock().unwrap().push(state.clone());
                 let _ = self.tx.send(HubEvent::SessionCreated {
@@ -345,7 +392,15 @@ impl HubApi for DemoHub {
             }
             AppCommand::Session { id, command } => {
                 match command {
-                    SessionCommand::Prompt { text, .. } => this.fake_turn(id, text),
+                    SessionCommand::Prompt { text, attachments, delivery } => {
+                        let busy = this.session(id).is_some_and(|s| matches!(s.meta.status, SessionStatus::Working | SessionStatus::NeedsInput));
+                        if busy && delivery == Delivery::Normal {
+                            let q = QueuedPrompt { id: new_entry_id(), text, attachments };
+                            this.with_meta(id, |m| m.queue.push(q));
+                        } else {
+                            this.fake_turn(id, text);
+                        }
+                    }
                     SessionCommand::Cancel => this.emit(
                         id,
                         SessionEvent::Status {
@@ -391,6 +446,10 @@ impl HubApi for DemoHub {
                 }
                 Ok(None)
             }
+            AppCommand::Dequeue { id, queue_id } => Ok({
+                this.with_meta(id, |m| m.queue.retain(|q| q.id != queue_id));
+                None
+            }),
             AppCommand::SaveDraft { draft } => {
                 let mut drafts = self.drafts.lock().unwrap();
                 drafts.retain(|d| d.id != draft.id);
@@ -461,12 +520,39 @@ impl HubApi for DemoHub {
                 }
                 Ok(None)
             }
+            AppCommand::RemoveWorktree { id, .. } => Ok({
+                this.with_meta(id, |m| {
+                    if let Some(w) = m.worktree.as_mut() {
+                        w.removed = true;
+                    }
+                });
+                None
+            }),
             AppCommand::Delete { id } => {
                 if self.terminals.close(id) {
                     let _ = self.tx.send(HubEvent::TerminalClosed { id });
                 }
                 self.sessions.lock().unwrap().retain(|s| s.meta.id != id);
                 let _ = self.tx.send(HubEvent::SessionRemoved { id });
+                Ok(None)
+            }
+            AppCommand::PrDraft { id, what, .. } => {
+                let (title, body) = match what {
+                    PrDraftKind::Commit => ("fix(auth): keep the session across restarts".to_string(), "The cookie was dropped when the server restarted.".to_string()),
+                    PrDraftKind::PullRequest => ("fix(auth): refactor the middleware".to_string(), "## Summary\n\nSplits the auth middleware in two.".to_string()),
+                };
+                let _ = self.tx.send(HubEvent::PrDraft { id, what, title, body, generated: true, error: None });
+                Ok(None)
+            }
+            AppCommand::PrRefresh { id } => {
+                let has_pr = self.session(id).is_some_and(|s| s.meta.pr.is_some());
+                let status = if has_pr {
+                    demo_pr_status(id)
+                } else {
+                    // A chat on the main branch with changes: the first steps of the way out.
+                    PrStatus { chat: id, git: GitState { branch: Some("main".into()), default_branch: Some("main".into()), base: Some("main".into()), remote: true, github: Some("me/website".into()), uncommitted: 3, suggested_branch: "mothr/landing-page-copy".into(), ..Default::default() }, pr: None, error: None }
+                };
+                let _ = self.tx.send(HubEvent::PrStatus { status });
                 Ok(None)
             }
             other => {
@@ -499,7 +585,7 @@ impl HubApi for DemoHub {
                 };
                 let ni = indices(name)?;
                 Some(ProjectHit {
-                    project: ProjectRef::from_path(PathBuf::from(&path)),
+                    project: ProjectRef { tags: vec!["git".into()], ..ProjectRef::from_path(PathBuf::from(&path)) },
                     score: 100,
                     name_indices: ni,
                     path_indices: indices(&path).unwrap_or_default(),
@@ -508,6 +594,21 @@ impl HubApi for DemoHub {
             })
             .take(limit)
             .collect()
+    }
+
+    fn worktree_status(&self, _id: SessionId) -> anyhow::Result<WorktreeStatus> {
+        Ok(WorktreeStatus { exists: true, uncommitted: 2, unmerged: 1 })
+    }
+
+    fn chat_changes(&self, id: SessionId, query: ChangesQuery<'_>) -> anyhow::Result<GitChanges> {
+        let in_worktree = self.sessions.lock().unwrap().iter().any(|s| s.meta.id == id && s.meta.worktree.is_some());
+        let mut changes = demo_changes(in_worktree);
+        if let Some(only) = query.only {
+            changes.files.retain(|f| f.path == only);
+        } else if !query.patches {
+            changes.files.iter_mut().for_each(|f| f.patch.clear());
+        }
+        Ok(changes)
     }
 
     // Browsing serves this repository as the "mothr" project, so the Projects screens have
@@ -580,13 +681,18 @@ fn demo_sessions() -> Vec<SessionState> {
             PlanItem { content: "Write the web client".into(), status: PlanStatus::Pending },
         ] },
         // Finished calls in a row: compact chats fold them into one line.
-        Entry::Tool(ToolCall { id: "r1".into(), name: "Read".into(), title: "Read src/hub.rs".into(), kind: ToolKind::Read, status: ToolStatus::Completed, input: Some("src/hub.rs".into()), output: None, diffs: vec![], locations: vec!["src/hub.rs".into()] }),
-        Entry::Tool(ToolCall { id: "r2".into(), name: "Bash".into(), title: "cargo tree".into(), kind: ToolKind::Execute, status: ToolStatus::Completed, input: Some("cargo tree -p axum --depth 1".into()), output: Some("axum v0.8.4".into()), diffs: vec![], locations: vec![] }),
+        Entry::Tool(ToolCall { id: "r1".into(), name: "Read".into(), title: "Read src/hub.rs".into(), kind: ToolKind::Read, status: ToolStatus::Completed, input: Some("src/hub.rs".into()), output: None, diffs: vec![], locations: vec!["src/hub.rs".into()], declined: false }),
+        Entry::Tool(ToolCall { id: "r2".into(), name: "Bash".into(), title: "cargo tree".into(), kind: ToolKind::Execute, status: ToolStatus::Completed, input: Some("cargo tree -p axum --depth 1".into()), output: Some("axum v0.8.4".into()), diffs: vec![], locations: vec![], declined: false }),
         Entry::Tool(ToolCall { id: "t1".into(), name: "Edit".into(), title: "Edit src/lib.rs".into(), kind: ToolKind::Edit, status: ToolStatus::Completed, input: Some("src/lib.rs".into()), output: None,
-            diffs: vec![FileDiff { path: "src/lib.rs".into(), old_text: Some("fn a() {}\nfn b() {}\nfn c() {}".into()), new_text: "fn a() {}\nfn b() -> u8 { 1 }\nfn c() {}\nfn d() {}".into(), start_line: None }], locations: vec![] }),
-        Entry::Tool(ToolCall { id: "t2".into(), name: "Bash".into(), title: "cargo test".into(), kind: ToolKind::Execute, status: ToolStatus::Failed, input: Some("cargo test -p mothr-remote".into()), output: Some("error[E0308]: mismatched types\n  --> src/lib.rs:2:20".into()), diffs: vec![], locations: vec![] }),
+            diffs: vec![FileDiff { path: "src/lib.rs".into(), old_text: Some("fn a() {}\nfn b() {}\nfn c() {}".into()), new_text: "fn a() {}\nfn b() -> u8 { 1 }\nfn c() {}\nfn d() {}".into(), start_line: None }], locations: vec![], declined: false }),
+        Entry::Tool(ToolCall { id: "t2".into(), name: "Bash".into(), title: "cargo test".into(), kind: ToolKind::Execute, status: ToolStatus::Failed, input: Some("cargo test -p mothr-remote".into()), output: Some("error[E0308]: mismatched types\n  --> src/lib.rs:2:20".into()), diffs: vec![], locations: vec![], declined: false }),
+        Entry::Tool(ToolCall { id: "t3".into(), name: "Write".into(), title: "Write NOTES.md".into(), kind: ToolKind::Edit, status: ToolStatus::Failed, input: Some("NOTES.md".into()), output: Some("Not run: stopped".into()), diffs: vec![], locations: vec![], declined: true }),
         Entry::Assistant { id: "a1".into(), text: "I'll fix the type error. See [axum docs](https://docs.rs/axum) and `Router::new()`.\n\n| step | state |\n|---|---|\n| build | ok |".into(), streaming: false },
         Entry::Image { id: "img1".into(), path: images_dir().join(DEMO_IMAGE), mime: Some("image/png".into()) },
+        Entry::Assistant { id: "a2".into(), text: "I wrote the write-up and a short deck about it; they're open in the panel.".into(), streaming: false },
+        Entry::Artifact { id: DEMO_ARTIFACTS[0].0.into(), title: DEMO_TITLES[0].into(), kind: DEMO_ARTIFACTS[0].3, path: artifacts_dir().join("demo").join(DEMO_ARTIFACTS[0].1), versions: vec![], at: Utc::now(), url: None },
+        Entry::Artifact { id: DEMO_ARTIFACTS[1].0.into(), title: DEMO_TITLES[1].into(), kind: DEMO_ARTIFACTS[1].3, path: artifacts_dir().join("demo").join(DEMO_ARTIFACTS[1].1), versions: vec![], at: Utc::now(), url: None },
+        Entry::Artifact { id: DEMO_ARTIFACTS[2].0.into(), title: DEMO_TITLES[2].into(), kind: DEMO_ARTIFACTS[2].3, path: artifacts_dir().join("demo").join(DEMO_ARTIFACTS[2].1), versions: vec![], at: Utc::now(), url: None },
         Entry::Notice { id: "n1".into(), level: NoticeLevel::Warning, text: "Context window is 76% full".into() },
         Entry::Permission(PermissionRequest { id: "p1".into(), tool_call_id: None, title: "Run `rm -rf target/`".into(), detail: Some("rm -rf target/".into()), kind: ToolKind::Execute, options: vec![
             PermissionOption { id: "allow".into(), label: "Allow once".into(), kind: PermissionOptionKind::AllowOnce },
@@ -609,6 +715,8 @@ fn demo_sessions() -> Vec<SessionState> {
         text: "Working on it".into(),
         streaming: true,
     });
+    b.meta.worktree = Some(Worktree { path: "/tmp/mothr-demo/worktrees/refactor-auth-middleware".into(), branch: "mothr/refactor-auth-middleware".into(), base: "main".into(), creating: false, removed: false });
+    b.meta.pr = Some(PullRequest { number: 41, url: "https://github.com/me/api/pull/41".into(), state: PrState::Open, checks: ChecksState::Failing, head: "mothr/refactor-auth-middleware".into(), base: "main".into() });
     let mut c = mk(
         AgentKind::Copilot,
         "/home/me/projects/website",
@@ -678,6 +786,10 @@ async fn main() -> anyhow::Result<()> {
     if std::env::var_os("MOTHR_HOME").is_some() {
         std::fs::create_dir_all(images_dir())?;
         std::fs::write(images_dir().join(DEMO_IMAGE), include_bytes!("demo-chart.png"))?;
+        std::fs::create_dir_all(artifacts_dir().join("demo"))?;
+        for (_, name, text, _) in DEMO_ARTIFACTS {
+            std::fs::write(artifacts_dir().join("demo").join(name), text)?;
+        }
     }
     tokio::spawn(hub.clone().terminal_loop(dirty));
     let token = std::env::var("MOTHR_DEMO_TOKEN").unwrap_or_else(|_| generate_token());
@@ -723,4 +835,74 @@ fn demo_root(project: &std::path::Path) -> anyhow::Result<PathBuf> {
         anyhow::bail!("The demo only has files for the mothr project");
     }
     Ok(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))
+}
+
+/// What the hub would know of a chat with an open pull request.
+fn demo_pr_status(chat: SessionId) -> PrStatus {
+    let check = |name: &str, state| PrCheck { name: name.into(), state, workflow: "CI".into(), url: "https://github.com/me/api/actions/runs/1/job/2".into() };
+    let comment = |author: &str, body: &str| ThreadComment { author: author.into(), body: body.into(), url: "https://github.com/me/api/pull/41#discussion_r1".into() };
+    PrStatus {
+        chat,
+        git: GitState { branch: Some("mothr/refactor-auth-middleware".into()), default_branch: Some("main".into()), base: Some("main".into()), remote: true, github: Some("me/api".into()), pushed: true, ..Default::default() },
+        pr: Some(PrDetails {
+            number: 41,
+            title: "refactor(auth): split the middleware".into(),
+            url: "https://github.com/me/api/pull/41".into(),
+            state: PrState::Open,
+            head: "mothr/refactor-auth-middleware".into(),
+            base: "main".into(),
+            checks: vec![check("clippy", CheckState::Passing), check("test", CheckState::Failing), check("windows", CheckState::Pending)],
+            review: ReviewDecision::ChangesRequested,
+            threads: vec![
+                ReviewThread { id: "T1".into(), path: Some("src/auth/mod.rs".into()), line: Some(42), resolved: false, outdated: false, comments: vec![comment("alice", "This drops the query string.")] },
+                ReviewThread { id: "T2".into(), path: None, line: None, resolved: false, outdated: false, comments: vec![comment("bob", "Please add a test.")] },
+            ],
+            mergeable: Mergeable::Clean,
+            merge_methods: vec![MergeMethod::Squash, MergeMethod::Merge],
+        }),
+        error: None,
+    }
+}
+
+/// What git would say changed in a chat's checkout: a script's rewrite, a new file, a rename, a
+/// picture and a mode change, besides the agent's own edit.
+fn demo_changes(worktree: bool) -> GitChanges {
+    let file = |path: &str, status, added, removed, patch: &str| GitFile {
+        path: path.into(),
+        old_path: None,
+        status,
+        added,
+        removed,
+        binary: false,
+        untracked: false,
+        mode: None,
+        clipped: false,
+        patch: patch.into(),
+    };
+    let mut edit = file(
+        "src/auth/mod.rs",
+        GitFileStatus::Modified,
+        3,
+        1,
+        "diff --git a/src/auth/mod.rs b/src/auth/mod.rs\nindex 1111111..2222222 100644\n--- a/src/auth/mod.rs\n+++ b/src/auth/mod.rs\n@@ -10,5 +10,7 @@ pub fn check(req: &Request) -> bool {\n     let token = req.header(\"authorization\");\n-    token.is_some()\n+    let ok = token.is_some_and(|t| t.starts_with(\"Bearer \"));\n+    tracing::debug!(ok, \"checked the token\");\n+    ok\n }\n",
+    );
+    edit.clipped = false;
+    let mut renamed = file("src/auth/session.rs", GitFileStatus::Renamed, 0, 0, "diff --git a/src/auth/sessions.rs b/src/auth/session.rs\nsimilarity index 100%\nrename from src/auth/sessions.rs\nrename to src/auth/session.rs\n");
+    renamed.old_path = Some("src/auth/sessions.rs".into());
+    let mut generated = file(
+        "src/generated/routes.rs",
+        GitFileStatus::Added,
+        4,
+        0,
+        "diff --git a/src/generated/routes.rs b/src/generated/routes.rs\nnew file mode 100644\n--- /dev/null\n+++ b/src/generated/routes.rs\n@@ -0,0 +1,4 @@\n+// @generated by scripts/gen-routes.sh\n+pub const ROUTES: &[&str] = &[\n+    \"/login\", \"/logout\",\n+];\n",
+    );
+    generated.untracked = true;
+    let mut picture = file("docs/flow.png", GitFileStatus::Modified, 0, 0, "diff --git a/docs/flow.png b/docs/flow.png\nBinary files a/docs/flow.png and b/docs/flow.png differ\n");
+    picture.binary = true;
+    let mut script = file("scripts/gen-routes.sh", GitFileStatus::Modified, 0, 0, "diff --git a/scripts/gen-routes.sh b/scripts/gen-routes.sh\nold mode 100644\nnew mode 100755\n");
+    script.mode = Some(("100644".into(), "100755".into()));
+    let removed = file("src/legacy.rs", GitFileStatus::Deleted, 0, 2, "diff --git a/src/legacy.rs b/src/legacy.rs\ndeleted file mode 100644\n--- a/src/legacy.rs\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-pub fn old() {}\n-pub fn older() {}\n");
+    // A file at the top of the repo has no folder to show under its name.
+    let readme = file("README.md", GitFileStatus::Modified, 2, 0, "diff --git a/README.md b/README.md\nindex 3333333..4444444 100644\n--- a/README.md\n+++ b/README.md\n@@ -1,2 +1,4 @@\n # api\n+\n+Run `cargo run` to start the server.\n");
+    GitChanges { against: if worktree { "main".into() } else { "HEAD".into() }, worktree, files: vec![edit, renamed, generated, picture, script, removed, readme], omitted: 0 }
 }

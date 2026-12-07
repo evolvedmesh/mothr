@@ -5,7 +5,7 @@
 
 use crate::claude::truncate;
 use crate::policy::{self, AutoDecision};
-use crate::{Emitter, OutputTx, SessionSpec};
+use crate::{Decline, Emitter, OutputTx, SessionSpec};
 use serde_json::{json, Value};
 use mothr_core::*;
 use std::collections::{HashMap, HashSet};
@@ -23,6 +23,8 @@ enum Call {
     LoadSession,
     Prompt,
     SetMode(PermissionMode),
+    /// The agent's separate permissions option (Copilot's `allow_all`).
+    SetPermissions,
     SetModel(String),
     SetEffort(String),
 }
@@ -35,6 +37,8 @@ struct PendingPermission {
     /// For a tool permission: what the tool does and the agent's options, so a mode change can
     /// answer it.
     tool: Option<(ToolKind, Vec<(String, PermissionOptionKind)>)>,
+    /// The tool call this asks about.
+    tool_call_id: Option<String>,
 }
 
 struct Driver {
@@ -46,6 +50,8 @@ struct Driver {
     /// The skill catalog hasn't been sent yet. ACP has no system prompt, so the first prompt of
     /// each run carries it.
     skills_note: bool,
+    /// Likewise for the note on `present_artifact`.
+    artifacts_note: bool,
     /// The agent's own commands; a library skill of the same name gives way to them.
     native: HashSet<String>,
     writer: mpsc::UnboundedSender<String>,
@@ -62,6 +68,8 @@ struct Driver {
     modes: Vec<ModeInfo>,
     current_mode_id: Option<String>,
     mode_config_id: Option<String>,
+    /// The agent's `permissions` config option, when it keeps approvals apart from its modes.
+    permissions_config_id: Option<String>,
     model_config_id: Option<String>,
     /// The model the agent says the session runs on now.
     current_model: Option<String>,
@@ -79,6 +87,9 @@ struct Driver {
     /// Effort the session runs with now (the agent's choice until the user picks one).
     effort: Option<String>,
     mode: PermissionMode,
+    /// The agent itself enforces `mode` (it reported the mode), so its requests are real asks;
+    /// otherwise Mothr's policy stands in for it.
+    native_mode: bool,
     /// Agent message segment currently being streamed.
     segment: Option<(EntryId, bool)>,
     /// Copilot subagents: agentId → the tool call that spawned each.
@@ -102,6 +113,8 @@ struct Driver {
     sub_stats: HashMap<String, (u64, Option<String>)>,
     tools: HashMap<String, ToolCall>,
     permissions: HashMap<EntryId, PendingPermission>,
+    /// Tool calls whose permission the user turned down or cut short, until the agent reports them.
+    declined: HashMap<String, Decline>,
     turn: u32,
     turn_started: Option<Instant>,
     queued: Vec<SessionCommand>,
@@ -195,8 +208,10 @@ pub async fn run(
     let mut d = Driver {
         em: em.clone(),
         mode: spec.mode,
+        native_mode: false,
         projects_note: !spec.extra_dirs.is_empty(),
         skills_note: spec.skills_note.is_some(),
+        artifacts_note: spec.artifacts,
         native: HashSet::new(),
         spec,
         writer: wtx,
@@ -210,6 +225,7 @@ pub async fn run(
         modes: vec![],
         current_mode_id: None,
         mode_config_id: None,
+        permissions_config_id: None,
         model_config_id: None,
         current_model: None,
         settling: 0,
@@ -230,6 +246,7 @@ pub async fn run(
         sub_stats: HashMap::new(),
         tools: HashMap::new(),
         permissions: HashMap::new(),
+        declined: HashMap::new(),
         turn: 0,
         turn_started: None,
         queued: vec![],
@@ -245,7 +262,8 @@ pub async fn run(
         ask_server: None,
         ask_tools: Default::default(),
     };
-    let (mut ask_config, mut ask_rx) = match crate::ask_mcp::start(ask_wait(d.spec.agent)).await {
+    let tools = crate::ask_mcp::Tools { ask: true, present: d.spec.artifacts.then(|| (d.spec.id, d.spec.cwd.clone())) };
+    let (mut ask_config, mut ask_rx) = match crate::ask_mcp::start(ask_wait(d.spec.agent), tools).await {
         Some(a) => (Some(a.config), a.requests),
         None => (None, mpsc::unbounded_channel().1),
     };
@@ -280,7 +298,7 @@ pub async fn run(
                 Ok(Some(_)) => {}
                 _ => break,
             },
-            Some(req) = ask_rx.recv() => d.on_ask(req),
+            Some(req) = ask_rx.recv() => d.on_tool_request(req),
             cmd = commands.recv() => match cmd {
                 Some(SessionCommand::Shutdown) | None => { let _ = child.start_kill(); break; }
                 Some(c) => d.on_command(c),
@@ -434,6 +452,11 @@ impl Driver {
                 {
                     prompt.push(json!({"type": "text", "text": note}));
                 }
+                if std::mem::take(&mut self.artifacts_note)
+                    && let Some(note) = crate::ask_mcp::artifact_note(&self.spec)
+                {
+                    prompt.push(json!({"type": "text", "text": note}));
+                }
                 if std::mem::take(&mut self.steer_note) {
                     prompt.push(json!({"type": "text", "text": STEER_NOTE}));
                 }
@@ -506,6 +529,10 @@ impl Driver {
             }
             SessionCommand::RespondPermission { entry_id, option_id } => {
                 if let Some(p) = self.permissions.remove(&entry_id) {
+                    let rejected = p.tool.as_ref().is_some_and(|(_, opts)| opts.iter().any(|(id, k)| *id == option_id && matches!(k, PermissionOptionKind::RejectOnce | PermissionOptionKind::RejectAlways)));
+                    if let Some(t) = p.tool_call_id.clone().filter(|_| rejected || option_id == "cancelled") {
+                        self.declined.insert(t, if rejected { Decline::Denied } else { Decline::Stopped });
+                    }
                     let outcome = if option_id == "cancelled" {
                         json!({"outcome": "cancelled"})
                     } else {
@@ -577,6 +604,7 @@ impl Driver {
         let pending: Vec<EntryId> = self.permissions.keys().cloned().collect();
         for eid in pending {
             if let Some(p) = self.permissions.remove(&eid) {
+                self.declined.extend(p.tool_call_id.clone().map(|t| (t, Decline::Stopped)));
                 match p.ask {
                     Some((_, tx)) => {
                         let _ = tx.send(None);
@@ -591,9 +619,17 @@ impl Driver {
 
     fn apply_mode(&mut self, mode: PermissionMode) {
         self.mode = mode;
+        let wire = policy::wire(self.spec.agent, mode);
+        let id = wire.and_then(|w| policy::match_mode(w.mode, &self.modes));
+        let permissions = wire.and_then(|w| w.permissions).zip(self.permissions_config_id.clone());
+        // The agent's own mode does the enforcing when it has everything the mode needs;
+        // otherwise Mothr's policy answers for it.
+        self.native_mode = id.is_some() && (wire.is_some_and(|w| w.permissions.is_none()) || permissions.is_some());
         self.release_allowed();
-        // Mothr enforces the policy client-side; also move the agent's own mode if it has one.
-        if let Some(id) = policy::match_mode(mode, &self.modes) {
+        if let Some((value, cfg)) = permissions {
+            self.call("session/set_config_option", json!({"sessionId": self.sid(), "configId": cfg, "value": value}), Call::SetPermissions);
+        }
+        if let Some(id) = id {
             if self.current_mode_id.as_deref() == Some(id.as_str()) {
                 self.em.emit(SessionEvent::Mode { mode });
                 return;
@@ -609,16 +645,22 @@ impl Driver {
         }
     }
 
-    /// Mothr's policy answers permission requests as they arrive; one already waiting on the
-    /// user when the mode changes is answered now if the new mode lets it through.
+    /// What Mothr answers a permission request without the user. An agent that enforces the mode
+    /// asks only what it wants asked, so those go to the user, except under a mode that approves
+    /// everything.
+    fn auto_decision(&self, kind: ToolKind) -> AutoDecision {
+        if self.native_mode && !self.mode.is_dangerous() { AutoDecision::Ask } else { policy::decide(self.mode, kind) }
+    }
+
+    /// A request already waiting on the user when the mode changes is answered now if the new
+    /// mode lets it through.
     fn release_allowed(&mut self) {
-        let mode = self.mode;
         let allowed: Vec<(EntryId, String)> = self
             .permissions
             .iter()
             .filter_map(|(eid, p)| {
                 let (kind, options) = p.tool.as_ref()?;
-                if policy::decide(mode, *kind) != AutoDecision::Allow {
+                if self.auto_decision(*kind) != AutoDecision::Allow {
                     return None;
                 }
                 Some((eid.clone(), policy::pick_option(AutoDecision::Allow, options)?.to_string()))
@@ -743,7 +785,7 @@ impl Driver {
                 self.on_session_setup(result);
                 self.ready = true;
                 let mode = self.mode;
-                if mode != PermissionMode::Ask || policy::match_mode(mode, &self.modes).is_some() {
+                if mode != PermissionMode::Ask || policy::wire(self.spec.agent, mode).is_some_and(|w| policy::match_mode(w.mode, &self.modes).is_some()) {
                     self.apply_mode(mode);
                 }
                 // Pin the model even when the user left it to the agent: Copilot reports one model
@@ -769,6 +811,7 @@ impl Driver {
                 for mut t in stale {
                     if matches!(t.status, ToolStatus::Pending | ToolStatus::Running) {
                         t.status = ToolStatus::Failed;
+                        self.decline(&mut t);
                         let target = self.tool_targets.get(&t.id).cloned();
                         if self.spawned.contains(&t.id) {
                             self.em.emit(SessionEvent::SubagentFinished { tool_use_id: t.id.clone(), status: "failed".into() });
@@ -813,6 +856,11 @@ impl Driver {
                 }
                 // Client-side policy still applies.
                 self.em.emit(SessionEvent::Mode { mode: m });
+            }
+            Call::SetPermissions => {
+                if let Some(e) = err_msg {
+                    self.em.notice(NoticeLevel::Warning, format!("{} didn't accept the permissions change: {e}", self.spec.agent.display_name()));
+                }
             }
             Call::SetEffort(e) => {
                 match err_msg {
@@ -941,6 +989,7 @@ impl Driver {
                     self.effort_config_id = Some(id);
                     efforts = options.iter().map(|(v, ..)| v.clone()).collect();
                 }
+                "permissions" => self.permissions_config_id = Some(id),
                 "mode" if (id == "mode" || self.modes.is_empty())
                     // Only adopt the config option if it carries the same ids as session modes.
                     && self.modes.is_empty() => {
@@ -1058,7 +1107,7 @@ impl Driver {
             "current_mode_update" => {
                 let id = u["currentModeId"].as_str().or(u["modeId"].as_str());
                 self.current_mode_id = id.map(str::to_string);
-                if let Some(m) = id.and_then(policy::mode_from_agent) {
+                if let Some(m) = id.and_then(|id| policy::mode_from_agent(self.spec.agent, id, self.mode)) {
                     self.mode = m;
                     self.em.emit(SessionEvent::Mode { mode: m });
                 }
@@ -1185,9 +1234,25 @@ impl Driver {
         });
     }
 
+    /// A call the user turned down or stopped, which the agent reports as failed, says so in a
+    /// few words instead of repeating the agent's own rejection text.
+    fn decline(&mut self, call: &mut ToolCall) {
+        match (self.declined.get(&call.id).copied(), call.status) {
+            (Some(why), ToolStatus::Failed) => {
+                self.declined.remove(&call.id);
+                call.declined = true;
+                call.output = Some(why.note().to_string());
+            }
+            (Some(_), ToolStatus::Completed) => {
+                self.declined.remove(&call.id);
+            }
+            _ => {}
+        }
+    }
+
     fn on_tool(&mut self, u: &Value, create: bool, target: Option<String>) {
         let Some(id) = u["toolCallId"].as_str().map(str::to_string) else { return };
-        if u["title"].as_str().is_some_and(|t| t.contains(crate::ask_mcp::TOOL)) {
+        if u["title"].as_str().is_some_and(crate::ask_mcp::is_own_tool) {
             self.ask_tools.insert(id.clone());
         }
         if self.ask_tools.contains(&id) {
@@ -1203,6 +1268,7 @@ impl Driver {
             output: None,
             diffs: vec![],
             locations: vec![],
+            declined: false,
         });
         let _ = create;
         if let Some(t) = &target {
@@ -1301,6 +1367,7 @@ impl Driver {
                 background: raw["mode"].as_str() == Some("background"),
             });
         }
+        self.decline(&mut call);
         self.out(&target, SessionEvent::Upsert { entry: Entry::Tool(call.clone()) });
         for entry in images {
             self.out(&target, SessionEvent::Upsert { entry });
@@ -1318,7 +1385,7 @@ impl Driver {
                 }
                 self.running_bg.insert(id.clone());
             } else {
-                let status = if call.status == ToolStatus::Failed { "failed" } else { "completed" };
+                let status = if call.status == ToolStatus::Completed { "completed" } else { "failed" };
                 self.em.emit(SessionEvent::SubagentFinished { tool_use_id: id.clone(), status: status.to_string() });
             }
         }
@@ -1426,9 +1493,9 @@ impl Driver {
             .or(known.and_then(|k| k.input.clone()));
 
         // Mothr's own question tool is always allowed; the question card is the prompt.
-        let is_ask = title.contains(crate::ask_mcp::TOOL) || tool_id.as_ref().is_some_and(|t| self.ask_tools.contains(t));
+        let is_ask = crate::ask_mcp::is_own_tool(&title) || tool_id.as_ref().is_some_and(|t| self.ask_tools.contains(t));
         // Otherwise Mothr's policy can answer without bothering the user.
-        let decision = if is_ask { AutoDecision::Allow } else { policy::decide(self.mode, kind) };
+        let decision = if is_ask { AutoDecision::Allow } else { self.auto_decision(kind) };
         let pairs: Vec<(String, PermissionOptionKind)> = options.iter().map(|o| (o.id.clone(), o.kind)).collect();
         if decision != AutoDecision::Ask
             && let Some(opt) = policy::pick_option(decision, &pairs) {
@@ -1439,7 +1506,7 @@ impl Driver {
         let proposed: Vec<FileDiff> = tc["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "diff").map(file_diff).collect();
         let diffs = if proposed.is_empty() { known.map(|k| k.diffs.clone()).unwrap_or_default() } else { proposed };
         let entry_id = new_entry_id();
-        self.permissions.insert(entry_id.clone(), PendingPermission { rpc_id: id, question: false, ask: None, tool: Some((kind, pairs)) });
+        self.permissions.insert(entry_id.clone(), PendingPermission { rpc_id: id, question: false, ask: None, tool: Some((kind, pairs)), tool_call_id: tool_id.clone() });
         self.out(
             &target,
             SessionEvent::Upsert {
@@ -1452,10 +1519,17 @@ impl Driver {
         json!(self.ask_server.iter().collect::<Vec<_>>())
     }
 
+    fn on_tool_request(&mut self, req: crate::ask_mcp::Request) {
+        match req {
+            crate::ask_mcp::Request::Ask(ask) => self.on_ask(ask),
+            crate::ask_mcp::Request::Present(entry) => self.em.emit(SessionEvent::Upsert { entry: *entry }),
+        }
+    }
+
     /// The agent called Mothr's question tool: show a question card and hold the call open.
     fn on_ask(&mut self, req: crate::ask_mcp::AskRequest) {
         let entry_id = new_entry_id();
-        self.permissions.insert(entry_id.clone(), PendingPermission { rpc_id: Value::Null, question: true, ask: Some((req.questions.clone(), req.reply)), tool: None });
+        self.permissions.insert(entry_id.clone(), PendingPermission { rpc_id: Value::Null, question: true, ask: Some((req.questions.clone(), req.reply)), tool: None, tool_call_id: None });
         self.em.emit(SessionEvent::Upsert { entry: Entry::Question(QuestionRequest { id: entry_id, questions: req.questions, answers: None }) });
     }
 
@@ -1483,7 +1557,7 @@ impl Driver {
                 .unwrap_or_else(|| vec![Question { header: None, question: message.clone(), options: vec![], multi_select: false }]);
         }
         let entry_id = new_entry_id();
-        self.permissions.insert(entry_id.clone(), PendingPermission { rpc_id: id, question: true, ask: None, tool: None });
+        self.permissions.insert(entry_id.clone(), PendingPermission { rpc_id: id, question: true, ask: None, tool: None, tool_call_id: None });
         self.em.emit(SessionEvent::Upsert { entry: Entry::Question(QuestionRequest { id: entry_id, questions, answers: None }) });
     }
 }
@@ -1524,7 +1598,7 @@ fn acp_kind(k: &str) -> ToolKind {
 }
 
 /// Told to the agent with a steering message that arrives after its turn was cut short.
-const STEER_NOTE: &str = "The next message was sent while you were still working on the previous request, which was paused only to deliver it. Carry on with that work unless the message changes it, and don't repeat steps that already finished.";
+const STEER_NOTE: &str = "[Mothr] The next message was sent while you were still working on the previous request, which was paused only to deliver it. Carry on with that work unless the message changes it, and don't repeat steps that already finished.";
 
 /// The line an agent prints when its turn is cancelled ("Info: Operation cancelled by user").
 fn is_cancel_notice(text: &str) -> bool {

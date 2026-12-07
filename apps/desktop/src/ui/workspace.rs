@@ -17,6 +17,8 @@ use super::split::{ChatSwitcher, DraggedChat, SwitcherEvent};
 use super::usage;
 use super::workspaces::{WorkspacesEvent, WorkspacesPage};
 use super::{theme, tokens};
+use crate::computers::{ComputerId, Computers};
+use crate::hub_link::Linked;
 use crate::remote::RemoteController;
 use crate::update::{UpdateEvent, UpdateState, Updater};
 use crate::store::{Store, StoreEvent};
@@ -35,7 +37,7 @@ use gpui_kit::*;
 use super::tokens::sz;
 use gpui_kit::prelude::FluentBuilder as _;
 use mothr_core::*;
-use mothr_hub::Hub;
+use mothr_client::local::HubClient;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -96,8 +98,19 @@ enum PickerFor {
     AddToChat(SessionId),
 }
 
+/// Where a workspace sits among the computers.
+pub struct Seat {
+    /// This computer's hub, which keeps the desktop's own settings.
+    pub desktop: Arc<HubClient>,
+    pub computers: Entity<Computers>,
+    pub me: ComputerId,
+}
+
 pub struct Workspace {
     store: Entity<Store>,
+    /// Every computer this desktop works with, and this one's place among them.
+    computers: Entity<Computers>,
+    me: ComputerId,
     remote: RemoteController,
     updater: Entity<Updater>,
     sidebar: Entity<Sidebar>,
@@ -125,6 +138,8 @@ pub struct Workspace {
     /// The past-chats picker (Ctrl+Shift+R).
     resume: Option<Entity<ResumePicker>>,
     usage_open: bool,
+    /// The computer switcher's list is open.
+    computers_open: bool,
     /// The image viewer, over the main area.
     lightbox: Option<Entity<Lightbox>>,
     /// Where focus was before the viewer opened, to put it back.
@@ -134,11 +149,16 @@ pub struct Workspace {
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     _ticker: Task<()>,
+    _pr_watch: Task<()>,
 }
 
 impl Workspace {
-    pub fn new(hub: Arc<Hub>, remote: RemoteController, updater: Entity<Updater>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let store = cx.new(|cx| Store::new(hub, cx));
+    /// The window's content for one computer, connected as `linked`.
+    pub fn new(linked: Linked, seat: Seat, remote: RemoteController, updater: Entity<Updater>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let Seat { desktop, computers, me } = seat;
+        let Linked { hub, snapshot, on_demand, feed } = linked;
+        let name = computers.read(cx).get(&me).map(|c| c.name.clone()).unwrap_or_default();
+        let store = cx.new(|cx| Store::new(hub, desktop, name, snapshot, on_demand, feed, cx));
         let sidebar = cx.new(|cx| Sidebar::new(store.clone(), window, cx));
         // Drafts kept from before: the newest is the box on screen, the others wait in the sidebar.
         let mut saved = store.read(cx).drafts.clone().into_iter();
@@ -165,15 +185,6 @@ impl Workspace {
             SidebarEvent::DiscardDraft(id) => this.discard_draft(*id, window, cx),
             SidebarEvent::OpenWorkspaces => this.open_workspaces(window, cx),
             SidebarEvent::OpenSkills => this.open_skills(window, cx),
-            SidebarEvent::SwitchWorkspace(id) => this.switch_workspace(*id, window, cx),
-            SidebarEvent::NewWorkspace => {
-                this.open_workspaces(window, cx);
-                this.workspaces.update(cx, |w, cx| w.create(window, cx));
-            }
-            SidebarEvent::RenameWorkspace(id) => {
-                this.open_workspaces(window, cx);
-                this.workspaces.update(cx, |w, cx| w.rename(*id, window, cx));
-            }
         }));
         subs.push(cx.subscribe_in(&workspaces, window, |this, _, ev: &WorkspacesEvent, window, cx| match ev {
             WorkspacesEvent::OpenChat(id) => this.open_session(*id, window, cx),
@@ -203,10 +214,18 @@ impl Workspace {
         for h in &aside {
             subs.push(Self::watch_home(h, window, cx));
         }
-        // Whatever is still waiting to be saved is saved before the app goes.
+        // Whatever is still waiting to be saved is saved before the app goes. The background hub
+        // and its chats carry on, or stop with the app, as the setting says.
         subs.push(cx.on_app_quit(|this, cx| {
             for h in this.drafts.clone().into_iter().chain(std::iter::once(this.home.clone())) {
                 h.update(cx, |h, cx| h.flush(cx));
+            }
+            let store = this.store.read(cx);
+            let keep = store.desktop.settings().keep_chats_running;
+            let busy = store.sessions.iter().filter(|s| s.meta.parent.is_none() && s.meta.status.is_busy()).count();
+            store.hub.quit(keep);
+            if keep && busy > 0 && store.hub.is_local() {
+                crate::hub_link::say_chats_keep_running(busy);
             }
             async {}
         }));
@@ -227,10 +246,13 @@ impl Workspace {
         }));
         subs.push(cx.subscribe_in(&store, window, |this, _, ev: &StoreEvent, window, cx| match ev {
             StoreEvent::Toast(level, text) => {
+                // Another computer's news says whose it is.
+                let store = this.store.read(cx);
+                let text = if store.hub.is_local() { text.clone() } else { format!("{}: {text}", store.computer_name) };
                 let n = match level {
-                    NoticeLevel::Info => Notification::info(text.clone()),
-                    NoticeLevel::Warning => Notification::warning(text.clone()),
-                    NoticeLevel::Error => Notification::error(text.clone()),
+                    NoticeLevel::Info => Notification::info(text),
+                    NoticeLevel::Warning => Notification::warning(text),
+                    NoticeLevel::Error => Notification::error(text),
                 };
                 window.push_notification(n, cx);
             }
@@ -260,18 +282,33 @@ impl Workspace {
                 }
             }
         });
+        // The chats on screen keep their checkout and pull request read: the hub only watches
+        // what a view keeps asking about.
+        let pr_watch = cx.spawn(async move |this, cx| {
+            // The first look waits for the window to settle on a chat.
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            loop {
+                if this.update(cx, |this, cx| this.refresh_pull_requests(cx)).is_err() {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_secs(45)).await;
+            }
+        });
         let focus = cx.focus_handle();
-        let pref = store.read(cx).hub.settings().theme;
+        let pref = store.read(cx).desktop.settings().theme;
         theme::apply_preference(pref, window, cx);
         subs.push(cx.observe_window_appearance(window, |this, window, cx| {
-            let pref = this.store.read(cx).hub.settings().theme;
+            let pref = this.store.read(cx).desktop.settings().theme;
             if pref == ThemePreference::System {
                 theme::apply_preference(pref, window, cx);
             }
         }));
-        let sidebar_open = store.read(cx).hub.settings().sidebar_open;
+        let sidebar_open = store.read(cx).desktop.settings().sidebar_open;
+        subs.push(cx.observe(&computers, |_, _, cx| cx.notify()));
         let mut this = Self {
             store,
+            computers,
+            me,
             remote,
             updater,
             sidebar,
@@ -292,6 +329,7 @@ impl Workspace {
             picker_for: PickerFor::Chat,
             resume: None,
             usage_open: false,
+            computers_open: false,
             lightbox: None,
             lightbox_return: None,
             route: Route::Home,
@@ -299,6 +337,7 @@ impl Workspace {
             focus,
             _subs: subs,
             _ticker: ticker,
+            _pr_watch: pr_watch,
         };
         let home = this.home.clone();
         window.defer(cx, move |window, cx| home.update(cx, |h, cx| h.focus(window, cx)));
@@ -307,20 +346,32 @@ impl Workspace {
         this
     }
 
+    pub fn store(&self) -> &Entity<Store> {
+        &self.store
+    }
+
+    /// Put the keyboard here (this computer was just put on screen).
+    pub fn focus_content(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+    }
+
     fn watch_home(home: &Entity<Home>, window: &mut Window, cx: &mut Context<Self>) -> Subscription {
         cx.subscribe_in(home, window, |this, home, ev: &HomeEvent, window, cx| {
             let active = *home == this.home;
             match ev {
                 HomeEvent::Started(id) if active => {
                     this.open_session(*id, window, cx);
-                    // A terminal opened beside the box carries on beside the chat.
-                    if let Some((term, open)) = home.update(cx, |h, cx| h.take_terminal(cx))
-                        && let Some(chat) = this.chats.get(id).cloned()
-                    {
+                    // A terminal opened beside the box carries on beside the chat, unless the
+                    // chat runs in a worktree of its own: that terminal sits in the repo.
+                    let own_folder = this.store.read(cx).session(*id).is_some_and(|s| s.meta.worktree.is_some());
+                    if let Some((term, open)) = home.update(cx, |h, cx| h.take_terminal(cx)) {
                         let draft = term.read(cx).id();
-                        this.store.read(cx).hub.rekey_terminal(draft, *id);
-                        term.update(cx, |t, _| t.adopted());
-                        chat.update(cx, |c, cx| c.adopt_terminal(term, open, window, cx));
+                        if own_folder {
+                            let _ = this.store.read(cx).hub.dispatch(AppCommand::TerminalClose { id: draft });
+                        } else if let Some(chat) = this.chats.get(id).cloned() {
+                            term.update(cx, |t, _| t.adopted(*id));
+                            chat.update(cx, |c, cx| c.adopt_terminal(term, open, window, cx));
+                        }
                     }
                 }
                 HomeEvent::PickProject if active => this.open_picker(PickerFor::Chat, window, cx),
@@ -486,7 +537,15 @@ impl Workspace {
     /// Developer hooks for screenshots / smoke tests:
     /// `MOTHR_OPEN=settings|picker|resume|terminal|latest|changes|designs|design|projects|project:<path>[:<file>[:full]]` and
     /// `MOTHR_DEV_PROMPT="<agent_id>|<mode>|<model>|<chat|design>|<prompt>"` (project = cwd).
+    /// `MOTHR_DEV_QUIT_MS=<n>` quits the app (as Ctrl+Q does) after that long.
     fn dev_hooks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ms) = std::env::var("MOTHR_DEV_QUIT_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(Duration::from_millis(ms)).await;
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        }
         let open = std::env::var("MOTHR_OPEN").ok();
         let prompt = std::env::var("MOTHR_DEV_PROMPT").ok();
         if open.is_none() && prompt.is_none() {
@@ -495,6 +554,10 @@ impl Workspace {
         let open_delay = std::env::var("MOTHR_OPEN_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok());
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(1500)).await;
+            // Only the computer on screen follows them.
+            if this.update(cx, |this, cx| this.computers.read(cx).active != this.me).unwrap_or(true) {
+                return;
+            }
             if let (Some(ms), Some(_)) = (open_delay, prompt.as_ref()) {
                 // Start the dev prompt now, open the requested view later.
                 let p = prompt.clone();
@@ -581,6 +644,7 @@ impl Workspace {
         self.picker = None;
         self.resume = None;
         self.usage_open = false;
+        self.computers_open = false;
         self.lightbox = None;
         if route == Route::Settings && self.settings_view.is_none() {
             let store = self.store.clone();
@@ -757,6 +821,17 @@ impl Workspace {
         }
     }
 
+    /// Ask the hub to read the checkout and pull request of the chats on screen.
+    fn refresh_pull_requests(&self, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        for id in self.visible_chats() {
+            let Some(m) = store.session(id).map(|s| &s.meta) else { continue };
+            if m.parent.is_none() && !m.general && m.kind == SessionKind::Chat && crate::repo::is_repo(&store.hub, m.cwd()) {
+                let _ = store.hub.dispatch(AppCommand::PrRefresh { id });
+            }
+        }
+    }
+
     /// The chat view for `id`, made the first time.
     fn ensure_chat(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
         if self.chats.contains_key(&id) {
@@ -769,6 +844,7 @@ impl Workspace {
             ChatEvent::AddProject(id) => this.open_picker(PickerFor::AddToChat(*id), window, cx),
             ChatEvent::ClosePane(id) => this.close_pane(*id, window, cx),
             ChatEvent::Detach(id) => this.detach(*id, window, cx),
+            ChatEvent::Editor => cx.notify(),
         }));
         self.chats.insert(id, view);
     }
@@ -914,6 +990,7 @@ impl Workspace {
                     prompt: Some(text.to_string()),
                     workspace: None,
                     extra_projects: vec![],
+                    worktree: (kind == "worktree").then(WorktreeRequest::default),
                 };
                 if let Some(id) = this.store.update(cx, |s, cx| s.dispatch(cmd, window, cx)) {
                     this.open_session(id, window, cx);
@@ -947,10 +1024,18 @@ impl Workspace {
                     sv.read(cx).scroll_to_bottom();
                 }
             }
-            // MOTHR_OPEN=editor: the prompt editor (with MOTHR_PREFILL's text, MOTHR_EDITOR_LAYOUT=split|preview).
+            // MOTHR_OPEN=editor: the prompt editor of the new chat, or of the open chat (with
+            // MOTHR_PREFILL's text, MOTHR_EDITOR_LAYOUT=split|preview).
             Some("editor") => {
                 let home = this.home.clone();
-                window.defer(cx, move |window, cx| home.update(cx, |h, cx| h.open_editor(window, cx)));
+                let chat = match this.route {
+                    Route::Session(id) => this.chats.get(&id).cloned(),
+                    _ => None,
+                };
+                window.defer(cx, move |window, cx| match chat {
+                    Some(c) => c.update(cx, |c, cx| c.open_editor(window, cx)),
+                    None => home.update(cx, |h, cx| h.open_editor(window, cx)),
+                });
             }
             // MOTHR_OPEN=discard: delete the draft in the box (MOTHR_PREFILL's), to see the undo toast.
             Some("discard") => {
@@ -963,6 +1048,12 @@ impl Workspace {
                     })
                 });
             }
+            // MOTHR_OPEN=computers: the switcher's list; MOTHR_OPEN=add-computer: the form.
+            Some("computers") => {
+                this.computers_open = true;
+                cx.notify();
+            }
+            Some("add-computer") => super::computers::open_add(this.computers.clone(), window, cx),
             Some("picker") => this.open_picker(PickerFor::Chat, window, cx),
             Some("resume") => this.open_resume(window, cx),
             Some("terminal") => this.toggle_terminal(window, cx),
@@ -970,7 +1061,7 @@ impl Workspace {
             Some(p) if p.starts_with("resume:") => {
                 let mut parts = p.splitn(3, ':').skip(1);
                 let (Some(agent), Some(sid)) = (parts.next().and_then(AgentKind::from_id), parts.next()) else { return };
-                let chat = mothr_core::HubApi::past_chats(&*this.store.read(cx).hub, agent).ok().and_then(|cs| cs.into_iter().find(|c| c.id == sid));
+                let chat = this.store.read(cx).hub.past_chats(agent).ok().and_then(|cs| cs.into_iter().find(|c| c.id == sid));
                 if let Some(chat) = chat {
                     let cmd = AppCommand::ResumePast { agent, agent_session_id: chat.id, project: chat.cwd, title: Some(chat.title), workspace: None };
                     if let Some(id) = this.store.update(cx, |s, cx| s.dispatch(cmd, window, cx)) {
@@ -1005,7 +1096,7 @@ impl Workspace {
                 let path = PathBuf::from(parts.next().unwrap_or_default());
                 let file = parts.next().map(str::to_string).filter(|f| !f.is_empty());
                 let full = parts.next() == Some("full");
-                let project = this.store.read(cx).hub.projects().get(&path).unwrap_or_else(|| ProjectRef::from_path(path));
+                let project = this.store.read(cx).hub.project(&path).unwrap_or_else(|| ProjectRef::from_path(path));
                 this.open_project(project, window, cx);
                 this.projects.update(cx, |pp, cx| pp.dev_open(file, full, window, cx));
             }
@@ -1018,6 +1109,18 @@ impl Workspace {
                     }
                 }
             }
+            // MOTHR_OPEN=chat | chatgraph: the newest chat, with its graph of commits open for chatgraph.
+            Some("chat") | Some("chatgraph") => {
+                let id = this.store.read(cx).sessions.iter().rev().find(|s| s.meta.parent.is_none() && s.meta.kind == SessionKind::Chat).map(|s| s.meta.id);
+                if let Some(id) = id {
+                    this.open_session(id, window, cx);
+                    if open == Some("chatgraph")
+                        && let Some(chat) = this.chats.get(&id)
+                    {
+                        chat.update(cx, |c, cx| c.set_graph_open(true, window, cx));
+                    }
+                }
+            }
             Some("design") => {
                 this.navigate(Route::Designs, window, cx);
                 this.designs.update(cx, |d, cx| d.open_latest_when_ready(cx));
@@ -1027,6 +1130,10 @@ impl Workspace {
                 if let Some(id) = id {
                     this.open_session(id, window, cx);
                 }
+            }
+            Some("newchat") => {
+                // MOTHR_OPEN=newchat: the new-chat box with the current folder as its repo.
+                this.new_chat(Some(ProjectRef::from_path(std::env::current_dir().unwrap_or_default())), window, cx);
             }
             Some("branchgate") => {
                 // MOTHR_OPEN=branchgate: a new chat in the current repo, sent once agents are known.
@@ -1106,8 +1213,9 @@ impl Workspace {
                     }
                 }
             }
-            Some("agents") => {
-                let (lead, sessions) = super::agent_map::demo_sessions();
+            // MOTHR_OPEN=agents[:<count>]: the subagent map with made-up agents (more than six repeat them with long names).
+            Some(o) if o == "agents" || o.starts_with("agents:") => {
+                let (lead, sessions) = super::agent_map::demo_sessions(o.strip_prefix("agents:").and_then(|n| n.parse().ok()));
                 this.store.update(cx, |s, cx| {
                     s.sessions.extend(sessions);
                     cx.notify();
@@ -1117,10 +1225,77 @@ impl Workspace {
                     chat.update(cx, |c, cx| c.set_agents_open(true, window, cx));
                 }
             }
+            // MOTHR_OPEN=design-demo:<claude|files>:<project>: a design chat on that folder (made in
+            // Claude Design with two shared pages, or as Mothr design files), open in its view (for
+            // screenshots; MOTHR_DESIGN_LIVE=1 opens the Live view).
+            Some(o) if o.starts_with("design-demo:") => {
+                let mut parts = o.splitn(3, ':').skip(1);
+                let claude = parts.next() == Some("claude");
+                let project = std::path::PathBuf::from(parts.next().unwrap_or("."));
+                let mut meta = SessionMeta::new(AgentKind::ClaudeCode, SessionKind::Design, project.clone(), PermissionMode::Ask);
+                meta.title = "A login card".into();
+                meta.status = SessionStatus::Idle;
+                meta.design_engine = Some(if claude { DesignEngine::ClaudeDesign } else { DesignEngine::MothrFiles });
+                let id = meta.id;
+                let mut state = SessionState::new(meta);
+                state.entries.push(Entry::User { id: "u1".into(), text: "/design a login card with one button".into(), attachments: vec![], at: chrono::Utc::now(), agent_ref: None, prev_ref: None });
+                state.entries.push(Entry::Assistant { id: "a1".into(), text: "The login card is ready. Tell me what to change.".into(), streaming: false });
+                if claude {
+                    for (n, title) in [("R6HcejchRDsbqQR4ZSXiWd", "Login Card"), ("QKN21svewxgyPb6SYRqWnd", "Login Card, dark")] {
+                        let link = mothr_core::ClaudeLink { url: format!("https://claude.ai/artifact/{n}"), title: Some(title.into()) };
+                        state.entries.push(mothr_core::link_entry(&link));
+                    }
+                }
+                this.store.update(cx, |s, cx| {
+                    s.sessions.push(state);
+                    cx.notify();
+                });
+                this.navigate(Route::Designs, window, cx);
+                this.designs.update(cx, |d, cx| d.open_project(project, Some(id), window, cx));
+            }
+            // MOTHR_OPEN=artifact:<document|slides|html|image>:<path>: a chat whose agent made that
+            // file, with the panel open on it (for screenshots).
+            Some(o) if o.starts_with("artifact:") => {
+                let mut parts = o.splitn(3, ':').skip(1);
+                let kind = parts.next().and_then(mothr_core::ArtifactKind::parse).unwrap_or(mothr_core::ArtifactKind::Document);
+                let path = std::path::PathBuf::from(parts.next().unwrap_or(""));
+                let mut meta = SessionMeta::new(AgentKind::ClaudeCode, SessionKind::Chat, path.parent().map(|p| p.to_path_buf()).unwrap_or_default(), PermissionMode::Ask);
+                meta.title = "Write something".into();
+                let id = meta.id;
+                let mut state = SessionState::new(meta);
+                let entry = "art-demo".to_string();
+                state.entries.push(Entry::User { id: "u1".into(), text: format!("Write {}", path.display()), attachments: vec![], at: chrono::Utc::now(), agent_ref: None, prev_ref: None });
+                state.entries.push(Entry::Assistant { id: "a1".into(), text: "Done. It's open in the panel.".into(), streaming: false });
+                // MOTHR_DEV_VERSIONS=<n> gives it n earlier copies, to see the version picker.
+                let versions = (1..=std::env::var("MOTHR_DEV_VERSIONS").ok().and_then(|n| n.parse::<usize>().ok()).unwrap_or(0))
+                    .map(|n| {
+                        let copy = std::env::temp_dir().join(format!("mothr-demo-v{n}-{}", path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
+                        let _ = std::fs::copy(&path, &copy);
+                        ArtifactVersion { at: chrono::Utc::now() - chrono::Duration::minutes(10 * n as i64), file: copy }
+                    })
+                    .collect();
+                state.entries.push(Entry::Artifact { id: entry.clone(), title: "Demo artifact".into(), kind, path, versions, at: chrono::Utc::now(), url: None });
+                this.store.update(cx, |s, cx| {
+                    s.sessions.push(state);
+                    cx.notify();
+                });
+                this.open_session(id, window, cx);
+                if let Some(chat) = this.chats.get(&id) {
+                    chat.update(cx, |c, cx| c.open_artifact(entry, window, cx));
+                }
+            }
             Some("latest") => {
                 let id = this.store.read(cx).sessions.iter().rev().find(|s| s.meta.parent.is_none()).map(|s| s.meta.id);
                 if let Some(id) = id {
                     this.open_session(id, window, cx);
+                }
+            }
+            // MOTHR_OPEN=pr:commit|pr:branch|pr:create|pr:merge: the latest chat with that form open.
+            Some(form) if form.starts_with("pr:") => {
+                let id = this.store.read(cx).sessions.iter().rev().find(|s| s.meta.parent.is_none()).map(|s| s.meta.id);
+                if let Some(id) = id {
+                    this.open_session(id, window, cx);
+                    super::pr::dev_form(&form[3..], this.store.clone(), id, window, cx);
                 }
             }
             _ => {}
@@ -1269,7 +1444,7 @@ impl Workspace {
     /// Show or hide the sidebar and remember the choice for next launch.
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
-        let hub = self.store.read(cx).hub.clone();
+        let hub = self.store.read(cx).desktop.clone();
         let mut s = hub.settings();
         s.sidebar_open = self.sidebar_open;
         hub.update_settings(s);
@@ -1279,7 +1454,7 @@ impl Workspace {
     fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dark = tokens::p(cx).dark;
         let pref = if dark { ThemePreference::Light } else { ThemePreference::Dark };
-        let hub = self.store.read(cx).hub.clone();
+        let hub = self.store.read(cx).desktop.clone();
         let mut s = hub.settings();
         s.theme = pref;
         hub.update_settings(s);
@@ -1294,15 +1469,27 @@ impl Render for Workspace {
         if window.rem_size() != rem {
             window.set_rem_size(rem);
         }
+        // Another computer's hub sends transcripts for the chats on screen (and their subagents).
+        if !self.store.read(cx).hub.is_local() {
+            let shown = self.visible_chats();
+            let ids: Vec<SessionId> = {
+                let store = self.store.read(cx);
+                shown.iter().flat_map(|id| std::iter::once(*id).chain(store.children(*id).into_iter().map(|c| c.meta.id))).collect()
+            };
+            self.store.update(cx, |s, _| s.show_chats(ids));
+        }
         // The prompt editor takes the whole window: no sidebar, its own title bar.
         let writing = if self.route == Route::Home { self.home.read(cx).editor() } else { None };
+        // A chat's editor takes the window too, over any side panes.
+        let chat_writing = self.visible_chats().into_iter().find_map(|id| self.chats.get(&id).filter(|c| c.read(cx).editor().is_some()).cloned());
+        let any_writing = writing.is_some() || chat_writing.is_some();
         let main: AnyElement = match self.route {
             Route::Home => match writing.clone() {
                 Some(editor) => editor.into_any_element(),
                 None => self.home.clone().into_any_element(),
             },
-            Route::Session(id) => match self.chats.get(&id) {
-                Some(c) if self.split.is_empty() => c.clone().into_any_element(),
+            Route::Session(id) => match chat_writing.as_ref().or(self.chats.get(&id)) {
+                Some(c) if chat_writing.is_some() || self.split.is_empty() => c.clone().into_any_element(),
                 Some(c) => {
                     let pal = tokens::p(cx);
                     let mut row = h_flex().id("panes").size_full().overflow_x_scroll();
@@ -1341,12 +1528,12 @@ impl Render for Workspace {
         // project is full screen) a rail of the same controls.
         let panel = self.sidebar_open && !project_fullscreen;
         let side_w = if panel { frame::SIDEBAR_W } else { frame::RAIL_W };
-        let mut sidebar = writing.is_none().then(|| if panel { self.render_sidebar_panel(sidebar_right, cx) } else { self.render_rail(sidebar_right, cx) });
+        let mut sidebar = (!any_writing).then(|| if panel { self.render_sidebar_panel(sidebar_right, cx) } else { self.render_rail(sidebar_right, cx) });
         // A thin strip across the top only where the window needs one: macOS draws its buttons
         // top-left (over the content when the sidebar is on the right), and a window that draws
         // its own buttons keeps them in the sidebar header, which a rail doesn't have.
         let client_drawn = matches!(window.window_decorations(), Decorations::Client { .. });
-        let strip = writing.is_none() && if cfg!(target_os = "macos") { sidebar_right } else { client_drawn && !panel };
+        let strip = !any_writing && if cfg!(target_os = "macos") { sidebar_right } else { client_drawn && !panel };
 
         v_flex()
             .id("workspace")

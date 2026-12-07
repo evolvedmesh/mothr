@@ -326,6 +326,7 @@ async fn http_auth_and_api() {
         prompt: Some("hi".into()),
         workspace: None,
         extra_projects: vec![],
+        worktree: None,
     };
     let res = http
         .post(format!("{base}api/command"))
@@ -616,6 +617,24 @@ async fn falls_back_to_next_port() {
     server.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_start_binds_the_exact_port_or_fails() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let settings = RemoteSettings { enabled: true, bind: "127.0.0.1".into(), port, token: mothr_remote::generate_token(), ..Default::default() };
+    let err = RemoteServer::start_with(FakeHub::new(), settings.clone(), |_| axum::Router::new()).await.err().expect("a busy port is an error");
+    assert!(err.to_string().contains(&format!("port {port}")) && err.to_string().contains("in use"), "{err}");
+    // Once its owner lets go (within the retry), the exact port is bound.
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        drop(taken);
+    });
+    let server = RemoteServer::start_with(FakeHub::new(), settings, |_| axum::Router::new()).await.unwrap();
+    release.join().unwrap();
+    assert_eq!(server.local_addr().port(), port);
+    server.stop().await;
+}
+
 #[tokio::test]
 async fn rejects_missing_token() {
     let settings = RemoteSettings {
@@ -653,4 +672,79 @@ async fn serves_only_stored_images() {
     }
     drop(server);
     let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn serves_artifacts_of_a_chat_and_exports_them() {
+    let dir = std::env::temp_dir().join(format!("mothr-artifact-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = dir.join("notes.md");
+    std::fs::write(&doc, "# Notes\n\nHello.\n").unwrap();
+
+    let hub = FakeHub::new();
+    let id = hub.first_id();
+    hub.sessions.lock().unwrap()[0].apply(&SessionEvent::Upsert {
+        entry: Entry::Artifact { id: "art-1".into(), title: "Notes".into(), kind: ArtifactKind::Document, path: doc, versions: vec![], at: chrono::Utc::now(), url: None },
+    });
+    let (server, base, token) = start(hub, 0).await;
+    let http = client();
+    let get = |q: &str| http.get(format!("{base}api/sessions/{id}/artifacts/art-1{q}")).bearer_auth(&token).send();
+
+    let res = http.get(format!("{base}api/sessions/{id}/artifacts/art-1")).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    let res = get("").await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers()["content-type"].to_str().unwrap().starts_with("text/markdown"));
+    assert!(res.headers()["content-security-policy"].to_str().unwrap().starts_with("sandbox"));
+    assert_eq!(res.text().await.unwrap(), "# Notes\n\nHello.\n");
+
+    let res = get("?format=pdf&download=true").await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["content-disposition"], "attachment; filename=\"Notes.pdf\"");
+    assert!(res.bytes().await.unwrap().starts_with(b"%PDF"));
+
+    // Formats the kind doesn't offer, other versions, other entries and other chats: nothing.
+    assert_eq!(get("?format=pptx").await.unwrap().status(), StatusCode::BAD_REQUEST);
+    assert_eq!(get("?version=3").await.unwrap().status(), StatusCode::NOT_FOUND);
+    let other = http.get(format!("{base}api/sessions/{id}/artifacts/u1")).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(other.status(), StatusCode::NOT_FOUND);
+    let none = http.get(format!("{base}api/sessions/{}/artifacts/art-1", SessionId::new_v4())).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(none.status(), StatusCode::NOT_FOUND);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn serves_a_design_made_as_files_as_one_page() {
+    let dir = std::env::temp_dir().join(format!("mothr-design-page-test-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("mothr-design")).unwrap();
+    std::fs::write(
+        dir.join("mothr-design/system.json"),
+        r##"{"name":"Acme","tokens":{"colors":{"primary":"#6366F1"}},"components":[{"name":"Button","node":{"type":"button","text":"Go","style":{"bg":"$primary"}}}]}"##,
+    )
+    .unwrap();
+    let hub = FakeHub::new();
+    let id = hub.first_id();
+    {
+        let mut sessions = hub.sessions.lock().unwrap();
+        sessions[0].meta.kind = SessionKind::Design;
+        sessions[0].meta.project = dir.clone();
+    }
+    let (server, base, token) = start(hub, 0).await;
+    let http = client();
+    let url = format!("{base}api/sessions/{id}/design");
+
+    assert_eq!(http.get(&url).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    let res = http.get(&url).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers()["content-type"].to_str().unwrap().starts_with("text/html"));
+    assert!(res.headers()["content-security-policy"].to_str().unwrap().starts_with("sandbox"));
+    let html = res.text().await.unwrap();
+    assert!(html.contains("<title>Acme</title>") && html.contains("#6366f1"), "{html}");
+    // Not a design, or no such chat: nothing.
+    let none = http.get(format!("{base}api/sessions/{}/design", SessionId::new_v4())).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(none.status(), StatusCode::NOT_FOUND);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
 }

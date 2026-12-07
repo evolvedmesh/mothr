@@ -75,12 +75,14 @@ fun App() {
             }
 
             val inProjects = model.showProjects || model.openProject != null
-            BackHandler(enabled = model.stack.isNotEmpty() || model.showNewChat || model.showUsage || model.showAppearance || model.addingComputer || inProjects) {
+            BackHandler(enabled = model.stack.isNotEmpty() || model.showNewChat || model.showUsage || model.prFor != null || model.changesFor != null || model.showAppearance || model.addingComputer || inProjects) {
                 when {
                     model.addingComputer -> model.cancelAdding()
                     model.showPromptEditor -> model.showPromptEditor = false
                     model.showNewChat -> model.showNewChat = false
                     model.showUsage -> model.showUsage = false
+                    model.prFor != null -> model.hidePr()
+                    model.changesFor != null -> model.hideChanges()
                     model.showAppearance -> model.showAppearance = false
                     model.terminalFor != null -> model.hideTerminal()
                     model.stack.isNotEmpty() -> model.back()
@@ -89,6 +91,8 @@ fun App() {
             }
 
             if (model.showUsage) UsageSheet(model)
+            if (model.prFor != null) PrSheet(model)
+            if (model.changesFor != null) ChangesSheet(model)
             if (model.showAppearance) AppearanceSheet(model)
             if (model.showComputers) ComputersSheet(model)
 

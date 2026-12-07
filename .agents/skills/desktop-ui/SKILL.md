@@ -69,7 +69,7 @@ Get to the screen you're working on with Mothr's dev hooks instead of clicks:
 | a repo / file | `MOTHR_OPEN=project:<path>[:<file>[:full]]` |
 | a real chat | `MOTHR_DEV_PROMPT="<agent>\|<mode>\|<model>\|chat\|<prompt>"` (costs the user's agent quota; keep it tiny) |
 | text in the composer | `MOTHR_PREFILL=<text>` |
-| the Changes panel | `MOTHR_OPEN=changes`, `MOTHR_DIFF_MODE=split`, `MOTHR_DEV_REVIEW=accept\|reject` |
+| the Changes panel | `MOTHR_OPEN=changes`, `MOTHR_DIFF_MODE=split`, `MOTHR_DEV_REVIEW=accept\|reject`, `MOTHR_DEV_CHANGES=all` |
 | a design page | `MOTHR_DESIGN_PAGE=overview\|color\|type\|component:<n>\|screen:<n>` |
 
 Knobs (environment of `ui-shot.sh`):

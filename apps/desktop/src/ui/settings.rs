@@ -8,7 +8,7 @@ use crate::remote::{RemoteController, TunnelAvailability, detect_tunnels, genera
 use crate::store::Store;
 use crate::update::{UpdateState, Updater};
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -62,7 +62,9 @@ impl SettingsView {
                 }
             }),
         ];
-        Self { store, remote, updater, tunnels: detect_tunnels(), show_token: false, scroll: ScrollHandle::new(), accent_input, base_input, _subs: subs }
+        let hub = store.read(cx).hub.clone();
+        let tunnels = if hub.is_local() { detect_tunnels() } else { hub.get::<TunnelAvailability>("/api/hub/tunnels", &[]).unwrap_or_default() };
+        Self { store, remote, updater, tunnels, show_token: false, scroll: ScrollHandle::new(), accent_input, base_input, _subs: subs }
     }
 
     fn edit_appearance(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Appearance)) {
@@ -207,6 +209,26 @@ impl SettingsView {
             .child(row("Terminal", docks.into_any_element()))
     }
 
+    /// What a computer other than this one is, and what here belongs to the desktop instead.
+    fn render_computer(&self, cx: &App) -> AnyElement {
+        let pal = tokens::p(cx);
+        let store = self.store.read(cx);
+        let info = store.hub.info();
+        let since = info.started_at.with_timezone(&chrono::Local).format("%b %-d, %H:%M");
+        let line = |label: &'static str, value: String| h_flex().gap_3().child(div().w(sz(160.)).flex_none().text_size(sz(tokens::text::BASE)).text_color(pal.text_muted).child(label)).child(div().min_w_0().text_size(sz(tokens::text::BASE)).child(value));
+        group(
+            "This is another computer",
+            format!("These settings are {}'s: its agents, repos and phone server. Appearance, interface size and updates belong to this desktop; switch back to This computer to change them.", store.computer_name),
+            v_flex()
+                .gap_2()
+                .child(line("Computer", store.computer_name.clone()))
+                .child(line("Mothr there", format!("{} (running since {since})", info.version)))
+                .child(line("Its data folder", info.data_dir.display().to_string())),
+            cx,
+        )
+        .into_any_element()
+    }
+
     pub fn scroll_to_bottom(&self) {
         self.scroll.scroll_to_bottom();
     }
@@ -216,41 +238,93 @@ impl SettingsView {
     }
 
     fn update(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Settings)) {
+        // The hub saves the settings, and starts or stops the phone server to match them.
         let hub = self.store.read(cx).hub.clone();
         let mut s = hub.settings();
-        let before = s.remote.clone();
         f(&mut s);
-        let after = s.remote.clone();
         hub.update_settings(s);
-        if before != after {
-            if after.enabled {
-                self.remote.start(after);
-            } else if before.enabled {
-                self.remote.stop();
-            }
-        }
         cx.notify();
     }
 
-    fn add_root(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: true, prompt: Some("Add a folder to scan for repos".into()) });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await {
-                let _ = this.update(cx, |this, cx| {
-                    this.update(cx, |s| {
-                        for p in paths {
-                            if !s.project_roots.contains(&p) {
-                                s.project_roots.push(p);
-                            }
-                        }
-                    })
-                });
-            }
-        })
-        .detach();
+    fn add_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hub = self.store.read(cx).hub.clone();
+        let computer = self.store.read(cx).computer_name.clone();
+        let weak = cx.entity().downgrade();
+        super::folder::pick(&hub, computer, "Add a folder to scan for repos", window, cx, move |path, _, cx| {
+            weak.update(cx, |this, cx| {
+                this.update(cx, |s| {
+                    if !s.project_roots.contains(&path) {
+                        s.project_roots.push(path);
+                    }
+                })
+            })
+            .ok();
+        });
     }
 
     /// The running version, whether a newer one exists, and installing it.
+    /// The background hub the chats run in: since when, how busy, and the ways to stop it.
+    fn render_hub(&mut self, s: &Settings, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let pal = tokens::p(cx);
+        let hub = self.store.read(cx).hub.clone();
+        let info = hub.info();
+        let busy = self.store.read(cx).sessions.iter().filter(|c| c.meta.parent.is_none() && c.meta.status.is_busy()).count();
+        let since = info.started_at.with_timezone(&chrono::Local).format("%b %-d, %H:%M");
+        let work = match busy {
+            0 => "no chats working".to_string(),
+            1 => "1 chat working".to_string(),
+            n => format!("{n} chats working"),
+        };
+        let outdated = hub.hub_is_outdated();
+        let (stop_hub, restart_hub) = (hub.clone(), hub.clone());
+        let row = |title: &'static str, detail: &'static str| {
+            v_flex().w(sz(300.)).child(div().text_sm().child(title)).child(div().text_xs().text_color(pal.text_muted).child(detail))
+        };
+        v_flex()
+            .gap_3()
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .child(row("Keep chats running after Mothr closes", "Quitting leaves them working, and a paired phone keeps connecting. The hub exits a few minutes after the last chat is done."))
+                    .child(Switch::new("keep-running").checked(s.keep_chats_running).on_change(cx.listener(|this, v: &bool, _, cx| {
+                        let v = *v;
+                        this.update(cx, |s| s.keep_chats_running = v);
+                    }))),
+            )
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        v_flex()
+                            .w(sz(300.))
+                            .child(div().text_sm().child(format!("Running since {since}")))
+                            .child(div().text_xs().text_color(pal.text_muted).child(format!("{work} · Mothr {}", info.version)))
+                            .when(outdated, |d| d.child(div().text_xs().text_color(pal.warning).child("An older version than this app: restart it to update."))),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(Button::new("stop-chats").small().outline().icon(icon("square")).label("Stop background chats").disabled(busy == 0).on_click(cx.listener(move |_, _, _, cx| {
+                                let hub = stop_hub.clone();
+                                let task = cx.background_spawn(async move { hub.stop_chats() });
+                                cx.spawn(async move |this, cx| {
+                                    if let Err(e) = task.await {
+                                        let _ = this.update(cx, |this, cx| this.store.update(cx, |_, cx| cx.emit(crate::store::StoreEvent::Toast(NoticeLevel::Error, format!("Couldn't stop the chats: {e:#}")))));
+                                    }
+                                })
+                                .detach();
+                            })))
+                            .child(Button::new("restart-hub").small().outline().icon(icon("refresh-cw")).label("Restart hub").on_click(move |_, _, cx| {
+                                let hub = restart_hub.clone();
+                                cx.background_spawn(async move { hub.restart_hub() }).detach();
+                            })),
+                    ),
+            )
+            .child(div().text_xs().text_color(pal.text_faint).child(format!("Its log is {}", tildify(&mothr_core::HubState::log_path()))))
+    }
+
     fn render_updates(&mut self, s: &Settings, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let pal = tokens::p(cx);
         let u = self.updater.read(cx);
@@ -762,8 +836,11 @@ impl Render for SettingsView {
         }
 
         let updates = self.render_updates(&s, cx);
+        let background = self.render_hub(&s, cx);
         let remote = self.render_remote(&s, cx);
         let store_e = self.store.clone();
+        let local = store_e.read(cx).hub.is_local();
+        let computer = (!local).then(|| self.render_computer(cx));
 
         div().id("settings-scroll").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(
             v_flex()
@@ -774,7 +851,8 @@ impl Render for SettingsView {
                 .py_8()
                 .gap_8()
                 .child(div().text_size(sz(tokens::text::XXL)).font_weight(FontWeight::SEMIBOLD).child("Settings"))
-                .child(group(
+                .children(computer)
+                .when(local, |d| d.child(group(
                     "Appearance",
                     "Theme follows your system unless you pick one.",
                     v_flex()
@@ -790,6 +868,7 @@ impl Render for SettingsView {
                     cx,
                 ))
                 .child(group("Colors and layout", "Make Mothr yours: its accent, its tone, and where the sidebar sits.", look, cx))
+                )
                 .child(group(
                     "Agents",
                     "Mothr talks to each agent over its native protocol — no terminal UI involved.",
@@ -815,18 +894,56 @@ impl Render for SettingsView {
                     v_flex()
                         .gap_3()
                         .child(
+                            v_flex()
+                                .gap_1()
+                                .child(div().text_sm().child("Permission mode"))
+                                .child(div().text_xs().text_color(theme.muted_foreground).child("Where new chats start, in each agent's own modes"))
+                                .children(available.iter().copied().map(|k| {
+                                    let mode = s.agents.get(&k).and_then(|o| o.default_mode).unwrap_or(s.default_mode).for_agent(k);
+                                    h_flex()
+                                        .gap_3()
+                                        .items_center()
+                                        .child(div().w(sz(220.)).text_sm().text_color(theme.muted_foreground).child(k.display_name()))
+                                        .child(mode_menu(
+                                            ElementId::Name(format!("default-mode-{}", k.id()).into()),
+                                            k,
+                                            k.supported_modes(),
+                                            mode,
+                                            None,
+                                            weak.clone(),
+                                            move |this: &mut SettingsView, m, _, cx| this.update(cx, |s| s.agents.entry(k).or_default().default_mode = Some(m)),
+                                        ))
+                                })),
+                        )
+                        .children(available.iter().copied().filter(|k| k.supports_claude_design()).map(|k| {
+                            let engine = s.design_engine(k);
+                            let mut track = segment_track(&tokens::p(cx));
+                            for e in DesignEngine::ALL {
+                                track = track.child(
+                                    segment(ElementId::Name(format!("design-engine-{}-{}", k.id(), e.id()).into()), e.label(), engine == e, &tokens::p(cx))
+                                        .on_click(cx.listener(move |this, _, _, cx| this.update(cx, |s| s.agents.entry(k).or_default().design_engine = Some(e)))),
+                                );
+                            }
+                            v_flex()
+                                .gap_1()
+                                .child(div().text_sm().child(format!("Design with {}", k.short_name())))
+                                .child(div().text_xs().text_color(theme.muted_foreground).child(engine.detail()))
+                                .child(h_flex().child(track))
+                        }))
+                        .child(
                             h_flex()
                                 .gap_3()
                                 .items_center()
                                 .child(
                                     v_flex()
                                         .w(sz(220.))
-                                        .child(div().text_sm().child("Permission mode"))
-                                        .child(div().text_xs().text_color(theme.muted_foreground).child("For every agent; unsupported modes fall back")),
+                                        .child(div().text_sm().child("Remember permission mode"))
+                                        .child(div().text_xs().text_color(theme.muted_foreground).child("Start in the mode you last chose for each agent (not allow-all ones)")),
                                 )
-                                .child(mode_menu("default-mode", PermissionMode::ALL.to_vec(), s.default_mode, None, weak.clone(), |this: &mut SettingsView, m, _, cx| {
-                                    this.update(cx, |s| s.default_mode = m)
-                                })),
+                                .child(Switch::new("remember-mode").checked(s.remember_permission_mode).on_change(cx.listener(|this, v: &bool, _, cx| {
+                                    let v = *v;
+                                    this.update(cx, |s| s.remember_permission_mode = v)
+                                }))),
                         )
                         .child(
                             h_flex()
@@ -884,6 +1001,17 @@ impl Render for SettingsView {
                                     this.update(cx, |s| s.warn_off_base_branch = v)
                                 })))
                                 .child(div().text_xs().text_color(tokens::p(cx).text_faint).child("Offer to switch and pull when a repo isn't on a base branch")),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_3()
+                                .items_center()
+                                .child(div().w(sz(220.)).flex_none().text_sm().child("Worktree for each chat"))
+                                .child(Switch::new("worktree-default").checked(s.worktree_by_default).on_change(cx.listener(|this, v: &bool, _, cx| {
+                                    let v = *v;
+                                    this.update(cx, |s| s.worktree_by_default = v)
+                                })))
+                                .child(div().min_w_0().text_xs().text_color(tokens::p(cx).text_faint).child("New chats in a git repo get a branch and folder of their own; the new-chat box can still say otherwise")),
                         )
                         .child(
                             h_flex()
@@ -961,12 +1089,14 @@ impl Render for SettingsView {
                                 .outline()
                                 .icon(icon("plus"))
                                 .label("Add folder")
-                                .on_click(cx.listener(|this, _, _, cx| this.add_root(cx))),
+                                .on_click(cx.listener(|this, _, window, cx| this.add_root(window, cx))),
                         ),
                     ),
                     cx,
                 ))
-                .child(group("Updates", "New versions come from Mothr’s GitHub releases.", updates, cx))
+                .when(local, |d| d
+                    .child(group("Background hub", "Your chats run in a small background process of their own, so they don’t depend on this window.", background, cx))
+                    .child(group("Updates", "New versions come from Mothr’s GitHub releases.", updates, cx)))
                 .child(remote),
         )
     }

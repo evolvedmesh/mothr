@@ -18,7 +18,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use mothr_core::*;
-use mothr_hub::Hub;
+use mothr_client::local::HubClient;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -177,7 +177,7 @@ impl ProjectBrowser {
         window.focus(&self.focus, cx);
     }
 
-    fn hub(&self, cx: &App) -> Arc<Hub> {
+    fn hub(&self, cx: &App) -> Arc<HubClient> {
         self.store.read(cx).hub.clone()
     }
 
@@ -346,6 +346,20 @@ impl ProjectBrowser {
 
     /// Open whatever is at `path`: a folder or a file.
     fn go_to(&mut self, path: String, anchor: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        // Another computer's repo can't be looked at from here: open the path, and the hub says
+        // if it isn't a file.
+        if !self.hub(cx).is_local() {
+            let path = path.trim_start_matches("./").to_string();
+            if path.ends_with('/') {
+                self.browse(path.trim_end_matches('/').to_string(), window, cx);
+            } else {
+                self.open_file(path.clone(), window, cx);
+                if let Some(a) = anchor {
+                    self.reveal_anchor_later(path, a, window, cx);
+                }
+            }
+            return;
+        }
         let full = match resolve_inside(&self.root(), &path) {
             Some(p) => p,
             None => {

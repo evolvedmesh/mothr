@@ -74,15 +74,28 @@ hotfix/0.2.2 (cut from main by Prepare release, kind hotfix) ──PR──▶ m
 - **build.yml** (called by the three above): checks out `ref`, runs `scripts/set-version.sh
   <version>` (a no-op on a release tag), builds and uploads each platform's files as workflow
   artifacts for the caller's publish job:
-   - `mothr_<v>_linux_x64.tar.gz`: `cargo build --release --locked -p mothr-app` on
-     ubuntu-24.04 (glibc 2.39+), with the `.desktop` entry and license files.
+   - Every desktop artifact carries the web view helper next to the main binary: `mothr-webview`
+     (`crates/mothr-webview`, built in the same `cargo build` as the app, `-p mothr-webview
+     --features mothr-webview/window`). The Design studio window opens in it; the app finds it
+     beside its own executable and falls back to the system browser without it. Keep it in every
+     package (and in every updater's file handling) when you touch packaging.
+   - `mothr_<v>_linux_x64.tar.gz`: `cargo build --release --locked -p mothr-app -p mothr-webview
+     ...` on ubuntu-24.04 (glibc 2.39+), with `mothr-webview`, the `.desktop` entry and license
+     files. The runner needs `libgtk-3-dev` and `libwebkit2gtk-4.1-dev` for the helper; users
+     need `libwebkit2gtk-4.1` only for its window (`install.sh` says so when it's missing).
+   - `mothr_<v>_linux_x64.tar.gz` also comes with `mothr_hubd_<v>_linux_x64.tar.gz` (just
+     `mothr-hubd` and the licence: `install.sh --hub` and a desktop adding a computer over SSH install
+     it, no web view libraries needed), and the macOS arm64 job packs `mothr_hubd_<v>_macos_arm64.tar.gz`
+     the same way.
    - `mothr_<v>_windows_x64.zip`: the same build on `windows-2025` (MSVC), one folder
      `mothr_<v>_windows_x64/` with `mothr.exe`, `LICENSE.txt` and `licenses/`. It must build on
      Windows: GPUI's build script compiles its HLSL shaders with the SDK's `fxc.exe` only on a
      Windows host, so a cross-compiled release has no shaders. `.cargo/config.toml` links the
      CRT statically (no VC++ redistributable needed); check with
      `llvm-objdump -p mothr.exe | grep "DLL Name"` that no `VCRUNTIME140`/`api-ms-win-crt-*`
-     appears. Installed copies update from this zip, so keep its name and shape.
+     appears. The folder also holds `mothr-webview.exe`, which needs the WebView2 runtime when it
+     runs (part of Windows 11, kept current on Windows 10 through Edge; not bundled). Installed
+     copies update from this zip, so keep its name and shape.
    - `mothr_<v>_windows_x64_setup.exe`: the installer, built from the same folder by
      `apps/desktop/windows/build-installer.ps1` (Inno Setup, pinned by version and SHA-256 in
      that script) from `apps/desktop/windows/mothr.iss`. Never change its `AppId`: Windows and
@@ -92,7 +105,8 @@ hotfix/0.2.2 (cut from main by Prepare release, kind hotfix) ──PR──▶ m
      `macos-15` with `MACOSX_DEPLOYMENT_TARGET=11.0`. GPUI's build compiles
      its Metal shaders with Xcode's `metal`. `apps/desktop/macos/bundle.sh` wraps the binary in
      `Mothr.app` (Info.plist from `apps/desktop/macos/Info.plist`, icon `Mothr.icns` made from
-     `icon.svg` by `make-icns.py`), signs it ad hoc (Apple silicon only runs signed code) and
+     `icon.svg` by `make-icns.py`; with `WEBVIEW_BINARY` set it puts `mothr-webview` in
+     `Contents/MacOS`), signs the helper and then the bundle ad hoc (Apple silicon only runs signed code) and
      packs one folder `mothr_<v>_macos_<arch>/Mothr.app` into the tarball, and `Mothr.app` plus
      an Applications link into the disk image. It isn't Developer ID signed or notarized, so a
      browser-downloaded disk image needs **Open Anyway** once; `install.sh` (curl) doesn't.
@@ -182,11 +196,15 @@ Users get releases these ways, all from the same GitHub release and all checked 
 - Windows (`mothr-update`'s `Layout::InPlace`): the setup installs per user into
   `%LOCALAPPDATA%\Programs\Mothr` with `install.json` (`{"installer":"setup","version":…}`)
   next to `mothr.exe`. An update downloads `mothr_<v>_windows_x64.zip`, renames the running
-  `mothr.exe` to `mothr.exe.<n>.old` (Windows allows that), moves the new one in, and writes
+  `mothr.exe` to `mothr.exe.<n>.old` (Windows allows that), moves the new one in (and
+  does the same for `mothr-webview.exe`, which may be open), and writes
   the version to `install.json` and the Apps & features entry. "Restart" starts the new exe
   with `MOTHR_WAIT_PID`, which waits for the old one to exit (`update::wait_for_previous`);
-  each start deletes the `.old` files (`Install::clean_up`). The portable zip has no marker
-  and only links the installer.
+  each start deletes the `.old` files (`Install::clean_up`). The background hub
+  (`mothr-hubd.exe`) can still be running then and Windows won't let a running exe be
+  overwritten, so it is renamed aside the same way; the running hub carries on from its old
+  file, and the next start replaces an idle hub of another version (`mothr_core::welcome`).
+  The portable zip has no marker and only links the installer.
 - macOS (`Layout::Bundle`): no marker. Any `<name>.app/Contents/MacOS/mothr` whose bundle and
   folder are writable updates itself (Mac apps are installed by copying), so a copy dragged
   from the disk image updates like one from `install.sh`; one on the disk image, in a
@@ -276,7 +294,9 @@ Ask the user before deleting tags or releases.
 
 - Runners are pinned (`ubuntu-24.04`); bump them on purpose.
 - `NDK_VERSION` must match `ndkVersion` in `composeApp/build.gradle.kts`.
-- The apt list in the linux job is the reference for GPUI's system libraries.
+- The apt list in the linux job (`build.yml`) is the reference for GPUI's system libraries and
+  the web view helper's (GTK 3, WebKitGTK 4.1); `ci.yml`'s `rust` job installs the same list and
+  lints the helper with `--features window`, which the workspace run leaves off.
 - CI's `windows` job (clippy for the Windows target, and compiling `mothr.iss` with placeholder
   files) and `macos` job (clippy on macOS, and `bundle.sh` with a stand-in binary) run only on
   pull requests into `main` (they take ~5 min), so a Windows- or macOS-only break in a feature
