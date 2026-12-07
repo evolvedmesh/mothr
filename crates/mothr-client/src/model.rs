@@ -1378,6 +1378,7 @@ mod tests {
                 output: None,
                 diffs: vec![],
                 locations: vec![],
+                declined: false,
             })
         };
         let perm = |resolved: Option<&str>| {
