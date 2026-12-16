@@ -555,6 +555,38 @@ impl HubClient {
         self.get_json("/api/hub/remote", &[]).await
     }
 
+    // ------------------------------------------------------------------ screens and nearby
+
+    /// How screen sharing is doing on the hub's computer.
+    pub async fn screen_status(&self) -> anyhow::Result<mothr_core::ScreenStatus> {
+        self.get_json("/api/screen", &[]).await
+    }
+
+    /// Ask the hub's computer for a stream of its screen.
+    pub async fn screen_session(&self, req: &mothr_core::SessionRequest) -> anyhow::Result<mothr_core::SessionGrant> {
+        self.send(self.http.post(self.url("/api/screen/session")).json(req).timeout(Duration::from_secs(30))).await
+    }
+
+    /// Other computers' hubs the hub found on its network and tailnet.
+    pub async fn nearby(&self) -> anyhow::Result<Vec<mothr_core::Nearby>> {
+        self.get_json("/api/nearby", &[]).await
+    }
+
+    /// Who the hub is to other computers.
+    pub async fn identity(&self) -> anyhow::Result<mothr_core::Hello> {
+        self.get_json("/api/hub/identity", &[]).await
+    }
+
+    /// Let a computer that asked join the hub's computer, or not.
+    pub async fn answer_join(&self, id: &str, allow: bool) -> anyhow::Result<()> {
+        self.send::<serde_json::Value>(self.http.post(self.url(&format!("/api/hub/joins/{id}"))).json(&serde_json::json!({ "allow": allow }))).await.map(drop)
+    }
+
+    /// Where the hub is.
+    pub fn target(&self) -> &Target {
+        &self.options.target
+    }
+
     /// Whether the desktop's version of Mothr differs from the hub's (a restart brings the update).
     pub fn hub_is_outdated(&self) -> bool {
         let info = self.info.read();
@@ -746,6 +778,21 @@ impl HubClient {
             }
         });
     }
+}
+
+/// Ask the hub at `url` (found nearby, see [`mothr_core::Nearby`]) to let this computer join.
+pub async fn ask_to_join(url: &str, ask: &mothr_core::JoinAsk) -> anyhow::Result<mothr_core::JoinAnswer> {
+    let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(4)).timeout(Duration::from_secs(30)).build()?;
+    let res = http.post(format!("{}/api/join", url.trim_end_matches('/'))).json(ask).send().await.map_err(describe)?;
+    anyhow::ensure!(res.status().is_success(), "that computer's Mothr can't be joined ({}). Update Mothr there", res.status());
+    res.json().await.map_err(describe)
+}
+
+/// How a request to join, made with [`ask_to_join`], is going.
+pub async fn join_status(url: &str, ticket: &str) -> anyhow::Result<mothr_core::JoinAnswer> {
+    let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(4)).timeout(Duration::from_secs(15)).build()?;
+    let res = http.get(format!("{}/api/join/{ticket}", url.trim_end_matches('/'))).send().await.map_err(describe)?;
+    res.json().await.map_err(describe)
 }
 
 fn describe(e: reqwest::Error) -> anyhow::Error {

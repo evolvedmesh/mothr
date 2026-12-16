@@ -803,6 +803,7 @@ async fn main() -> anyhow::Result<()> {
         port,
         token,
         tunnel: TunnelKind::None,
+        ..Default::default()
     };
     let server = RemoteServer::start(hub.clone(), settings).await?;
     println!(

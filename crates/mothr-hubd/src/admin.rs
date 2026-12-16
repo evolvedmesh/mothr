@@ -79,6 +79,11 @@ pub fn routes(admin: Admin) -> Router<AppState> {
         .route("/api/fs/upload", post(crate::repo::upload).layer(axum::extract::DefaultBodyLimit::max(crate::repo::MAX_FILE)))
         .route("/api/terminals/{id}/stream", get(terminal_stream))
         .route("/api/terminals/{id}/rekey", post(terminal_rekey))
+        .route("/api/screen", get(crate::screen::status))
+        .route("/api/screen/session", post(crate::screen::session))
+        .route("/api/nearby", get(crate::screen::nearby))
+        .route("/api/hub/identity", get(crate::screen::identity))
+        .route("/api/hub/joins/{id}", post(crate::screen::answer_join))
         .with_state(admin)
 }
 
@@ -137,6 +142,7 @@ async fn put_settings(State(a): State<Admin>, Json(mut new): Json<Settings>) -> 
     let before = a.hub.settings();
     a.hub.update_settings(new.clone());
     a.remote.apply(&before.remote, &new.remote);
+    a.remote.apply_screen(&before.screen, &new.screen);
     Json(json!({ "ok": true })).into_response()
 }
 

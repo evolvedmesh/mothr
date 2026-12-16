@@ -11,6 +11,8 @@
 //! and redirects to `/`, which is what the pairing QR code encodes.
 
 mod auth;
+pub mod door;
+pub mod nearby;
 mod server;
 mod tailnet;
 mod tunnel;
@@ -23,6 +25,8 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+pub use door::Door;
+pub use nearby::Discovery;
 pub use tunnel::{TunnelAvailability, detect_tunnels};
 
 pub use mothr_core::RemoteStatus;
@@ -49,7 +53,7 @@ impl RemoteServer {
         hub: Arc<dyn HubApi>,
         settings: RemoteSettings,
     ) -> anyhow::Result<RemoteServer> {
-        Self::start_on(hub, settings, 10, |_| axum::Router::new()).await
+        Self::start_on(hub, settings, 10, None, |_| axum::Router::new()).await
     }
 
     /// [`Self::start`] with `extra` routes (with the same authentication), made from the
@@ -64,7 +68,19 @@ impl RemoteServer {
         settings: RemoteSettings,
         extra: impl FnOnce(&watch::Sender<RemoteStatus>) -> axum::Router<server::AppState>,
     ) -> anyhow::Result<RemoteServer> {
-        Self::start_on(hub, settings, 0, extra).await
+        Self::start_on(hub, settings, 0, None, extra).await
+    }
+
+    /// [`Self::start_with`], and other computers may find this one and join it through `door`
+    /// (it follows `settings.trust_tailnet`).
+    pub async fn start_with_door(
+        hub: Arc<dyn HubApi>,
+        settings: RemoteSettings,
+        door: Arc<Door>,
+        extra: impl FnOnce(&watch::Sender<RemoteStatus>) -> axum::Router<server::AppState>,
+    ) -> anyhow::Result<RemoteServer> {
+        door.set_trust_tailnet(settings.trust_tailnet);
+        Self::start_on(hub, settings, 0, Some(door), extra).await
     }
 
     /// `spread` is how many ports after `settings.port` may be used when it is taken.
@@ -72,6 +88,7 @@ impl RemoteServer {
         hub: Arc<dyn HubApi>,
         settings: RemoteSettings,
         spread: u16,
+        door: Option<Arc<Door>>,
         extra: impl FnOnce(&watch::Sender<RemoteStatus>) -> axum::Router<server::AppState>,
     ) -> anyhow::Result<RemoteServer> {
         let token = settings.token.trim().to_string();
@@ -106,6 +123,7 @@ impl RemoteServer {
             shutdown: shutdown.subscribe(),
             computer: computer_name().map(Arc::from),
             admin: false,
+            door,
         };
         let app = server::router(state, extra(&status));
         let server_app = app.clone();
@@ -251,6 +269,7 @@ impl LocalServer {
             shutdown: shutdown.subscribe(),
             computer: None,
             admin: true,
+            door: None,
         };
         let app = server::router(state, extra(&status));
         let mut stop_rx = shutdown.subscribe();
@@ -334,7 +353,7 @@ fn pairing_base(status: &RemoteStatus) -> Option<&str> {
 }
 
 /// This machine's name, without the `.local` macOS adds.
-fn computer_name() -> Option<String> {
+pub fn computer_name() -> Option<String> {
     clean_host_name(&gethostname::gethostname().to_string_lossy())
 }
 

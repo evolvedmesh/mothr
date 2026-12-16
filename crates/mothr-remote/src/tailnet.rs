@@ -602,3 +602,88 @@ esac"#,
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// A device on this computer's tailnet, as `tailscale status --json` lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Peer {
+    pub name: String,
+    pub ips: Vec<IpAddr>,
+    pub online: bool,
+    /// Signed in as the same user as this computer (and neither is a tagged device).
+    pub same_owner: bool,
+}
+
+/// The other devices of the tailnet, or `None` without a running Tailscale.
+pub(crate) async fn peers() -> Option<Vec<Peer>> {
+    let program = detect_tunnels().tailscale?;
+    let out = run_cmd(&program, &["status", "--json"], CMD_TIMEOUT).await.ok()?;
+    let json: Value = serde_json::from_str(&out.stdout).ok()?;
+    (json.get("BackendState").and_then(Value::as_str) == Some("Running")).then(|| read_peers(&json))
+}
+
+fn read_peers(json: &Value) -> Vec<Peer> {
+    let user = |node: &Value| node.get("UserID").and_then(Value::as_i64);
+    let tagged = |node: &Value| node.get("Tags").and_then(Value::as_array).is_some_and(|t| !t.is_empty());
+    let me = json.get("Self");
+    let my_user = me.filter(|m| !tagged(m)).and_then(user);
+    json.get("Peer")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|peers| peers.values())
+        .map(|p| Peer {
+            name: p.get("HostName").and_then(Value::as_str).unwrap_or_default().to_string(),
+            ips: p.get("TailscaleIPs").and_then(Value::as_array).into_iter().flatten().filter_map(|ip| ip.as_str()?.parse().ok()).filter(is_tailnet_ip).collect(),
+            online: p.get("Online").and_then(Value::as_bool).unwrap_or(false),
+            same_owner: my_user.is_some() && user(p) == my_user && !tagged(p),
+        })
+        .collect()
+}
+
+/// Whether `ip` is a device of this tailnet signed in as this computer's user.
+pub(crate) async fn same_owner(ip: IpAddr) -> bool {
+    let ip = canonical(ip);
+    if !is_tailnet_ip(&ip) || ip.is_loopback() {
+        return false;
+    }
+    peers().await.is_some_and(|peers| peers.iter().any(|p| p.same_owner && p.ips.contains(&ip)))
+}
+
+/// An IPv4 address that came in as IPv6 (`::ffff:a.b.c.d`) as the IPv4 address.
+pub(crate) fn canonical(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+        v4 => v4,
+    }
+}
+
+#[cfg(test)]
+mod peer_tests {
+    use super::*;
+
+    #[test]
+    fn same_owner_needs_the_same_user_and_no_tags() {
+        let json: Value = serde_json::from_str(
+            r#"{"BackendState":"Running","Self":{"UserID":7},"Peer":{
+                "a":{"HostName":"laptop","UserID":7,"Online":true,"TailscaleIPs":["100.64.0.2","fd7a:115c:a1e0::2"]},
+                "b":{"HostName":"friend","UserID":9,"Online":true,"TailscaleIPs":["100.64.0.3"]},
+                "c":{"HostName":"server","UserID":7,"Online":false,"Tags":["tag:server"],"TailscaleIPs":["100.64.0.4","8.8.8.8"]}}}"#,
+        )
+        .unwrap();
+        let mut peers = read_peers(&json);
+        peers.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(peers.iter().map(|p| (p.name.as_str(), p.same_owner, p.online)).collect::<Vec<_>>(), [("friend", false, true), ("laptop", true, true), ("server", false, false)]);
+        // Only tailnet addresses are kept.
+        assert_eq!(peers[2].ips, ["100.64.0.4".parse::<IpAddr>().unwrap()]);
+    }
+
+    #[test]
+    fn a_tagged_computer_trusts_nobody() {
+        let json: Value = serde_json::from_str(r#"{"Self":{"UserID":7,"Tags":["tag:x"]},"Peer":{"a":{"HostName":"l","UserID":7,"TailscaleIPs":["100.64.0.2"]}}}"#).unwrap();
+        assert!(!read_peers(&json)[0].same_owner);
+    }
+
+    #[test]
+    fn mapped_addresses_are_read_as_ipv4() {
+        assert_eq!(canonical("::ffff:100.64.0.2".parse().unwrap()), "100.64.0.2".parse::<IpAddr>().unwrap());
+    }
+}

@@ -450,6 +450,50 @@ background so they're ready to install.
   another computer, whose folders aren't on this disk. Saved computers live in the desktop's
   settings (no secret there); a pairing link's token is kept in `computer-tokens.json` in the
   data folder (mode 0600, the app has no keyring).
+- **See and control your other computers' screens.** The **Remote** page in the sidebar lists
+  this computer, your other computers and the ones nearby. Turn on **Share this screen** on a
+  computer, and **View screen** on another opens its screen in a window, with its mouse and
+  keyboard. Mothr streams it itself, with nothing else to install, on Windows, Linux and macOS,
+  and every computer can both share and view:
+  - **Low latency.** The screen goes out as H.264 tuned for screen content (no B-frames, a full
+    frame only when the stream starts or one was lost) over QUIC. Nothing queues: when the link
+    or the encoder can't keep up, pictures are dropped before encoding, never delayed. 60 fps by
+    default (30 to 120 in Settings → Screen sharing).
+  - **On the GPU.** Both ends encode and decode on the graphics card: NVENC and NVDEC on NVIDIA
+    (Linux and Windows), VA-API on AMD and Intel (Linux), AMF on AMD and Media Foundation on
+    Intel (Windows), VideoToolbox on macOS. The viewer draws with the GPU too (Vulkan, Direct3D 12
+    or Metal through wgpu), converting the picture's colors in a shader. Software encoding
+    (OpenH264) and decoding is only the fallback, for a computer without a usable GPU encoder or
+    a release without `mothr-media` (below). An AMD Radeon 780M encodes a 4K frame in about
+    10 ms at 1 to 1.3 Mbit/s while typing (software: 22 ms), 1080p in 4 to 5 ms.
+  - **Sharp and light.** Text keeps a quality floor. The bitrate follows the link (down when
+    pictures pile up, back up when they flow, at most what Settings → Screen sharing allows), and
+    a screen that doesn't change sends nothing. A computer too slow to encode its full screen at
+    the frame rate streams it a little smaller until it can.
+  - **Captured the way each system allows:** desktop duplication on Windows, ScreenCaptureKit
+    on macOS (it asks once for Screen Recording and Accessibility), the X server on X11,
+    `wlr-screencopy` on Hyprland, sway and other wlroots compositors, and the desktop portal over
+    PipeWire on GNOME and KDE (it asks once, then remembers).
+  - **Trusted through Mothr.** The viewer asks the other computer's hub for a stream over
+    Mothr's own authenticated link and gets a one-time token and the stream's certificate
+    fingerprint back. Nobody pairs or types a PIN.
+  - **A virtual display for each stream,** at the viewer's size and frame rate, where the
+    compositor can make one: a headless output on Hyprland and sway, made and removed around
+    each stream. Elsewhere, or with it off, the real screen is streamed.
+  - The stream runs in the Mothr app's binary (`mothr --screen-serve`, started by the hub), so a
+    hub installed on its own (`install.sh --hub`) needs no display libraries and doesn't share.
+  - The GPU video comes from `mothr-media` (`libmothr-media.so`, `mothr-media.dll`,
+    `libmothr-media.dylib`), which every release ships next to `mothr`: a small FFmpeg (LGPL, only
+    H.264 and the GPUs' own encoders and decoders) behind a C interface of its own, loaded when a
+    stream starts. `crates/mothr-screen/native/build.sh <linux-x64|windows-x64|macos-arm64> <dir>`
+    builds it (FFmpeg 9.1 and the NVIDIA and AMD headers, downloaded and checked; it needs a C
+    compiler, nasm, and libva's headers on Linux or mingw-w64 for Windows). On Linux it needs
+    libva at run time, which nearly every desktop has; NVENC needs NVIDIA's driver 520 or newer.
+  - **Finding computers without a link.** Hubs with Remote on announce themselves on the network
+    (mDNS) and answer on the tailnet. Under **Nearby**, **Connect** joins one: a computer on your
+    tailnet signed in to the same Tailscale account is let in at once (Settings → Remote → Let my
+    devices on Tailscale in); any other asks, and the computer being joined shows who and from
+    where, to Allow or Deny. Joining gives the same access a pairing link does.
 - **Mothr Remote.** Controls the whole app from a phone or another computer. It's a
   token-protected web client (installable as a PWA) with live streaming, approvals, answers,
   new chats and each chat's terminal (your shell on the computer, in the chat's repo). It can
@@ -576,6 +620,7 @@ crates/
                    desktop app's link to the background hub
   mothr-update     updates: newest GitHub release, checksum-verified downloads, install layouts
   mothr-artifacts  what agents make: slide format, Markdown to PDF / Word / PowerPoint / HTML
+  mothr-screen     screen sharing: capture, H.264 over QUIC, input, the viewer window, virtual displays
   mothr-webview    `mothr-webview`: one page in a window of its own (wry; `--features window`)
 mothr-design/      Mothr's own design system, written in its Design format
 install.sh         the Linux and macOS installer (see Install)
@@ -620,14 +665,18 @@ Linux needs Rust (stable) and GPUI's system libraries. On Ubuntu/Debian:
 ```sh
 sudo apt install clang pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
   libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libvulkan-dev \
-  libgtk-3-dev libwebkit2gtk-4.1-dev
+  libgtk-3-dev libwebkit2gtk-4.1-dev libpipewire-0.3-dev libgbm-dev libdrm-dev
 ```
 
-The last two are for `mothr-webview`, the helper that shows a page in a window of its own
+`libgtk-3-dev` and `libwebkit2gtk-4.1-dev` are for `mothr-webview`, the helper that shows a page in a window of its own
 (WebKitGTK on Linux, WebView2 on Windows, WKWebView on macOS). It is built apart from the app:
 `cargo build --release -p mothr-webview --features window`, and Mothr looks for it next to its
 own executable (or at `MOTHR_WEBVIEW`). Every release ships it that way; without it Mothr opens
 pages in the system browser, so skip it if you don't need the window.
+
+Screen sharing encodes and decodes on the GPU through `mothr-media`, also built apart:
+`crates/mothr-screen/native/build.sh linux-x64 target/mothr-media/out` (needs `nasm` and
+`libva-dev`; about 20 s). A dev build finds it there; without it streams use the CPU.
 
 Windows builds natively with the stable MSVC toolchain (Visual Studio Build Tools with the
 Windows SDK, whose `fxc.exe` compiles GPUI's shaders in release builds):
@@ -677,6 +726,17 @@ The workflows' headers list the secrets they need; the `release` skill has the d
 - `MOTHR_DEV_COMPUTER=<name>`: put that saved computer on screen once it connects.
   `MOTHR_OPEN=computers|add-computer|chat|chatgraph` opens the switcher, the Add computer form,
   the newest chat, or the newest chat with its git graph.
+- `MOTHR_OPEN=screens` opens the Remote page. `MOTHR_APP=<path>` makes the hub start screen
+  streams with that `mothr` instead of the one next to it; `MOTHR_SCREEN_BIND=<addr:port>` is the
+  address a stream listens on (default every address, any port). `MOTHR_MEDIA=<file>` loads that
+  `mothr-media` (a dev build also finds `target/mothr-media/out/`, where
+  `native/build.sh linux-x64 target/mothr-media/out` puts it); `MOTHR_SCREEN_SOFTWARE=1`
+  encodes and decodes in software.
+- Screen-sharing examples: `cargo run -p mothr-screen --example probe -- <host> <port>
+  <fingerprint> <token> out.png "text to type"` is a viewer without a window (it saves the last
+  picture and reports frames and Mbit/s); `cargo run --release -p mothr-screen --example
+  encode_bench [picture.png]` times the GPU and software encoders at 1080p, 1440p and 4K, with
+  their bitrate and PSNR (`CONVERSION=1`: the RGB-to-YUV conversion alone).
 - `MOTHR_DEV_QUIT_MS=<n>`: quit the app after `n` ms, as Ctrl+Q does (to try what quitting leaves running).
 - `MOTHR_DEV_ACTIONS=open`: start the GitHub Actions popovers open (for screenshots).
 - `MOTHR_DEV_GRAPH=select|cleanup|switch:<branch>`: the git graph selects a commit and its first
@@ -738,6 +798,13 @@ The workflows' headers list the secrets they need; the `release` skill has the d
   for why). Mothr places it next to its own window on X11, Windows and macOS; on Wayland the
   compositor decides. Signing in to Claude with Google may be refused by the platform's web view;
   use the email link.
+- Screen sharing has run end to end on X11 only (a nested X server: 60 fps, typing, the viewer
+  window, encoded and decoded on an AMD GPU through VA-API). Windows, macOS, wlroots and the
+  desktop portal compile but haven't streamed yet, nor has a stream between two machines; the
+  NVIDIA, AMF, Media Foundation and VideoToolbox paths are built but untested. The captured
+  picture is copied to the CPU and converted there (about 3.4 ms at 4K) before the GPU encodes
+  it; colors are 4:2:0, so thin colored text is a little soft. No sound yet. The phone and the
+  web client don't view screens.
 - The phone and web client open claude.ai pages in the browser (they need their own sign-in) and show
   a Mothr-files design as the desktop's one-page HTML export, not the live Storybook.
 
@@ -748,4 +815,6 @@ licenses: the Geist and JetBrains Mono fonts (SIL OFL), the Nerd Fonts symbols (
 (MIT; the marks are their owners' trademarks); see the notices next to each. PDF exports embed
 Geist (SIL OFL, `apps/desktop/assets/fonts/OFL.txt`). The Rust crates the exports use
 (`pulldown-cmark`, `zip`, `flate2`, `ttf-parser`) and the web view (`wry`, `tao`) are MIT or
-Apache-2.0.
+Apache-2.0. `mothr-media` contains FFmpeg (LGPL 2.1 or later) and NVIDIA's and AMD's codec
+headers (MIT); releases carry their licenses and notice (`licenses/NOTICE-media.md`), and the
+library can be replaced with one built from a modified FFmpeg.

@@ -184,9 +184,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Not the build's intermediate parts (part-*: mothr-media.dll for the Windows package).
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: "!part-*"
           merge-multiple: true
 
       # install.sh and the in-app updaters only accept files listed here.

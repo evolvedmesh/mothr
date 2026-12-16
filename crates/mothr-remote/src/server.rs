@@ -38,6 +38,8 @@ pub struct AppState {
     /// The desktop app's own connection (see [`crate::LocalServer`]) rather than a phone's: it
     /// also gets what is for this computer's user only (the settings).
     pub admin: bool,
+    /// Joining without a link (`/api/hello`, `/api/join`); `None` turns those away.
+    pub door: Option<Arc<crate::door::Door>>,
 }
 
 /// The routes: the API a phone or the web client uses, and `extra` ones (with the same
@@ -64,10 +66,36 @@ pub fn router(state: AppState, extra: Router<AppState>) -> Router {
         .route("/", get(index))
         .route("/manifest.webmanifest", get(manifest))
         .route("/icon.svg", get(icon))
+        .route("/api/hello", get(hello))
+        .route("/api/join", post(join))
+        .route("/api/join/{ticket}", get(join_check))
         .merge(api)
         .fallback(|| async { (StatusCode::NOT_FOUND, "not found") })
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
+}
+
+async fn hello(State(st): State<AppState>) -> Response {
+    match &st.door {
+        Some(door) => Json(door.hello()).into_response(),
+        None => (StatusCode::NOT_FOUND, "not found").into_response(),
+    }
+}
+
+/// Another computer asks to join (see [`crate::door`]).
+async fn join(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Json(ask): Json<mothr_core::JoinAsk>) -> Response {
+    let Some(door) = st.door.clone() else { return (StatusCode::NOT_FOUND, "not found").into_response() };
+    Json(door.ask(ask, peer.ip(), &st.token).await).into_response()
+}
+
+async fn join_check(State(st): State<AppState>, Path(ticket): Path<String>) -> Response {
+    let Some(door) = st.door.clone() else { return (StatusCode::NOT_FOUND, "not found").into_response() };
+    let answer = door.check(&ticket, &st.token);
+    if answer == mothr_core::JoinAnswer::Unknown {
+        // Guessing tickets is slow.
+        tokio::time::sleep(FAILURE_DELAY).await;
+    }
+    Json(answer).into_response()
 }
 
 async fn security_headers(req: Request, next: Next) -> Response {

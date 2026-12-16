@@ -53,6 +53,7 @@ pub enum SidebarEvent {
     DiscardDraft(DraftId),
     OpenWorkspaces,
     OpenSkills,
+    OpenRemote,
 }
 
 /// An unsent new-chat box, listed until it is sent or discarded.
@@ -81,6 +82,8 @@ pub struct Sidebar {
     workspaces_active: bool,
     /// The Skills page is showing.
     skills_active: bool,
+    remote_active: bool,
+    computers: Option<Entity<crate::computers::Computers>>,
     /// The workspace whose chats were last drawn, and which way the list slides when it changes.
     shown_workspace: Option<(WorkspaceId, usize)>,
     slide: f32,
@@ -101,7 +104,7 @@ impl Sidebar {
                 }
             }),
         ];
-        Self { store, search, query: String::new(), mode: GroupMode::Smart, active: None, designs_active: false, projects_active: false, workspaces_active: false, skills_active: false, shown_workspace: None, slide: 0., drafts: vec![], collapsed: Default::default(), _subs: subs }
+        Self { store, search, query: String::new(), mode: GroupMode::Smart, active: None, designs_active: false, projects_active: false, workspaces_active: false, skills_active: false, remote_active: false, computers: None, shown_workspace: None, slide: 0., drafts: vec![], collapsed: Default::default(), _subs: subs }
     }
 
     pub fn set_active(&mut self, id: Option<SessionId>, designs: bool, projects: bool, workspaces: bool, skills: bool, cx: &mut Context<Self>) {
@@ -111,6 +114,17 @@ impl Sidebar {
         self.workspaces_active = workspaces;
         self.skills_active = skills;
         cx.notify();
+    }
+
+    pub fn set_remote_active(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.remote_active = on;
+        cx.notify();
+    }
+
+    /// The computers, for the Remote row to count who asks to join.
+    pub fn set_computers(&mut self, computers: Entity<crate::computers::Computers>, cx: &mut Context<Self>) {
+        cx.observe(&computers, |_, _, cx| cx.notify()).detach();
+        self.computers = Some(computers);
     }
 
     pub fn set_drafts(&mut self, drafts: Vec<DraftRow>, cx: &mut Context<Self>) {
@@ -264,6 +278,36 @@ impl Sidebar {
                     .child("Workspaces"),
             )
             .child(div().text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child(count.to_string()))
+    }
+
+    /// The way into the Remote page.
+    fn render_remote_nav(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let pal = tokens::p(cx);
+        let active = self.remote_active;
+        let asking = self.computers.as_ref().map_or(0, |c| c.read(cx).remote.joins.len());
+        h_flex()
+            .id("sb-remote")
+            .relative()
+            .h(sz(34.))
+            .px(sz(10.))
+            .gap(sz(10.))
+            .items_center()
+            .rounded(sz(tokens::radius::MD))
+            .cursor_pointer()
+            .when(active, |d| d.bg(pal.surface_hover))
+            .when(!active, |d| d.hover(|d| d.bg(pal.surface_hover.opacity(0.6))))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::OpenRemote)))
+            .when(active, |d| d.child(div().absolute().left(sz(0.)).top(sz(9.)).bottom(sz(9.)).w(sz(2.5)).rounded_full().bg(pal.brand)))
+            .child(icon("screen-share").size(sz(15.)).text_color(if active { pal.text } else { pal.text_muted }))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(sz(tokens::text::BASE))
+                    .text_color(if active { pal.text } else { pal.text.opacity(0.88) })
+                    .when(active, |d| d.font_weight(FontWeight::MEDIUM))
+                    .child("Remote"),
+            )
+            .when(asking > 0, |d| d.child(div().text_size(sz(tokens::text::XS)).text_color(pal.warning).child("Needs you")))
     }
 
     /// The way into the Skills page.
@@ -639,6 +683,7 @@ impl Render for Sidebar {
         let projects_nav = self.render_projects_nav(cx);
         let workspaces_nav = self.render_workspaces_nav(cx);
         let skills_nav = self.render_skills_nav(cx);
+        let remote_nav = self.render_remote_nav(cx);
         let list = div().child(list).with_animation(
             ElementId::Name(format!("ws-list-{list_key}").into()),
             Animation::new(std::time::Duration::from_millis(220)).with_easing(ease_out_quint()),
@@ -693,7 +738,7 @@ impl Render for Sidebar {
                                     .child(icon("globe").size(sz(15.)).text_color(pal.text_muted)),
                             )
                     )
-                    .child(v_flex().gap(sz(2.)).child(design_nav).child(projects_nav).child(workspaces_nav).child(skills_nav))
+                    .child(v_flex().gap(sz(2.)).child(design_nav).child(projects_nav).child(workspaces_nav).child(skills_nav).child(remote_nav))
                     .child(
                         h_flex()
                             .gap(sz(4.))

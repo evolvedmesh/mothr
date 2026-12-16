@@ -390,13 +390,13 @@ check_libraries() {
 
 hint_packages() {
     if command -v apt-get >/dev/null; then
-        say "  sudo apt install libvulkan1 mesa-vulkan-drivers libxkbcommon-x11-0 libwayland-client0 libfontconfig1"
+        say "  sudo apt install libvulkan1 mesa-vulkan-drivers libxkbcommon-x11-0 libwayland-client0 libfontconfig1 libpipewire-0.3-0 libgbm1"
     elif command -v dnf >/dev/null; then
-        say "  sudo dnf install vulkan-loader mesa-vulkan-drivers libxkbcommon-x11 libwayland-client fontconfig"
+        say "  sudo dnf install vulkan-loader mesa-vulkan-drivers libxkbcommon-x11 libwayland-client fontconfig pipewire-libs mesa-libgbm"
     elif command -v pacman >/dev/null; then
-        say "  sudo pacman -S vulkan-icd-loader libxkbcommon-x11 wayland fontconfig  (plus vulkan-radeon / vulkan-intel / nvidia-utils)"
+        say "  sudo pacman -S vulkan-icd-loader libxkbcommon-x11 wayland fontconfig libpipewire mesa  (plus vulkan-radeon / vulkan-intel / nvidia-utils)"
     else
-        say "  Install your distribution's Vulkan loader and driver, xkbcommon-x11, wayland-client and fontconfig."
+        say "  Install your distribution's Vulkan loader and driver, xkbcommon-x11, wayland-client, fontconfig, PipeWire's library and libgbm."
     fi
 }
 

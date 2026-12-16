@@ -89,13 +89,24 @@ crates/
                     a window with a persistent profile; ships next to `mothr` in every build
   mothr-remote      axum server (server.rs) + embedded web client (assets/index.html),
                     auth, tunnels (Tailscale, Dev Tunnels), QR; LocalServer = the hub's loopback
-                    endpoint for the desktop
+                    endpoint for the desktop; door.rs (joining without a link: /api/hello,
+                    /api/join, tailnet same-owner trust) and nearby.rs (mDNS + tailnet discovery)
   mothr-client      remote-API client exported to Kotlin via UniFFI: model.rs (state +
                     entry_view), views.rs (flat uniffi records), pairing.rs, update.rs;
                     local.rs (plain Rust) = the desktop's link to the background hub
   mothr-artifacts   what agents make: slide format, Markdown → PDF / DOCX / PPTX / HTML (own PDF
                     writer, hand-written Office XML), headless-Chromium printing of web pages
   mothr-webview     one page in a window of its own (wry + tao), behind the `window` feature
+  mothr-screen      screen sharing, Mothr's own: host.rs (in the hub, /api/screen/*) starts a stream
+                    process per viewer, the app's `mothr --screen-serve` (serve.rs: capture.rs,
+                    wlr.rs, portal.rs → yuv.rs → codec.rs H.264 → net.rs QUIC, proto.rs; inject.rs
+                    input); view.rs is the viewer window (`mothr --screen-view`, desktop
+                    `screen.rs`), drawn by render.rs (wgpu, YUV → RGB in a shader); display.rs
+                    makes virtual displays. codec.rs encodes and decodes on the GPU through
+                    media.rs, which loads `mothr-media` at run time (native/: media.c over a small
+                    LGPL FFmpeg, built by native/build.sh, shipped next to `mothr` by build.yml);
+                    OpenH264 is only the fallback. Features: `capture` and `viewer` link
+                    capture/window libraries and are on only in the app, never in mothr-hubd
   mothr-update      updates: newest GitHub release, SHA256SUMS-checked downloads, the Linux,
                     Windows and macOS install layouts (install.rs); used by the desktop app
                     and mothr-client
@@ -240,7 +251,8 @@ cargo clippy --workspace --all-targets        # keep it warning-free
   (CI's `windows` job runs the same, but only on pull requests into `main`); the `release` skill
   has the Wine recipe.
 - Linux needs the GPUI system libraries: Vulkan, xkbcommon (+x11), wayland, x11-xcb,
-  fontconfig, freetype (the release workflow's apt list is the reference), and GTK 3 with
+  fontconfig, freetype, PipeWire and libgbm (screen capture; the release workflow's apt list is
+  the reference; nasm and libva-dev to build `mothr-media`), and GTK 3 with
   WebKitGTK 4.1 (`libgtk-3-dev`, `libwebkit2gtk-4.1-dev`) for the `mothr-webview` helper, which
   is built apart: `cargo build -p mothr-webview --features window`. CI lints it too.
 - **Mobile** needs JDK 17, the Android SDK and NDK r28. Gotchas:

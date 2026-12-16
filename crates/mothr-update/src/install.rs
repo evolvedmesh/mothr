@@ -7,7 +7,7 @@
 //!   install.json                 marker: this copy was installed by the installer and updates itself
 //!   current -> versions/0.2.0    what `~/.local/bin/mothr` and the menu entry start
 //!   versions/0.1.0/  versions/0.2.0/
-//!     mothr  mothr-webview  dev.mothr.Mothr.desktop  dev.mothr.Mothr.svg  licenses/
+//!     mothr  mothr-hubd  mothr-webview  libmothr-media.so  dev.mothr.Mothr.desktop  dev.mothr.Mothr.svg  licenses/
 //! ```
 //!
 //! An update unpacks next to the running version and then swaps `current` in one rename, so
@@ -23,6 +23,7 @@
 //!   install.json                   marker, and the version installed: {"installer":"setup","version":"0.2.0"}
 //!   mothr.exe                      what the Start menu entry starts
 //!   mothr-webview.exe              the window for the Design studio and other web pages
+//!   mothr-media.dll                hardware video for screen sharing (loaded by mothr.exe)
 //!   LICENSE.txt  licenses\  unins000.exe  unins000.dat
 //! ```
 //!
@@ -35,7 +36,7 @@
 //! from its old file, and the app replaces that hub with the new one when it starts and finds it
 //! idle, or when the user restarts it.
 //! `mothr-webview.exe` is replaced the same way: it may be running (a studio window is open) while
-//! Mothr updates.
+//! Mothr updates. So is `mothr-media.dll`, which a screen being shared or watched keeps loaded.
 //!
 //! **macOS** ([`Layout::Bundle`], made by `install.sh` or by dragging `Mothr.app` from the disk
 //! image to Applications):
@@ -45,6 +46,7 @@
 //!   Contents/Info.plist            CFBundleShortVersionString: the version installed
 //!   Contents/MacOS/mothr           what Launchpad, the Dock and `~/.local/bin/mothr` start
 //!   Contents/MacOS/mothr-webview   the window for the Design studio and other web pages
+//!   Contents/MacOS/libmothr-media.dylib  hardware video for screen sharing
 //!   Contents/Resources/            icon, licenses
 //! ~/Applications/.mothr-update/    while updating: the download, the new bundle, the one it replaced
 //! ```
@@ -69,6 +71,10 @@ pub const WINDOWS_BINARY: &str = "mothr.exe";
 pub const HELPER_BINARY: &str = "mothr-webview";
 /// The helper in a Windows install.
 pub const WINDOWS_HELPER: &str = "mothr-webview.exe";
+/// Hardware video for screen sharing in a Windows install (`crates/mothr-screen/native`), loaded
+/// by `mothr.exe` while a screen is shared or watched. Linux and macOS updates replace a whole
+/// folder, so only Windows has to move it aside.
+pub const WINDOWS_MEDIA: &str = "mothr-media.dll";
 /// The binary inside a macOS app bundle.
 pub const MACOS_BINARY: &str = "Contents/MacOS/mothr";
 /// The background hub's program, which sits next to the app's in every layout. It keeps running
@@ -372,8 +378,9 @@ impl Install {
         }
         // The hub's program first (it's optional: an older release has none), then the app's.
         let mut swapped: Vec<(PathBuf, Option<PathBuf>)> = vec![];
-        // The hub and the window helper may be running too; each one moves aside the same way.
-        for name in [WINDOWS_HUB_BINARY, WINDOWS_HELPER, WINDOWS_BINARY] {
+        // The hub, the window helper and the video library may be in use too; each one moves aside
+        // the same way.
+        for name in [WINDOWS_HUB_BINARY, WINDOWS_HELPER, WINDOWS_MEDIA, WINDOWS_BINARY] {
             let new_file = unpacked.join(name);
             if !new_file.is_file() {
                 continue;
@@ -767,6 +774,8 @@ mod in_place_tests {
         zip.write_all(format!("hub {version}").as_bytes()).unwrap();
         zip.start_file(format!("{top}/{WINDOWS_HELPER}"), opts).unwrap();
         zip.write_all(format!("helper {version}").as_bytes()).unwrap();
+        zip.start_file(format!("{top}/{WINDOWS_MEDIA}"), opts).unwrap();
+        zip.write_all(format!("media {version}").as_bytes()).unwrap();
         zip.start_file(format!("{top}/licenses/NOTICE.md"), opts).unwrap();
         zip.write_all(version.as_bytes()).unwrap();
         zip.finish().unwrap();
@@ -778,6 +787,7 @@ mod in_place_tests {
         std::fs::write(root.join(WINDOWS_BINARY), "mothr 0.1.0").unwrap();
         std::fs::write(root.join(WINDOWS_HUB_BINARY), "hub 0.1.0").unwrap();
         std::fs::write(root.join(WINDOWS_HELPER), "helper 0.1.0").unwrap();
+        std::fs::write(root.join(WINDOWS_MEDIA), "media 0.1.0").unwrap();
         std::fs::write(root.join(MARKER), r#"{"installer":"setup","version":"0.1.0"}"#).unwrap();
         Install::in_place_for_binary(&root.join(WINDOWS_BINARY)).expect("the setup's folder is an install")
     }
@@ -806,6 +816,7 @@ mod in_place_tests {
         assert_eq!(std::fs::read_to_string(root.join(WINDOWS_HUB_BINARY)).unwrap(), "hub 0.2.0");
         assert_eq!(std::fs::read_to_string(root.join("licenses/NOTICE.md")).unwrap(), "0.2.0");
         assert_eq!(std::fs::read_to_string(root.join(WINDOWS_HELPER)).unwrap(), "helper 0.2.0", "the window helper is updated too");
+        assert_eq!(std::fs::read_to_string(root.join(WINDOWS_MEDIA)).unwrap(), "media 0.2.0", "and the video library");
         assert_eq!(install.current_version().as_deref(), Some("0.2.0"));
         let marker: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join(MARKER)).unwrap()).unwrap();
         assert_eq!(marker["installer"], "setup", "the rest of the marker stays");
@@ -814,7 +825,7 @@ mod in_place_tests {
         install.swap_in(&release_zip(&root, "0.3.0"), "0.3.0").unwrap();
         assert_eq!(std::fs::read_to_string(install.current_binary()).unwrap(), "mothr 0.3.0");
         let old = |r: &Path| std::fs::read_dir(r).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".old")).count();
-        assert_eq!(old(&root), 6, "the replaced binaries, hubs and window helpers wait for the next start");
+        assert_eq!(old(&root), 8, "the replaced binaries, hubs, window helpers and video libraries wait for the next start");
 
         install.clean_up();
         assert_eq!(old(&root), 0);

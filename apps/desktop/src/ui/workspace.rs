@@ -59,6 +59,7 @@ pub enum Route {
     Projects,
     Workspaces,
     Skills,
+    Remote,
     Settings,
 }
 
@@ -74,6 +75,7 @@ enum Place {
     Projects(Option<(PathBuf, Location)>),
     Workspaces,
     Skills,
+    Remote,
 }
 
 /// Back/forward through the places visited, like a browser.
@@ -125,6 +127,7 @@ pub struct Workspace {
     projects: Entity<ProjectsPage>,
     workspaces: Entity<WorkspacesPage>,
     skills: Entity<SkillsPage>,
+    remote_page: Entity<super::remote::RemotePage>,
     /// The chat each workspace had open, to come back to it when you switch back.
     workspace_chats: HashMap<WorkspaceId, SessionId>,
     chats: HashMap<SessionId, Entity<ChatView>>,
@@ -160,6 +163,7 @@ impl Workspace {
         let name = computers.read(cx).get(&me).map(|c| c.name.clone()).unwrap_or_default();
         let store = cx.new(|cx| Store::new(hub, desktop, name, snapshot, on_demand, feed, cx));
         let sidebar = cx.new(|cx| Sidebar::new(store.clone(), window, cx));
+        sidebar.update(cx, |s, cx| s.set_computers(computers.clone(), cx));
         // Drafts kept from before: the newest is the box on screen, the others wait in the sidebar.
         let mut saved = store.read(cx).drafts.clone().into_iter();
         let home = match saved.next() {
@@ -171,6 +175,7 @@ impl Workspace {
         let projects = cx.new(|cx| ProjectsPage::new(store.clone(), window, cx));
         let workspaces = cx.new(|cx| WorkspacesPage::new(store.clone(), window, cx));
         let skills = cx.new(|cx| SkillsPage::new(store.clone(), window, cx));
+        let remote_page = cx.new(|cx| super::remote::RemotePage::new(computers.clone(), cx));
         let mut subs = vec![];
         subs.push(cx.subscribe_in(&sidebar, window, |this, _, ev: &SidebarEvent, window, cx| match ev {
             SidebarEvent::Open(id) => this.open_session(*id, window, cx),
@@ -185,6 +190,7 @@ impl Workspace {
             SidebarEvent::DiscardDraft(id) => this.discard_draft(*id, window, cx),
             SidebarEvent::OpenWorkspaces => this.open_workspaces(window, cx),
             SidebarEvent::OpenSkills => this.open_skills(window, cx),
+            SidebarEvent::OpenRemote => this.open_remote(window, cx),
         }));
         subs.push(cx.subscribe_in(&workspaces, window, |this, _, ev: &WorkspacesEvent, window, cx| match ev {
             WorkspacesEvent::OpenChat(id) => this.open_session(*id, window, cx),
@@ -320,6 +326,7 @@ impl Workspace {
             projects,
             workspaces,
             skills,
+            remote_page,
             workspace_chats: HashMap::new(),
             chats: HashMap::new(),
             split: vec![],
@@ -584,6 +591,7 @@ impl Workspace {
             Route::Projects => Place::Projects(self.projects.read(cx).place(cx)),
             Route::Workspaces => Place::Workspaces,
             Route::Skills => Place::Skills,
+            Route::Remote => Place::Remote,
         }
     }
 
@@ -635,6 +643,7 @@ impl Workspace {
             }
             Place::Workspaces => self.open_workspaces(window, cx),
             Place::Skills => self.open_skills(window, cx),
+            Place::Remote => self.open_remote(window, cx),
         }
     }
 
@@ -667,7 +676,11 @@ impl Workspace {
         let projects = route == Route::Projects;
         let workspaces = route == Route::Workspaces;
         let skills = route == Route::Skills;
-        self.sidebar.update(cx, |s, cx| s.set_active(active, designs, projects, workspaces, skills, cx));
+        let remote = route == Route::Remote;
+        self.sidebar.update(cx, |s, cx| {
+            s.set_active(active, designs, projects, workspaces, skills, cx);
+            s.set_remote_active(remote, cx);
+        });
         self.refresh_drafts(cx);
         cx.notify();
     }
@@ -693,6 +706,12 @@ impl Workspace {
     fn open_workspaces(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.navigate(Route::Workspaces, window, cx);
         self.workspaces.update(cx, |w, cx| w.focus(window, cx));
+    }
+
+    /// Screens and nearby computers.
+    fn open_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(Route::Remote, window, cx);
+        self.remote_page.update(cx, |r, cx| r.focus(window, cx));
     }
 
     /// The skill library and discovery.
@@ -1077,6 +1096,7 @@ impl Workspace {
             Some("projects") => this.open_projects(window, cx),
             Some("workspaces") => this.open_workspaces(window, cx),
             Some("skills") => this.open_skills(window, cx),
+            Some("screens") => this.open_remote(window, cx),
             // MOTHR_OPEN=skills:discover[:<owner/repo>] opens Discover (browsing a popular repo);
             // skills:search:<query> searches.
             Some(p) if p.starts_with("skills:discover") || p.starts_with("skills:search:") => {
@@ -1507,6 +1527,7 @@ impl Render for Workspace {
             Route::Projects => self.projects.clone().into_any_element(),
             Route::Workspaces => self.workspaces.clone().into_any_element(),
             Route::Skills => self.skills.clone().into_any_element(),
+            Route::Remote => self.remote_page.clone().into_any_element(),
             Route::Settings => match &self.settings_view {
                 Some(s) => s.clone().into_any_element(),
                 None => div().into_any_element(),
@@ -1520,6 +1541,7 @@ impl Render for Workspace {
             Route::Projects => "projects".into(),
             Route::Workspaces => "workspaces".into(),
             Route::Skills => "skills".into(),
+            Route::Remote => "remote".into(),
             Route::Settings => "settings".into(),
         };
         let sidebar_right = tokens::appearance().sidebar_side == Side::Right;
@@ -1590,6 +1612,7 @@ impl Render for Workspace {
                 Route::Projects => this.projects.update(cx, |p, cx| p.focus(window, cx)),
                 Route::Workspaces => this.workspaces.update(cx, |w, cx| w.focus(window, cx)),
                 Route::Skills => this.skills.update(cx, |s, cx| s.focus(window, cx)),
+                Route::Remote => this.remote_page.update(cx, |r, cx| r.focus(window, cx)),
                 _ => this.home.update(cx, |h, cx| h.focus(window, cx)),
             }))
             // bottom leaves a strip to hold them and to drag the window by.
