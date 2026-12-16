@@ -30,8 +30,14 @@ worktree) copies its branch or path and removes it, asking first what would be l
 (`worktreeRisk`, `removeWorktree`).
 
 The header has two lines so the title keeps its room: the title with the buttons, then the status line
-(state, branch, repo, pull request, model) with the context and credits chip. Holding a message copies
-all of it (with a buzz and a toast); the toast's *Select text* opens it for selecting a part.
+(state, branch, repo, pull request, model) with the context and credits chip.
+
+Holding something opens what can be done with it (`Menus.kt`): a message gives Copy, *Select text*
+(the message on a page of its own, held and dragged with the system's handles), Share, *Quote in
+reply* (into the composer, `AppModel.quoting`) and each of its links to open or copy; a picture gives
+View, Share and *Save to phone* (the system's save picker, `rememberSaveFile`); a tool call copies its
+command, output or diff; a queued message can go back into the box to be edited; a chat in the list
+can be pinned, marked read or have its title or folder copied. Holding a notice or a thought copies it.
 
 A chat's pull request shows in its header (`ChatSummary.pr`). The pull request button opens a sheet
 (`PrSheet.kt`) over `prPanel`/`prDraft`: commit, start a branch, push, create the pull request, read

@@ -12,7 +12,9 @@ use gpui_kit::component::{
     Sizable as _,
     button::{Button, ButtonVariants as _},
     diff::{Diff, DiffFile, DiffMode, DiffParseOptions, DiffState},
-    h_flex, v_flex,
+    h_flex,
+    menu::{ContextMenuExt as _, PopupMenuItem},
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -479,9 +481,13 @@ impl ChangesPanel {
 
     fn render_file_list(&self, project: &Path, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let pal = tokens::p(cx);
+        let local = self.store.read(cx).hub.is_local();
         let mut list = v_flex().p(sz(4.));
         for (i, s) in self.sections.iter().enumerate() {
             let label = s.label.clone();
+            let full = if s.path.is_absolute() { s.path.clone() } else { project.join(&s.path) };
+            let rel_path = full.strip_prefix(project).map(Path::to_path_buf).unwrap_or_else(|_| full.clone());
+            let (menu_label, me) = (label.clone(), cx.entity().downgrade());
             let folder = s.folder(project);
             let (ic, color) = section_mark(s, &pal);
             list = list.child(
@@ -500,7 +506,20 @@ impl ChangesPanel {
                     .child(icon(ic).flex_none().size(sz(13.)).text_color(color))
                     .child(div().flex_none().max_w(relative(0.6)).truncate().text_size(sz(tokens::text::SM)).child(s.name()))
                     .child(div().flex_1().min_w_0().truncate().text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child(folder))
-                    .child(stat_label(s.stats, &pal)),
+                    .child(stat_label(s.stats, &pal))
+                    .context_menu(move |m, _, _| {
+                        let (label, me, full, rel_path) = (menu_label.clone(), me.clone(), full.clone(), rel_path.clone());
+                        let (copy_full, reveal) = (full.clone(), full.clone());
+                        let m = m
+                            .item(PopupMenuItem::new("Show diff").icon(icon("file-diff")).on_click(move |_, _, cx| {
+                                me.update(cx, |this, cx| this.diff.update(cx, |d, cx| d.scroll_to_file(&label, cx))).ok();
+                            }))
+                            .separator()
+                            .item(PopupMenuItem::new("Copy path").icon(icon("copy")).on_click(move |_, window, cx| super::menus::copy_text(copy_full.display().to_string(), window, cx)))
+                            .item(PopupMenuItem::new("Copy relative path").icon(icon("copy")).on_click(move |_, window, cx| super::menus::copy_text(rel_path.display().to_string(), window, cx)));
+                        // The file is on the hub's computer: only a hub on this one can show it.
+                        if local { m.item(PopupMenuItem::new("Show in folder").icon(icon("folder-open")).on_click(move |_, _, cx| cx.reveal_path(&reveal))) } else { m }
+                    }),
             );
         }
         div()

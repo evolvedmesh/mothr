@@ -95,6 +95,7 @@ fun App() {
             if (model.changesFor != null) ChangesSheet(model)
             if (model.showAppearance) AppearanceSheet(model)
             if (model.showComputers) ComputersSheet(model)
+            model.selectingText?.let { page -> SelectTextPage(page) { model.selectingText = null } }
 
             // Toasts: brief, bottom, quiet.
             val toast = model.toast

@@ -13,6 +13,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
+    menu::{ContextMenuExt as _, PopupMenuItem},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -219,6 +220,7 @@ impl ProjectsPage {
         let tags: Vec<String> = p.tags.iter().filter(|t| *t != "git").take(3).cloned().collect();
         let key = p.path.display().to_string();
         let (open_p, chat_p, pin_path) = (p.clone(), p.clone(), p.path.clone());
+        let (menu_p, me, local) = (p.clone(), cx.entity().downgrade(), self.store.read(cx).hub.is_local());
         let row = h_flex()
             .id(ElementId::Name(format!("proj-{key}").into()))
             .group("proj")
@@ -311,7 +313,26 @@ impl ProjectsPage {
                             })),
                     ),
             )
-            .child(icon("chevron-right").size(sz(14.)).text_color(pal.text_faint));
+            .child(icon("chevron-right").size(sz(14.)).text_color(pal.text_faint))
+            .context_menu(move |m, _, _| {
+                let (open_p, chat_p, pin_p, path, reveal) = (menu_p.clone(), menu_p.clone(), menu_p.path.clone(), menu_p.path.clone(), menu_p.path.clone());
+                let (open_me, chat_me, pin_me) = (me.clone(), me.clone(), me.clone());
+                let m = m
+                    .item(PopupMenuItem::new("Open").icon(icon("folder-open")).on_click(move |_, window, cx| {
+                        open_me.update(cx, |this, cx| this.open_project(open_p.clone(), window, cx)).ok();
+                    }))
+                    .item(PopupMenuItem::new("New chat here").icon(icon("message-square-plus")).on_click(move |_, _, cx| {
+                        chat_me.update(cx, |_, cx| cx.emit(ProjectsEvent::NewChatIn(chat_p.clone()))).ok();
+                    }))
+                    .item(PopupMenuItem::new(if pinned { "Unpin" } else { "Pin" }).icon(icon(if pinned { "pin-off" } else { "pin" })).on_click(move |_, window, cx| {
+                        let path = pin_p.clone();
+                        pin_me.update(cx, |this, cx| this.store.update(cx, |s, cx| s.dispatch(AppCommand::PinProject { path, pinned: !pinned }, window, cx))).ok();
+                    }))
+                    .separator()
+                    .item(PopupMenuItem::new("Copy path").icon(icon("copy")).on_click(move |_, window, cx| crate::ui::menus::copy_text(path.display().to_string(), window, cx)));
+                // The folder is on the hub's computer: only a hub on this one can show it.
+                if local { m.item(PopupMenuItem::new("Show in folder").icon(icon("folder")).on_click(move |_, _, cx| cx.reveal_path(&reveal))) } else { m }
+            });
         div().w_full().px(sz(12.)).child(row).into_any_element()
     }
 

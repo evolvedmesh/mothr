@@ -222,7 +222,14 @@ background so they're ready to install.
 - **Working with messages**:
   - **Copy:** any message, from the hover actions (its Markdown source), and every fenced code
     block or command output, from the button in its corner. The web client and the phone app
-    have the same buttons; on the phone, holding a message copies it too.
+    have the same buttons.
+  - **Context menus:** right-click a message on the desktop to copy it, the selection or a link
+    (or open the link), select all of it, quote it in your reply, or edit and resend it.
+    Pictures copy as images or paths; tool calls copy their command, output or diff; the
+    terminal, the Changes file list and the repo list have their own menus. On the phone,
+    holding a message opens its menu (copy, select text, share, quote, its links), holding a
+    picture shares or saves it, and holding a tool call, a queued message or a chat in the list
+    offers what fits it.
   - **Edit & resend** (Claude Code): edit a message you sent. Mothr reverts the agent's file
     changes back to that point (Claude's file checkpoints), rewinds the conversation with a
     truncating resume, and sends the new text.

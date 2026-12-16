@@ -12,7 +12,7 @@ use gpui_kit::component::{
     Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
     resizable::{h_resizable, resizable_panel, v_resizable},
     v_flex,
 };
@@ -471,6 +471,33 @@ impl Render for TerminalView {
                     .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.on_mouse_move(ev, cx)))
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.on_mouse_up(cx)))
                     .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| this.on_wheel(ev, cx)))
+                    .context_menu({
+                        let me = cx.entity().downgrade();
+                        move |m, _, cx| {
+                            let selected = me.upgrade().is_some_and(|t| t.read(cx).term().and_then(|t| t.lock().selection_to_string()).is_some_and(|s| !s.is_empty()));
+                            let (copy, paste, restart) = (me.clone(), me.clone(), me.clone());
+                            m.item(PopupMenuItem::new("Copy").icon(icon("copy")).disabled(!selected).on_click(move |_, _, cx| {
+                                copy.update(cx, |t, cx| t.copy(cx)).ok();
+                            }))
+                            .item(PopupMenuItem::new("Paste").icon(icon("clipboard-paste")).on_click(move |_, window, cx| {
+                                paste
+                                    .update(cx, |t, cx| {
+                                        t.paste(cx);
+                                        window.focus(&t.focus, cx);
+                                    })
+                                    .ok();
+                            }))
+                            .separator()
+                            .item(PopupMenuItem::new("Restart shell").icon(icon("rotate-ccw")).on_click(move |_, window, cx| {
+                                restart
+                                    .update(cx, |t, cx| {
+                                        t.restart(cx);
+                                        window.focus(&t.focus, cx);
+                                    })
+                                    .ok();
+                            }))
+                        }
+                    })
                     .child(self.render_grid(pal, focused))
                     .when_some(ended, |d, why| {
                         d.child(

@@ -1,6 +1,8 @@
 package dev.mothr.mobile
 
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import android.graphics.Color
 import android.view.View
 import android.view.ViewGroup
@@ -34,6 +36,42 @@ actual fun rememberShareFile(): (name: String, mime: String, bytes: ByteArray) -
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             context.startActivity(Intent.createChooser(send, file.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+}
+
+@Composable
+actual fun rememberShareText(): (text: String) -> Unit {
+    val context = LocalContext.current
+    return remember(context) {
+        { text ->
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+}
+
+/** The system's "save as" picker: no storage permission, and the person picks the folder. */
+@Composable
+actual fun rememberSaveFile(): (name: String, mime: String, bytes: ByteArray) -> Unit {
+    val context = LocalContext.current
+    // The bytes wait here while the picker is open; the contract's MIME type is fixed, so it is
+    // the generic one and the name's extension says the rest.
+    val pending = remember { arrayOfNulls<ByteArray>(1) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
+        val bytes = pending[0]
+        pending[0] = null
+        if (uri == null || bytes == null) return@rememberLauncherForActivityResult
+        val saved = runCatching { context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } != null }.getOrDefault(false)
+        Mothr.model.toast = if (saved) "Saved" else "Couldn't save the file"
+    }
+    return remember(launcher) {
+        { name, _, bytes ->
+            pending[0] = bytes
+            launcher.launch(name.substringAfterLast('/').substringAfterLast('\\').ifBlank { "image" })
         }
     }
 }

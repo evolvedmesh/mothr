@@ -104,6 +104,9 @@ sealed interface DraftSave {
 /** A toast with one action, such as Undo. */
 class Snack(val text: String, val action: String, val onAction: () -> Unit)
 
+/** A message open for picking out a part of it ([markdown]: an agent's reply, shown as it reads). */
+data class SelectText(val text: String, val markdown: Boolean)
+
 /**
  * The app's state. All data comes from the Rust client (the desktop's own session model and
  * reducer); this class only turns its change notifications into Compose state.
@@ -162,6 +165,12 @@ class AppModel(private val scope: CoroutineScope) {
 
     /** A toast with an action; it stays a little longer than [toast]. */
     var snack: Snack? by mutableStateOf(null)
+
+    /** The message open on the "Select text" page, over everything else. */
+    var selectingText: SelectText? by mutableStateOf(null)
+
+    /** A message to quote in a chat's composer, as (chat id, text): that composer takes it in and clears it. */
+    var quoting: Pair<String, String>? by mutableStateOf(null)
 
     private var newChatOpen by mutableStateOf(false)
 
@@ -949,6 +958,21 @@ class AppModel(private val scope: CoroutineScope) {
     // Images in chats: fetched from the desktop by name, decoded once, the latest few kept.
 
     private val images = LinkedHashMap<String, ImageBitmap>()
+
+    /** A picture's own bytes, to share or save it; [toast] says so when it can't be fetched. */
+    fun withImageBytes(name: String, then: (ByteArray) -> Unit) {
+        val computer = current ?: return
+        scope.launch {
+            val bytes = try {
+                withContext(Dispatchers.IO) { computer.client.image(name) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            if (bytes == null) toast = "Couldn't get the picture" else then(bytes)
+        }
+    }
 
     /** A picture from a chat on the current computer, or null when it can't be fetched or read. */
     suspend fun image(name: String): ImageBitmap? {
