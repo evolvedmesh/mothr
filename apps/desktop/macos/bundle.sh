@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Package a macOS build of Mothr for a release:
 #
-#   [WEBVIEW_BINARY=<mothr-webview binary>] apps/desktop/macos/bundle.sh <version> <arch> <mothr binary> [out dir]
+#   [WEBVIEW_BINARY=<mothr-webview binary>] [MEDIA_DIR=<dir>] apps/desktop/macos/bundle.sh <version> <arch> <mothr binary> [out dir]
 #
 # The background hub's program, mothr-hubd, is taken from the folder of <mothr binary> and goes
 # next to it in the bundle.
@@ -9,6 +9,10 @@
 # WEBVIEW_BINARY is the helper window (crates/mothr-webview, built with --features window) for
 # the Design studio; it goes next to the main executable and is signed with the bundle. Without
 # it the app still works and opens pages in the browser.
+#
+# MEDIA_DIR is where crates/mothr-screen/native/build.sh wrote libmothr-media.dylib (hardware
+# video for screen sharing, VideoToolbox) and its licenses. Without it screen sharing encodes and
+# decodes in software.
 #
 # <arch> is arm64 (Apple silicon) or x64 (Intel). Writes, in <out dir> (default .):
 #   mothr_<version>_macos_<arch>.tar.gz   one folder mothr_<version>_macos_<arch>/ with Mothr.app;
@@ -45,6 +49,12 @@ install -m 755 "$hub" "$app/Contents/MacOS/mothr-hubd"
 if [ -n "${WEBVIEW_BINARY:-}" ]; then
     install -m 755 "$WEBVIEW_BINARY" "$app/Contents/MacOS/mothr-webview"
 fi
+# Hardware video for screen sharing (crates/mothr-screen/native/build.sh's output), beside the
+# app's binary too, and its licenses.
+if [ -n "${MEDIA_DIR:-}" ]; then
+    install -m 755 "$MEDIA_DIR/libmothr-media.dylib" "$app/Contents/MacOS/libmothr-media.dylib"
+    install -m 644 "$MEDIA_DIR"/licenses/* "$app/Contents/Resources/licenses/"
+fi
 sed "s/@VERSION@/$version/g" "$here/Info.plist" > "$app/Contents/Info.plist"
 printf 'APPL????' > "$app/Contents/PkgInfo"
 install -m 644 "$here/Mothr.icns" "$app/Contents/Resources/Mothr.icns"
@@ -59,6 +69,9 @@ if command -v codesign >/dev/null; then
     # Nested executables first, then the bundle, which seals them.
     if [ -x "$app/Contents/MacOS/mothr-webview" ]; then
         codesign --force --sign - --timestamp=none "$app/Contents/MacOS/mothr-webview"
+    fi
+    if [ -f "$app/Contents/MacOS/libmothr-media.dylib" ]; then
+        codesign --force --sign - --timestamp=none "$app/Contents/MacOS/libmothr-media.dylib"
     fi
     codesign --force --sign - --timestamp=none "$app"
     codesign --verify --strict --verbose=2 "$app"

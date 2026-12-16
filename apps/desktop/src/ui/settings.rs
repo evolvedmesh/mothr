@@ -67,6 +67,50 @@ impl SettingsView {
         Self { store, remote, updater, tunnels, show_token: false, scroll: ScrollHandle::new(), accent_input, base_input, _subs: subs }
     }
 
+    fn render_screen(&mut self, s: &Settings, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let screen = s.screen.clone();
+        let line = |title: &'static str, desc: &'static str| v_flex().flex_1().min_w_0().child(div().text_sm().child(title)).child(div().text_xs().text_color(theme.muted_foreground).child(desc));
+        let mut fps = h_flex().gap_1();
+        for rate in [30u32, 60, 90, 120] {
+            fps = fps.child(
+                Button::new(SharedString::from(format!("screen-fps-{rate}")))
+                    .xsmall()
+                    .label(format!("{rate}"))
+                    .map(|b| if screen.fps == rate { b.primary() } else { b.ghost() })
+                    .on_click(cx.listener(move |this, _, _, cx| this.update(cx, |s| s.screen.fps = rate))),
+            );
+        }
+        let mut quality = h_flex().gap_1();
+        for (kbps, label) in [(0u32, "Auto"), (5_000, "5 Mbps"), (10_000, "10"), (20_000, "20"), (40_000, "40")] {
+            quality = quality.child(
+                Button::new(SharedString::from(format!("screen-bitrate-{kbps}")))
+                    .xsmall()
+                    .label(label)
+                    .map(|b| if screen.bitrate_kbps == kbps { b.primary() } else { b.ghost() })
+                    .on_click(cx.listener(move |this, _, _, cx| this.update(cx, |s| s.screen.bitrate_kbps = kbps))),
+            );
+        }
+        super::theme::card(cx)
+            .p_4()
+            .child(
+                v_flex()
+                    .gap_4()
+                    .child(h_flex().gap_4().items_center().child(line("Frames a second", "What viewing another screen asks for.")).child(fps))
+                    .child(h_flex().gap_4().items_center().child(line("Picture quality", "The most a stream uses. It goes lower by itself on a slow link; Auto picks from the size.")).child(quality))
+                    .child(
+                        h_flex()
+                            .gap_4()
+                            .items_center()
+                            .child(line("Open streams full screen", "Off, a stream opens in a window. Ctrl+Alt+Shift+F switches, Ctrl+Alt+Shift+Q closes it."))
+                            .child(Switch::new("screen-fullscreen").checked(screen.fullscreen).on_change(cx.listener(|this, v: &bool, _, cx| {
+                                let v = *v;
+                                this.update(cx, |s| s.screen.fullscreen = v)
+                            }))),
+                    ),
+            )
+    }
+
     fn edit_appearance(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Appearance)) {
         super::theme::edit_appearance(&self.store, f, cx);
         cx.notify();
@@ -666,6 +710,42 @@ impl SettingsView {
                                 .tooltip("Disconnects every paired device")
                                 .on_click(cx.listener(|this, _, _, cx| this.update(cx, |s| s.remote.token = generate_token()))),
                         ),
+                )
+                .child(
+                    h_flex()
+                        .gap_4()
+                        .items_center()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().text_sm().child("Let my devices on Tailscale in"))
+                                .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                    "A computer on your tailnet signed in to the same Tailscale account connects from its Remote page without asking. Off, it asks like any other.",
+                                )),
+                        )
+                        .child(Switch::new("remote-trust-tailnet").checked(r.trust_tailnet).on_change(cx.listener(|this, v: &bool, _, cx| {
+                            let v = *v;
+                            this.update(cx, |s| s.remote.trust_tailnet = v)
+                        }))),
+                )
+                .child(
+                    h_flex()
+                        .gap_4()
+                        .items_center()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().text_sm().child("Show this computer on the network"))
+                                .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                    "Your other computers on this network list it under Nearby. Connecting still needs your OK here.",
+                                )),
+                        )
+                        .child(Switch::new("remote-discoverable").checked(r.discoverable).on_change(cx.listener(|this, v: &bool, _, cx| {
+                            let v = *v;
+                            this.update(cx, |s| s.remote.discoverable = v)
+                        }))),
                 ),
         )
     }
@@ -838,6 +918,7 @@ impl Render for SettingsView {
         let updates = self.render_updates(&s, cx);
         let background = self.render_hub(&s, cx);
         let remote = self.render_remote(&s, cx);
+        let screen = self.render_screen(&s, cx);
         let store_e = self.store.clone();
         let local = store_e.read(cx).hub.is_local();
         let computer = (!local).then(|| self.render_computer(cx));
@@ -1097,6 +1178,7 @@ impl Render for SettingsView {
                 .when(local, |d| d
                     .child(group("Background hub", "Your chats run in a small background process of their own, so they don’t depend on this window.", background, cx))
                     .child(group("Updates", "New versions come from Mothr’s GitHub releases.", updates, cx)))
+                .child(group("Screen sharing", "How other computers' screens look in the viewer. Turn sharing on for a computer on the Remote page.", screen, cx))
                 .child(remote),
         )
     }

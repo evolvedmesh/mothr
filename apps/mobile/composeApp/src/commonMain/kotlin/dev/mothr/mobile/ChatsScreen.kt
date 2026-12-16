@@ -73,6 +73,9 @@ fun ChatsScreen(model: AppModel) {
         UpdateBanner(model)
         SearchField(model)
         val groups = model.groups
+        // The chat being held: its menu shows until it is dismissed.
+        var held by remember { mutableStateOf<ChatSummary?>(null) }
+        held?.let { chat -> ChatSheet(model, chat) { held = null } }
         // Drafts sit above the chats; a search looks through their text too.
         val q = model.query.trim()
         val drafts = model.drafts.filter { q.isEmpty() || it.text.contains(q, ignoreCase = true) }
@@ -108,7 +111,7 @@ fun ChatsScreen(model: AppModel) {
                         }
                         // A chat that changes place (it starts working, or finishes) glides there.
                         items(g.chats, key = { g.title + it.id }) { chat ->
-                            Box(Modifier.animateItem()) { ChatRow(chat) { model.open(chat.id) } }
+                            Box(Modifier.animateItem()) { ChatRow(chat, onHold = { held = chat }) { model.open(chat.id) } }
                         }
                     }
                 }
@@ -347,9 +350,10 @@ private fun SearchField(model: AppModel) {
 }
 
 @Composable
-fun ChatRow(chat: ChatSummary, onClick: () -> Unit) {
+fun ChatRow(chat: ChatSummary, onHold: (() -> Unit)? = null, onClick: () -> Unit) {
+    val press = if (onHold != null) Modifier.tapOrHold(shape = Radius.md, onHold = onHold, onClick = onClick) else Modifier.tap(shape = Radius.md, onClick = onClick)
     Row(
-        Modifier.fillMaxWidth().tap(shape = Radius.md, onClick = onClick).padding(horizontal = 20.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().then(press).padding(horizontal = 20.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {

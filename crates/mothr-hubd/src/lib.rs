@@ -21,6 +21,7 @@ pub mod lock;
 pub mod pair;
 pub mod remote;
 pub mod repo;
+pub mod screen;
 
 use admin::{Admin, Quit};
 use idle::{Activity, IdleClock};

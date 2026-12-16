@@ -13,7 +13,10 @@ name: Build (Linux x64, Windows x64, macOS, Android)
 #   mothr_<version>_android_arm64-v8a.apk  the companion phone app (R8-optimized)
 # The desktop builds each carry the web view helper (crates/mothr-webview, built with its
 # `window` feature) next to the main binary: the Design studio window and other web pages open in
-# it, and the app falls back to the system browser without it.
+# it, and the app falls back to the system browser without it. They also carry mothr-media
+# (crates/mothr-screen/native: a small LGPL FFmpeg for the GPUs' H.264 encoders and decoders,
+# built by its build.sh and cached on its sources) next to it, with its licenses: screen sharing
+# encodes and decodes on the GPU through it, and in software without it.
 #   mothr_hubd_<version>_linux_x64.tar.gz    only the background hub (mothr-hubd, no GUI), for a
 #   mothr_hubd_<version>_macos_arm64.tar.gz  server or dev box; install.sh --hub installs from it
 #
@@ -61,13 +64,26 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             clang pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libvulkan-dev \
-            libgtk-3-dev libwebkit2gtk-4.1-dev
+            libgtk-3-dev libwebkit2gtk-4.1-dev libpipewire-0.3-dev libgbm-dev libdrm-dev \
+            nasm libva-dev
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
         with:
           key: linux-release
+
+      # Hardware video for screen sharing: NVENC/NVDEC and VA-API (AMD, Intel).
+      - name: Cache hardware video
+        id: media
+        uses: actions/cache@v4
+        with:
+          path: media
+          key: media-linux-x64-${{ hashFiles('crates/mothr-screen/native/**') }}
+
+      - name: Build hardware video
+        if: steps.media.outputs.cache-hit != 'true'
+        run: crates/mothr-screen/native/build.sh linux-x64 media
 
       # The app and its web view helper (-p mothr-webview needs its `window` feature).
       - name: Build
@@ -83,6 +99,9 @@ jobs:
           install -m 755 target/release/mothr-hubd "$DIR/mothr-hubd"
           # Next to mothr: the app looks for the helper beside its own executable.
           install -m 755 target/release/mothr-webview "$DIR/mothr-webview"
+          # Hardware video for screen sharing; mothr loads it from beside itself.
+          install -m 755 media/libmothr-media.so "$DIR/libmothr-media.so"
+          install -m 644 media/licenses/* "$DIR/licenses/"
           install -m 644 LICENSE "$DIR/LICENSE"
           install -m 644 apps/desktop/linux/dev.mothr.Mothr.desktop "$DIR/"
           # The menu entry's icon (install.sh points the entry's Icon= at it): the macOS icon's SVG.
@@ -106,15 +125,54 @@ jobs:
           # Only needed until the publish job attaches it to the release.
           retention-days: 1
 
+  # mothr-media.dll (NVENC/NVDEC, AMF, Media Foundation, D3D11VA): FFmpeg's build wants a Unix
+  # shell, so it's cross-built here with mingw-w64 and handed to the windows job. The artifact's
+  # name starts with `part-`: the publish jobs (release.yml, nightly.yml) skip those.
+  windows-media:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Install the toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mingw-w64 nasm pkg-config
+
+      - name: Cache hardware video
+        id: media
+        uses: actions/cache@v4
+        with:
+          path: media
+          key: media-windows-x64-${{ hashFiles('crates/mothr-screen/native/**') }}
+
+      - name: Build hardware video
+        if: steps.media.outputs.cache-hit != 'true'
+        run: crates/mothr-screen/native/build.sh windows-x64 media
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-windows-media
+          path: media
+          if-no-files-found: error
+          retention-days: 1
+
   # Built on Windows, not cross-compiled: GPUI's build script compiles its HLSL shaders with
   # the Windows SDK's fxc.exe (preinstalled on this image) and only does so on a Windows host.
   # .cargo/config.toml links the C runtime statically, so no VC++ redistributable is needed.
   windows:
     runs-on: windows-2025
+    needs: windows-media
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: part-windows-media
+          path: media
 
       # A stable tag already carries its version; a nightly build gets it here (not committed).
       - name: Set version
@@ -134,8 +192,8 @@ jobs:
 
       # A portable folder: unzip and run mothr.exe. Chats and settings live in %APPDATA%\mothr,
       # so replacing the folder with a newer one keeps them. Installed copies update from this
-      # zip too (mothr-update swaps the new mothr.exe and mothr-webview.exe in), so keep its name
-      # and shape.
+      # zip too (mothr-update swaps the new mothr.exe, mothr-webview.exe and mothr-media.dll in),
+      # so keep its name and shape.
       - name: Package
         shell: bash
         run: |
@@ -145,6 +203,8 @@ jobs:
           cp target/release/mothr.exe "$DIR/mothr.exe"
           cp target/release/mothr-hubd.exe "$DIR/mothr-hubd.exe"
           cp target/release/mothr-webview.exe "$DIR/mothr-webview.exe"
+          cp media/mothr-media.dll "$DIR/mothr-media.dll"
+          cp media/licenses/* "$DIR/licenses/"
           cp LICENSE "$DIR/LICENSE.txt"
           cp apps/desktop/assets/fonts/OFL.txt "$DIR/licenses/OFL-Geist.txt"
           cp apps/desktop/assets/logos/NOTICE.md "$DIR/licenses/NOTICE-logos.md"
@@ -199,11 +259,24 @@ jobs:
         with:
           key: macos-${{ matrix.arch }}-release
 
+      # Hardware video for screen sharing: VideoToolbox.
+      - name: Cache hardware video
+        id: media
+        uses: actions/cache@v4
+        with:
+          path: media
+          key: media-macos-${{ matrix.arch }}-${{ hashFiles('crates/mothr-screen/native/**') }}
+
+      - name: Build hardware video
+        if: steps.media.outputs.cache-hit != 'true'
+        run: crates/mothr-screen/native/build.sh macos-${{ matrix.arch }} media
+
       # The app and its web view helper (WKWebView through wry; nothing to install).
       - name: Build
         run: cargo build --release --locked -p mothr-app -p mothr-hubd -p mothr-webview --features mothr-webview/window --target ${{ matrix.target }}
 
-      # bundle.sh puts the helper in Mothr.app/Contents/MacOS and signs it with the bundle.
+      # bundle.sh puts the helper and the video library in Mothr.app/Contents/MacOS and signs them
+      # with the bundle.
       - name: Package
         run: |
           BIN="target/${{ matrix.target }}/release/mothr"
@@ -211,7 +284,7 @@ jobs:
           lipo -info "$BIN"
           lipo -info "$WEBVIEW"
           # bundle.sh takes mothr-hubd (the background hub) from next to the app's binary.
-          WEBVIEW_BINARY="$WEBVIEW" apps/desktop/macos/bundle.sh "${{ inputs.version }}" ${{ matrix.arch }} "$BIN" .
+          MEDIA_DIR=media WEBVIEW_BINARY="$WEBVIEW" apps/desktop/macos/bundle.sh "${{ inputs.version }}" ${{ matrix.arch }} "$BIN" .
           # The hub alone, for Macs that only run it (install.sh --hub). Keep its name and
           # shape: mothr_hubd_<version>_macos_<arch>/{mothr-hubd,LICENSE}.
           HUB="mothr_hubd_${{ inputs.version }}_macos_${{ matrix.arch }}"

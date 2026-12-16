@@ -118,6 +118,7 @@ async fn start(hub: Arc<FakeHub>, port: u16) -> (RemoteServer, String, String) {
         port,
         token: token.clone(),
         tunnel: TunnelKind::None,
+        ..Default::default()
     };
     let server = RemoteServer::start(hub, settings)
         .await
@@ -747,4 +748,55 @@ async fn serves_a_design_made_as_files_as_one_page() {
     assert_eq!(none.status(), StatusCode::NOT_FOUND);
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_computer_joins_once_its_owner_allows_it() {
+    let token = generate_token();
+    let settings = RemoteSettings { enabled: true, bind: "127.0.0.1".into(), port: 0, token: token.clone(), ..Default::default() };
+    let door = mothr_remote::Door::new("hub-desk".into(), "desk".into());
+    door.set_screen(true);
+    // Port 0 is "any free port" for start(); start_with_door binds exactly, so pick one first.
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let settings = RemoteSettings { port, ..settings };
+    let server = RemoteServer::start_with_door(FakeHub::new(), settings, door.clone(), |_| axum::Router::new()).await.unwrap();
+    let base = format!("http://127.0.0.1:{}", server.local_addr().port());
+    let http = client();
+
+    // Anyone may ask who it is, and nothing more.
+    let hello: Hello = http.get(format!("{base}/api/hello")).send().await.unwrap().json().await.unwrap();
+    assert_eq!((hello.app.as_str(), hello.id.as_str(), hello.name.as_str(), hello.screen), ("mothr", "hub-desk", "desk", true));
+    assert_eq!(http.get(format!("{base}/api/snapshot")).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+
+    // Loopback isn't the tailnet: the request waits for an answer.
+    let ask = JoinAsk { id: "hub-laptop".into(), name: "laptop".into() };
+    let answer: JoinAnswer = http.post(format!("{base}/api/join")).json(&ask).send().await.unwrap().json().await.unwrap();
+    let JoinAnswer::Waiting { ticket } = answer else { panic!("should wait, got {answer:?}") };
+    let check = |ticket: String| {
+        let (http, base) = (http.clone(), base.clone());
+        async move { http.get(format!("{base}/api/join/{ticket}")).send().await.unwrap().json::<JoinAnswer>().await.unwrap() }
+    };
+    assert!(matches!(check(ticket.clone()).await, JoinAnswer::Waiting { .. }));
+
+    let waiting = door.waiting();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].name, "laptop");
+    assert!(door.answer(&waiting[0].id, true));
+    let JoinAnswer::Approved { token: given, name, id } = check(ticket.clone()).await else { panic!("should be approved") };
+    assert_eq!((given.as_str(), name.as_str(), id.as_str()), (token.as_str(), "desk", "hub-desk"));
+    // The token it got opens the API; the ticket is spent.
+    let res = http.get(format!("{base}/api/snapshot")).bearer_auth(&given).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(check(ticket).await, JoinAnswer::Unknown);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_server_without_a_door_says_nothing() {
+    let (server, base, _) = start(FakeHub::new(), 0).await;
+    let http = client();
+    assert_eq!(http.get(format!("{base}api/hello")).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    let res = http.post(format!("{base}api/join")).json(&JoinAsk::default()).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    server.stop().await;
 }

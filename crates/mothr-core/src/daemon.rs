@@ -136,6 +136,8 @@ pub struct RemoteState {
     pub pairing_url: Option<String>,
     /// Starting or stopping.
     pub busy: bool,
+    /// Computers asking to join, waiting on this computer's user.
+    pub joins: Vec<crate::screen::JoinRequest>,
 }
 
 /// What a client does about a hub it found running.

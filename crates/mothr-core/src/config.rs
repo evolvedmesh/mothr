@@ -188,6 +188,18 @@ pub struct RemoteSettings {
     /// Bearer token required by the remote client. Generated on first run.
     pub token: String,
     pub tunnel: TunnelKind,
+    /// Let a computer on the tailnet that is signed in to the same Tailscale account join
+    /// without asking. Off, it asks like any other.
+    #[serde(default = "yes")]
+    pub trust_tailnet: bool,
+    /// Announce this computer on the network (mDNS) while the server is open to it, so your
+    /// other computers list it under Nearby.
+    #[serde(default = "yes")]
+    pub discoverable: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for RemoteSettings {
@@ -198,6 +210,8 @@ impl Default for RemoteSettings {
             port: 7878,
             token: String::new(),
             tunnel: TunnelKind::None,
+            trust_tailnet: true,
+            discoverable: true,
         }
     }
 }
@@ -442,6 +456,8 @@ pub struct Settings {
     pub keep_chats_running: bool,
     /// Other computers this desktop works with (no secrets: see [`crate::computers::Tokens`]).
     pub computers: Vec<crate::computers::SavedComputer>,
+    /// Sharing this screen with your other computers, and viewing theirs.
+    pub screen: crate::screen::ScreenSettings,
 }
 
 impl Default for Settings {
@@ -489,6 +505,7 @@ impl Default for Settings {
             github_actions: true,
             keep_chats_running: true,
             computers: vec![],
+            screen: Default::default(),
         }
     }
 }

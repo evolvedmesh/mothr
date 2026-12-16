@@ -19,6 +19,8 @@ mothr-projects.workspace = true
 mothr-design.workspace = true
 mothr-git.workspace = true
 mothr-remote.workspace = true
+mothr-screen = { workspace = true, features = ["capture", "viewer"] }
+futures.workspace = true
 parking_lot.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
