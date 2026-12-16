@@ -18,6 +18,7 @@ pub mod home;
 pub mod hub_gate;
 pub mod kit;
 pub mod lightbox;
+pub mod menus;
 pub mod options;
 pub mod picker;
 pub mod projects;

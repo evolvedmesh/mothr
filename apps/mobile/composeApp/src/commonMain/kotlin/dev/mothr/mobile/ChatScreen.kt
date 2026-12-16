@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -84,11 +85,12 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
@@ -130,7 +132,11 @@ import dev.mothr.mobile.resources.ic_corner_down_right
 import dev.mothr.mobile.resources.ic_ellipsis_vertical
 import dev.mothr.mobile.resources.ic_git_branch
 import dev.mothr.mobile.resources.ic_trash
+import dev.mothr.mobile.resources.ic_send_horizontal
+import dev.mothr.mobile.resources.ic_download
+import dev.mothr.mobile.resources.ic_external_link
 import dev.mothr.mobile.resources.ic_file_diff
+import dev.mothr.mobile.resources.ic_share_2
 import dev.mothr.mobile.resources.ic_git_pull_request
 import dev.mothr.mobile.resources.ic_globe
 import dev.mothr.mobile.resources.ic_info
@@ -558,14 +564,14 @@ private fun EntryItem(model: AppModel, chat: ChatDetail, e: EntryView) {
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             e.images.forEach { ChatImage(model, it, "Attached image", maxWidth = 220.dp) }
-            if (e.text.isNotEmpty() || e.images.isEmpty()) CopyableMessage(e.text) { hold ->
+            if (e.text.isNotEmpty() || e.images.isEmpty()) HeldMessage(model, chat, e.text, markdown = false) { hold ->
                 Box(Modifier.clip(Radius.xl).background(pal.surfaceHover).then(hold).padding(horizontal = 15.dp, vertical = 11.dp)) {
                     Text(e.text, style = type.reading)
                 }
             }
         }
-        // Holding a reply copies its Markdown source, which `e.text` is.
-        is EntryView.Assistant -> CopyableMessage(e.text) { hold ->
+        // Holding a reply offers its Markdown source, which `e.text` is.
+        is EntryView.Assistant -> HeldMessage(model, chat, e.text, markdown = true) { hold ->
             val shown = revealed(e.id, e.text, e.streaming)
             MarkdownText(remember(shown) { softBreaks(shown) }, Modifier.animateContentSize(tween(200)).then(hold))
         }
@@ -585,11 +591,20 @@ private fun EntryItem(model: AppModel, chat: ChatDetail, e: EntryView) {
 
 @Composable
 private fun Notice(level: String, text: String) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+    val copy = rememberCopier()
+    val haptic = LocalHapticFeedback.current
+    // Holding one copies it: an error is often what you'd paste somewhere else.
+    val hold = Modifier.pointerInput(text) {
+        detectTapGestures(onLongPress = {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            copy(text)
+        })
+    }
+    DisableSelection { Row(hold, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
         val color = when (level) { "error" -> pal.danger; "warning" -> pal.warning; else -> pal.textMuted }
         Ico(if (level == "info") Res.drawable.ic_info else Res.drawable.ic_circle_alert, tint = color, size = 16.dp)
         Text(text, style = type.body.copy(color = color))
-    }
+    } }
 }
 
 private sealed interface Pic {
@@ -608,6 +623,17 @@ private fun ChatImage(model: AppModel, name: String?, label: String, maxWidth: D
         value = name?.let { model.image(it) }?.let { Pic.Ready(it) } ?: Pic.Missing
     }
     var viewing by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    // Here rather than in the sheet or the viewer, which are gone by the time the picture arrives.
+    val share = rememberShareFile()
+    val save = rememberSaveFile()
+    val file = name?.substringAfterLast('/')?.substringAfterLast('\\') ?: "image.png"
+    val actions = name?.let { n ->
+        PictureActions(
+            share = { model.withImageBytes(n) { share(file, imageMime(file), it) } },
+            save = { model.withImageBytes(n) { save(file, imageMime(file), it) } },
+        )
+    }
     when (val p = pic) {
         Pic.Loading -> Box(Modifier.size(width = maxWidth * 0.6f, height = maxWidth * 0.45f).clip(Radius.lg).background(pal.surfaceHover))
         Pic.Missing -> Notice("info", label)
@@ -619,16 +645,23 @@ private fun ChatImage(model: AppModel, name: String?, label: String, maxWidth: D
                 contentScale = ContentScale.Crop,
                 alignment = Alignment.TopCenter,
                 modifier = Modifier.widthIn(max = maxWidth).fillMaxWidth().aspectRatio(aspect)
-                    .clip(Radius.lg).border(1.dp, pal.border, Radius.lg).tap(shape = Radius.lg) { viewing = true },
+                    .clip(Radius.lg).border(1.dp, pal.border, Radius.lg)
+                    .tapOrHold(shape = Radius.lg, onHold = { if (actions != null) menu = true }) { viewing = true },
             )
-            if (viewing) ImageViewer(p.bitmap, label) { viewing = false }
+            if (viewing) ImageViewer(p.bitmap, label, actions) { viewing = false }
+            if (menu && actions != null) {
+                ImageSheet(label, onDismiss = { menu = false }, onView = { viewing = true }, onShare = actions.share, onSave = actions.save)
+            }
         }
     }
 }
 
+/** What can be done with a picture besides looking at it. */
+private class PictureActions(val share: () -> Unit, val save: () -> Unit)
+
 /** The whole picture on black: pinch or double-tap to zoom, drag to pan, tap to close. */
 @Composable
-private fun ImageViewer(bitmap: ImageBitmap, label: String, onDismiss: () -> Unit) {
+private fun ImageViewer(bitmap: ImageBitmap, label: String, actions: PictureActions?, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         var scale by remember { mutableStateOf(1f) }
         var offset by remember { mutableStateOf(Offset.Zero) }
@@ -665,7 +698,11 @@ private fun ImageViewer(bitmap: ImageBitmap, label: String, onDismiss: () -> Uni
                     translationY = offset.y
                 },
             )
-            Box(Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.statusBars).padding(8.dp)) {
+            Row(Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.statusBars).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (actions != null) {
+                    IconBtn(Res.drawable.ic_share_2, tint = Color.White, bg = Color.Black.copy(alpha = 0.45f), onClick = actions.share)
+                    IconBtn(Res.drawable.ic_download, tint = Color.White, bg = Color.Black.copy(alpha = 0.45f), onClick = actions.save)
+                }
                 IconBtn(Res.drawable.ic_x, tint = Color.White, bg = Color.Black.copy(alpha = 0.45f), onClick = onDismiss)
             }
         }
@@ -698,7 +735,7 @@ private fun revealed(id: String, text: String, streaming: Boolean): String {
  * into one long line. Code fences keep their text. Only the text before a newline decides whether
  * it gets the break (two spaces), so a reply that is still streaming only grows at its end.
  */
-private fun softBreaks(text: String): String {
+internal fun softBreaks(text: String): String {
     val out = StringBuilder(text.length + text.length / 16)
     var fenced = false
     var start = 0
@@ -721,55 +758,62 @@ private fun softBreaks(text: String): String {
 private const val REVEAL_TICK_MS = 32L
 private const val REVEAL_STEPS = 8
 
-/** Puts [text] on the clipboard and says so. */
-@Suppress("DEPRECATION") // LocalClipboardManager: the replacement is suspend-only and platform-typed.
-@Composable
-private fun rememberCopier(): (String) -> Unit {
-    val clipboard = LocalClipboardManager.current
-    return remember(clipboard) {
-        { text ->
-            clipboard.setText(AnnotatedString(text))
-            Mothr.model.toast = "Copied"
-        }
-    }
-}
-
 /**
- * A message of the chat. Holding it copies all of it, with a buzz and a toast; the toast's "Select
- * text" opens it for picking out a part. The transcript's own selection stays off for messages,
- * or the same hold would start it too (and, on an agent's reply, only that).
+ * A message of the chat. Holding it opens its menu (copy, select text, share, quote, its links),
+ * with a buzz. The transcript's own selection stays off for messages, or the same hold would
+ * start it too; "Select text" opens the message where any part of it can be picked out.
  */
-@Suppress("DEPRECATION") // LocalClipboardManager: the replacement is suspend-only and platform-typed.
 @Composable
-private fun CopyableMessage(text: String, content: @Composable (hold: Modifier) -> Unit) {
-    var selecting by remember { mutableStateOf(false) }
-    val clipboard = LocalClipboardManager.current
+private fun HeldMessage(model: AppModel, chat: ChatDetail, text: String, markdown: Boolean, content: @Composable (hold: Modifier) -> Unit) {
+    var menu by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
     val hold = Modifier.pointerInput(text) {
         detectTapGestures(onLongPress = {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            clipboard.setText(AnnotatedString(text))
-            Mothr.model.snack = Snack("Copied", "Select text") {
-                Mothr.model.snack = null
-                selecting = true
-            }
+            menu = true
         })
     }
     DisableSelection { content(hold) }
-    if (selecting) SelectTextDialog(text) { selecting = false }
+    if (menu) {
+        MessageSheet(
+            text,
+            onDismiss = { menu = false },
+            onSelect = { menu = false; model.selectingText = SelectText(text, markdown) },
+            // A question in the dock takes the composer's place: nowhere to quote into until it's answered.
+            onQuote = if (chat.live && chat.entries.none { it is EntryView.Question && it.answers == null }) {
+                { model.quoting = chat.summary.id to text }
+            } else null,
+        )
+    }
 }
 
-/** A message's text to select a part of, since holding the message copies all of it. */
+/**
+ * A message on a page of its own, to pick out any part of it: hold a word, then drag the handles.
+ * A reply shows as it reads (Markdown), so what is copied is the text, not its markup. It is drawn
+ * over the app (App.kt), not in a dialog: Compose's text toolbar measures against the app's
+ * window, and selecting inside a dialog's window crashes it.
+ */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@Suppress("DEPRECATION") // BackHandler → NavigationEventHandler once it is stable in Compose Multiplatform.
 @Composable
-private fun SelectTextDialog(text: String, onDismiss: () -> Unit) {
-    Dialog(onDismissRequest = onDismiss) {
-        Card(Modifier.fillMaxWidth(), bg = pal.raised, border = pal.borderStrong) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+internal fun SelectTextPage(page: SelectText, onDismiss: () -> Unit) {
+    val (text, markdown) = page
+    val copy = rememberCopier()
+    androidx.compose.ui.backhandler.BackHandler(onBack = onDismiss)
+    // Taps on the page stay on it, not on the chat under it.
+    Column(Modifier.fillMaxSize().background(pal.bg).pointerInput(Unit) { detectTapGestures { } }.windowInsetsPadding(WindowInsets.systemBars)) {
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconBtn(Res.drawable.ic_x, tint = pal.text, onClick = onDismiss)
+            Column(Modifier.weight(1f).padding(start = 4.dp)) {
                 Text("Select text", style = type.heading)
-                Box(Modifier.weight(1f, fill = false).heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                    SelectionContainer { Text(text, style = type.reading) }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { Btn("Done", tone = Tone.Primary, onClick = onDismiss) }
+                Text("Hold a word to start", style = type.caption.copy(color = pal.textFaint))
+            }
+            Btn("Copy all", icon = Res.drawable.ic_copy) { copy(text); onDismiss() }
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(pal.border))
+        Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp)) {
+            SelectionContainer {
+                if (markdown) MarkdownText(softBreaks(text)) else Text(text, style = type.reading)
             }
         }
     }
@@ -835,11 +879,12 @@ fun MarkdownText(text: String, modifier: Modifier = Modifier) {
 private fun Thinking(e: EntryView.Thinking) {
     var open by remember { mutableStateOf(false) }
     Column(Modifier.animateContentSize()) {
-        Row(Modifier.tap { open = !open }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        val copy = rememberCopier()
+        DisableSelection { Row(Modifier.tapOrHold(onHold = { if (e.text.isNotBlank()) copy(e.text) }) { open = !open }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             Ico(Res.drawable.ic_brain, size = 15.dp, tint = if (e.streaming) pal.brand else pal.textFaint)
             Text(if (e.streaming) "Thinking…" else "Thought", style = type.caption.copy(color = pal.textMuted))
             Ico(if (open) Res.drawable.ic_chevron_down else Res.drawable.ic_chevron_right, size = 14.dp, tint = pal.textFaint)
-        }
+        } }
         if (open) Text(e.text, style = type.body.copy(color = pal.textMuted), modifier = Modifier.padding(start = 22.dp, top = 4.dp))
     }
 }
@@ -858,11 +903,14 @@ private fun toolIcon(kind: String): DrawableResource = when (kind) {
 @Composable
 private fun ToolCard(e: EntryView.Tool) {
     var open by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
     val expandable = e.output != null || e.diff != null
+    if (menu) ToolSheet(e) { menu = false }
     Card(Modifier.fillMaxWidth().animateContentSize()) {
         Column {
-            Row(
-                Modifier.fillMaxWidth().tap(enabled = expandable) { open = !open }.padding(horizontal = 12.dp, vertical = 10.dp),
+            // A header is held for its menu, not to select its title (DisableSelection).
+            DisableSelection { Row(
+                Modifier.fillMaxWidth().tapOrHold(onHold = { menu = true }) { if (expandable) open = !open }.padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -881,13 +929,37 @@ private fun ToolCard(e: EntryView.Tool) {
                     ToolState.FAILED -> Ico(Res.drawable.ic_x, tint = pal.danger, size = 15.dp)
                     ToolState.DECLINED -> Ico(Res.drawable.ic_x, tint = pal.textFaint, size = 15.dp)
                 }
-            }
+            } }
             if (open) {
                 Box(Modifier.fillMaxWidth().height(1.dp).background(pal.border))
                 e.diff?.let { DiffBlock(it) }
                 e.output?.let { CodeBlock(it) }
             }
         }
+    }
+}
+
+/** Holding a tool call: copy what it ran on, what it printed, what it changed. */
+@Composable
+private fun ToolSheet(e: EntryView.Tool, onDismiss: () -> Unit) {
+    val copy = rememberCopier()
+    val uri = LocalUriHandler.current
+    ActionSheet(onDismiss, about = listOfNotNull(e.title, e.input).joinToString(" · ")) {
+        e.input?.takeIf { it.isNotBlank() }?.let { input ->
+            if (e.kind == "fetch" && (input.startsWith("https://") || input.startsWith("http://"))) {
+                ActionRow(Res.drawable.ic_external_link, "Open address") { onDismiss(); runCatching { uri.openUri(input) } }
+            }
+            val what = when (e.kind) {
+                "execute" -> "Copy command"
+                "read", "edit", "delete", "move" -> "Copy path"
+                "search" -> "Copy query"
+                "fetch" -> "Copy address"
+                else -> "Copy input"
+            }
+            ActionRow(Res.drawable.ic_copy, what) { copy(input); onDismiss() }
+        }
+        e.output?.takeIf { it.isNotBlank() }?.let { out -> ActionRow(Res.drawable.ic_copy, "Copy output") { copy(out); onDismiss() } }
+        e.diff?.takeIf { it.isNotBlank() }?.let { diff -> ActionRow(Res.drawable.ic_file_diff, "Copy diff") { copy(diff); onDismiss() } }
     }
 }
 
@@ -1081,9 +1153,24 @@ fun Field(value: String, placeholder: String, singleLine: Boolean = false, modif
 @Composable
 private fun Composer(model: AppModel, chat: ChatDetail) {
     val id = chat.summary.id
-    var text by remember(id) { mutableStateOf("") }
+    var input by remember(id) { mutableStateOf(TextFieldValue("")) }
+    val text = input.text
+    // Text put in from outside the field: the cursor goes after it.
+    fun put(t: String) {
+        input = TextFieldValue(t, TextRange(t.length))
+    }
     // The full-screen editor writes into the same text, so closing it, or leaving, loses nothing.
     var editing by remember(id) { mutableStateOf(false) }
+    val focus = remember { FocusRequester() }
+    // "Quote in reply" from a message's menu: under what is already written, then type.
+    val quote = model.quoting?.takeIf { it.first == id }?.second
+    LaunchedEffect(quote) {
+        if (quote == null) return@LaunchedEffect
+        model.quoting = null
+        put(if (text.isBlank()) quoted(quote) else text.trimEnd() + "\n\n" + quoted(quote))
+        runCatching { focus.requestFocus() }
+    }
+    var heldQueued by remember(id) { mutableStateOf<String?>(null) }
     val insets = WindowInsets.ime.union(WindowInsets.navigationBars)
     Column(Modifier.fillMaxWidth().background(pal.bg).windowInsetsPadding(insets).padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp)) {
         if (!chat.live) {
@@ -1100,10 +1187,32 @@ private fun Composer(model: AppModel, chat: ChatDetail) {
             return@Column
         }
 
-        // Queued messages: they send themselves when the turn ends.
+        // Queued messages: they send themselves when the turn ends. Holding one offers to edit it.
         chat.queue.forEach { q ->
+            if (heldQueued == q.id) {
+                val copy = rememberCopier()
+                ActionSheet({ heldQueued = null }, about = remember(q.text) { preview(q.text) }) {
+                    ActionRow(Res.drawable.ic_pencil, "Edit", detail = "Takes it out of the queue, into the box") {
+                        heldQueued = null
+                        put(if (text.isBlank()) q.text else text.trimEnd() + "\n\n" + q.text)
+                        model.act { dequeue(id, q.id) }
+                        runCatching { focus.requestFocus() }
+                    }
+                    ActionRow(Res.drawable.ic_send_horizontal, "Send now", detail = "Stops the agent and sends it") {
+                        heldQueued = null
+                        model.act { dequeue(id, q.id); send(id, q.text, Delivery.INTERRUPT) }
+                    }
+                    ActionRow(Res.drawable.ic_copy, "Copy") { copy(q.text); heldQueued = null }
+                    ActionRow(Res.drawable.ic_trash, "Remove", tint = pal.danger) {
+                        heldQueued = null
+                        model.act { dequeue(id, q.id) }
+                    }
+                }
+            }
             Row(
-                Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(Radius.md).background(pal.surfaceHover).padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(Radius.md).background(pal.surfaceHover)
+                    .tapOrHold(onHold = { heldQueued = q.id }) { heldQueued = q.id }
+                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Ico(Res.drawable.ic_corner_down_right, size = 14.dp, tint = pal.textFaint)
@@ -1127,7 +1236,7 @@ private fun Composer(model: AppModel, chat: ChatDetail) {
                 Column(Modifier.padding(vertical = 4.dp)) {
                     matches.forEach { c ->
                         Row(
-                            Modifier.fillMaxWidth().tap { text = "/${c.name} " }.padding(horizontal = 14.dp, vertical = 9.dp),
+                            Modifier.fillMaxWidth().tap { put("/${c.name} ") }.padding(horizontal = 14.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text("/${c.name}", style = type.mono.copy(fontWeight = FontWeight.Medium))
@@ -1143,17 +1252,17 @@ private fun Composer(model: AppModel, chat: ChatDetail) {
         val busy = chat.busy
         val hasText = text.isNotBlank()
         Column(Modifier.fillMaxWidth().clip(Radius.xl).background(pal.surface).border(1.dp, pal.borderStrong, Radius.xl)) {
-            val input = type.reading.copy(fontSize = 16.5.sp)
+            val inputStyle = type.reading.copy(fontSize = 16.5.sp)
             Box(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp)) {
-                if (text.isEmpty()) Text(if (busy) "Queue a message, or steer…" else "Message ${chat.summary.agent.shortName}", style = input.copy(color = pal.textFaint))
+                if (text.isEmpty()) Text(if (busy) "Queue a message, or steer…" else "Message ${chat.summary.agent.shortName}", style = inputStyle.copy(color = pal.textFaint))
                 BasicTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    textStyle = input,
+                    value = input,
+                    onValueChange = { input = it },
+                    textStyle = inputStyle,
                     cursorBrush = SolidColor(pal.brand),
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     maxLines = 10,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
                 )
             }
             Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1165,11 +1274,11 @@ private fun Composer(model: AppModel, chat: ChatDetail) {
                 if (busy && hasText) {
                     if (chat.canSteer) {
                         Text("Steer", style = type.label, modifier = Modifier.tap(shape = Radius.full) {
-                            val t = text; text = ""; model.act { send(id, t, Delivery.STEER) }
+                            val t = text; put(""); model.act { send(id, t, Delivery.STEER) }
                         }.padding(horizontal = 10.dp, vertical = 9.dp))
                     }
                     Text("Send now", style = type.label, modifier = Modifier.tap(shape = Radius.full) {
-                        val t = text; text = ""; model.act { send(id, t, Delivery.INTERRUPT) }
+                        val t = text; put(""); model.act { send(id, t, Delivery.INTERRUPT) }
                     }.padding(horizontal = 10.dp, vertical = 9.dp))
                 }
                 IconBtn(Res.drawable.ic_maximize_2, size = 42.dp) { editing = true }
@@ -1177,19 +1286,19 @@ private fun Composer(model: AppModel, chat: ChatDetail) {
                     IconBtn(Res.drawable.ic_square, tint = pal.text, size = 42.dp, bg = pal.surfaceHover) { model.act { interrupt(id) } }
                 } else {
                     IconBtn(Res.drawable.ic_arrow_up, tint = if (hasText) pal.bg else pal.textFaint, size = 42.dp, bg = if (hasText) pal.text else pal.surfaceHover) {
-                        if (hasText) { val t = text; text = ""; model.act { send(id, t, Delivery.NORMAL) } }
+                        if (hasText) { val t = text; put(""); model.act { send(id, t, Delivery.NORMAL) } }
                     }
                 }
             }
         }
         if (editing) {
             // What the composer's buttons do, from the editor: Send queues while the agent works.
-            var field by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+            var field by remember { mutableStateOf(TextFieldValue(text, input.selection)) }
             val canSend = field.text.isNotBlank()
             val sendWith = { how: Delivery ->
                 val t = field.text.trim()
                 editing = false
-                text = ""
+                put("")
                 model.act { send(id, t, how) }
             }
             Dialog(onDismissRequest = { editing = false }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
@@ -1198,7 +1307,7 @@ private fun Composer(model: AppModel, chat: ChatDetail) {
                 PromptEditor(
                     model = model,
                     field = field,
-                    onChange = { field = it; text = it.text },
+                    onChange = { field = it; input = it },
                     agent = chat.summary.agent,
                     place = "",
                     attachments = 0,

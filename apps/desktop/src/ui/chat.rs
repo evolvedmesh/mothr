@@ -9,6 +9,7 @@ use super::terminal::{TerminalEvent, TerminalView, docked};
 use super::diff::{InlineDiffs, stat_label};
 use super::home::{EDITOR_KEYS, mode_menu, mode_tip};
 use super::kit::*;
+use super::menus::{self, MenuHost};
 use super::options::{Pick, RunSettings, run_settings, settings_for};
 use super::prompt_editor::{EditorInfo, PromptEditor, PromptEditorEvent};
 use super::tokens;
@@ -19,7 +20,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
     notification::Notification,
     progress::ProgressCircle,
     spinner::Spinner,
@@ -174,6 +175,8 @@ pub struct ChatView {
     placeholder_state: Option<(bool, bool)>,
     /// Totals for the header button, recomputed when the session's edits change.
     change_summary: (u64, ChangeSummary),
+    /// A message's right-click menu, while it is open.
+    menu: MenuHost,
     _subs: Vec<Subscription>,
 }
 
@@ -297,6 +300,7 @@ impl ChatView {
             graph_full: false,
             pane: false,
             header_width: Rc::new(Cell::new(0.)),
+            menu: MenuHost::default(),
             agent_map: None,
             agents_open: false,
             terminal: None,
@@ -676,6 +680,90 @@ impl ChatView {
             i.focus(window, cx);
         });
         cx.notify();
+    }
+
+    /// A message's right-click menu: the link under the pointer, the selection, then the message.
+    fn open_message_menu(&mut self, entry: &str, link: Option<SharedString>, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.store.read(cx).session(self.id) else { return };
+        let found = s.entries.iter().find(|e| e.id() == entry).and_then(|e| match e {
+            Entry::User { text, agent_ref, .. } => Some((text.clone(), true, s.meta.agent.supports_edit() && s.meta.parent.is_none() && agent_ref.is_some())),
+            Entry::Assistant { text, .. } => Some((text.clone(), false, false)),
+            _ => None,
+        });
+        let Some((text, user, editable)) = found else { return };
+        let composer = !s.meta.is_subagent();
+        let selection = gpui_kit::base::TextSelection::selected_text(window, cx);
+        // A selection that ends a block brings its line break along.
+        let selection = (!selection.trim().is_empty()).then(|| selection.trim_end_matches(['\n', '\r']).to_string());
+        let state = self.markdown.get(entry).map(|(state, _)| state.clone());
+        // A reply's Markdown source is what "Copy message" gives; the words as shown differ when it has any.
+        let plain = state
+            .as_ref()
+            .map(|st| st.read(cx).rendered_text().as_str().to_string())
+            .filter(|p| !user && !p.trim().is_empty() && p.trim() != text.trim());
+        let (me, entry) = (cx.entity().downgrade(), entry.to_string());
+        self.menu.clone().open(at, window, cx, move |mut menu, _, _| {
+            if let Some(url) = &link {
+                menu = menus::link_items(menu, url).separator();
+            }
+            if let Some(sel) = selection.clone() {
+                menu = menu.item(PopupMenuItem::new("Copy selection").icon(icon("copy")).on_click(move |_, window, cx| menus::copy_text(sel.clone(), window, cx)));
+            }
+            let all = text.clone();
+            menu = menu.item(PopupMenuItem::new("Copy message").icon(icon("copy")).on_click(move |_, window, cx| menus::copy_text(all.clone(), window, cx)));
+            if let Some(plain) = plain {
+                menu = menu.item(PopupMenuItem::new("Copy as plain text").icon(icon("file-text")).on_click(move |_, window, cx| menus::copy_text(plain.clone(), window, cx)));
+            }
+            if let Some(state) = state {
+                menu = menu.item(PopupMenuItem::new("Select all").icon(icon("text-cursor")).on_click(move |_, _, cx| state.update(cx, |st, cx| st.select_all(cx))));
+            }
+            if composer {
+                let quoted = selection.unwrap_or_else(|| text.clone());
+                let me = me.clone();
+                menu = menu.separator().item(PopupMenuItem::new("Quote in reply").icon(icon("text-quote")).on_click(move |_, window, cx| {
+                    me.update(cx, |this, cx| this.quote_in_reply(&quoted, window, cx)).ok();
+                }));
+            }
+            if editable {
+                menu = menu.item(PopupMenuItem::new("Edit and resend").icon(icon("pencil")).on_click(move |_, window, cx| {
+                    me.update(cx, |this, cx| this.start_edit(entry.clone(), text.clone(), window, cx)).ok();
+                }));
+            }
+            menu
+        });
+    }
+
+    /// Adds `text` to the composer as a Markdown quote, to answer under it.
+    fn quote_in_reply(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.input.read(cx).value().trim_end().to_string();
+        let quoted = menus::quote(text);
+        let value = if typed.is_empty() { quoted } else { format!("{typed}\n\n{quoted}") };
+        self.input.update(cx, |i, cx| {
+            i.set_value(value, window, cx);
+            i.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Opens the message's menu on a right-click that no link took.
+    fn message_menu_listener(&self, entry: &str, cx: &mut Context<Self>) -> impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static {
+        let entry = entry.to_string();
+        cx.listener(move |this, ev: &MouseUpEvent, window, cx| {
+            cx.stop_propagation();
+            this.open_message_menu(&entry, None, ev.position, window, cx);
+        })
+    }
+
+    /// Links in a message: a click opens one, a right-click opens the message's menu with it.
+    fn link_clicks(&self, entry: &str, cx: &mut Context<Self>) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static {
+        let (me, entry) = (cx.entity().downgrade(), entry.to_string());
+        move |url, ev, window, cx| {
+            if ev.is_right_click() {
+                me.update(cx, |this, cx| this.open_message_menu(&entry, Some(url.clone()), ev.position(), window, cx)).ok();
+            } else {
+                cx.open_url(url);
+            }
+        }
     }
 
     fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1262,8 +1350,10 @@ impl ChatView {
                                     d
                                 } else {
                                     let state = self.markdown_for(id, &body, false, cx);
+                                    let (menu, links) = (self.message_menu_listener(id, cx), self.link_clicks(id, cx));
                                     d.child(
                                         div()
+                                            .on_mouse_up(MouseButton::Right, menu)
                                             .max_w_full()
                                             .min_w_0()
                                             .px(sz(16.))
@@ -1275,7 +1365,7 @@ impl ChatView {
                                             .border_color(if being_edited { pal.warning.opacity(0.6) } else { pal.border })
                                             .text_size(sz(tokens::text::READ))
                                             .line_height(relative(1.55))
-                                            .child(TextView::new(&state).selectable(true).style(markdown_style(cx)).code_block_actions(code_block_actions(group.clone()))),
+                                            .child(TextView::new(&state).selectable(true).style(markdown_style(cx)).code_block_actions(code_block_actions(group.clone())).on_link_click(links)),
                                     )
                                 };
                                 d.when(!refs.is_empty(), |d| {
@@ -1315,12 +1405,14 @@ impl ChatView {
                 let state = self.markdown_for(id, text, *streaming, cx);
                 let group: SharedString = format!("msg-{id}").into();
                 let copy_text = text.clone();
+                let (menu, links) = (self.message_menu_listener(id, cx), self.link_clicks(id, cx));
                 v_flex()
                     .group(group.clone())
                     .w_full()
                     .gap(sz(4.))
                     .child(
                         div()
+                            .on_mouse_up(MouseButton::Right, menu)
                             .w_full()
                             .text_size(sz(tokens::text::READ))
                             .line_height(relative(tokens::text::READ_LEADING))
@@ -1329,7 +1421,8 @@ impl ChatView {
                                     .selectable(true)
                                     .motion(stream_motion())
                                     .style(markdown_style(cx))
-                                    .code_block_actions(code_block_actions(group.clone())),
+                                    .code_block_actions(code_block_actions(group.clone()))
+                                    .on_link_click(links),
                             ),
                     )
                     .when(!*streaming, |d| {
@@ -1371,7 +1464,24 @@ impl ChatView {
                             } else {
                                 div().child(format!("Thought · {words} words")).into_any_element()
                             })
-                            .child(icon(if open { "chevron-down" } else { "chevron-right" }).size(sz(12.))),
+                            .child(icon(if open { "chevron-down" } else { "chevron-right" }).size(sz(12.)))
+                            .context_menu({
+                                let (text, key) = (text.clone(), id.clone());
+                                let me = cx.entity().downgrade();
+                                move |m, _, _| {
+                                    let (text, key, me) = (text.clone(), key.clone(), me.clone());
+                                    m.item(PopupMenuItem::new(if open { "Hide thinking" } else { "Show thinking" }).icon(icon(if open { "chevrons-down-up" } else { "brain" })).on_click(move |_, _, cx| {
+                                        me.update(cx, |this, cx| {
+                                            if !this.expanded.remove(&key) {
+                                                this.expanded.insert(key.clone());
+                                            }
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                    }))
+                                    .item(PopupMenuItem::new("Copy thinking").icon(icon("copy")).on_click(move |_, window, cx| menus::copy_text(text.clone(), window, cx)))
+                                }
+                            }),
                     )
                     .when(open, |d| {
                         d.child(
@@ -1449,13 +1559,15 @@ impl ChatView {
             }
             Entry::Permission(p) => self.render_permission(p, cx),
             Entry::Question(q) => self.render_question(q, cx),
-            Entry::Notice { level, text, .. } => {
+            Entry::Notice { id, level, text, .. } => {
                 let (ic, color) = match level {
                     NoticeLevel::Info => ("info", theme.muted_foreground),
                     NoticeLevel::Warning => ("triangle-alert", hex(0xF59E0B)),
                     NoticeLevel::Error => ("circle-x", theme.danger),
                 };
+                let copy = text.clone();
                 h_flex()
+                    .id(ElementId::Name(format!("notice-{id}").into()))
                     .gap_2()
                     .px_3()
                     .py_2()
@@ -1466,6 +1578,10 @@ impl ChatView {
                     .items_start()
                     .child(icon(ic).size(sz(14.)))
                     .child(div().flex_1().child(text.clone()))
+                    .context_menu(move |m, _, _| {
+                        let copy = copy.clone();
+                        m.item(PopupMenuItem::new("Copy").icon(icon("copy")).on_click(move |_, window, cx| menus::copy_text(copy.clone(), window, cx)))
+                    })
                     .into_any_element()
             }
             Entry::TurnEnd { duration_ms, cost_usd, stop_reason, .. } => {
@@ -1720,7 +1836,11 @@ impl ChatView {
                         )
                     })
                     .child(status)
-                    .when(has_body, |d| d.child(icon(if open { "chevron-down" } else { "chevron-right" }).size(sz(12.)).text_color(theme.muted_foreground))),
+                    .when(has_body, |d| d.child(icon(if open { "chevron-down" } else { "chevron-right" }).size(sz(12.)).text_color(theme.muted_foreground)))
+                    .context_menu({
+                        let (t, me) = (t.clone(), cx.entity().downgrade());
+                        move |m, _, _| tool_menu(m, &t, open, has_body, me.clone())
+                    }),
             )
             .when(open, |d| {
                 let mut body = v_flex().border_t_1().border_color(theme.border).bg(theme.muted.opacity(0.4));
@@ -2736,7 +2856,8 @@ impl Render for ChatView {
             .child(header)
             .when_some(strip, |d, strip| d.child(strip))
             .child(transcript_area)
-            .child(div().w_full().max_w(sz(860.)).mx_auto().px_6().pb_4().child(composer));
+            .child(div().w_full().max_w(sz(860.)).mx_auto().px_6().pb_4().child(composer))
+            .children(self.menu.element(window));
 
         let _ = window;
         // The terminal docks around the chat; the Changes panel stays on the right of both.
@@ -2831,11 +2952,57 @@ pub(super) fn is_image(p: &std::path::Path) -> bool {
     mime_for(p).is_some_and(|m| m.starts_with("image/"))
 }
 
+/// A tool call's right-click menu: what it ran on, what it printed, and opening it.
+fn tool_menu(menu: gpui_kit::component::menu::PopupMenu, t: &ToolCall, open: bool, has_body: bool, me: WeakEntity<ChatView>) -> gpui_kit::component::menu::PopupMenu {
+    let mut menu = menu;
+    if has_body {
+        let key = t.id.clone();
+        menu = menu.item(PopupMenuItem::new(if open { "Collapse" } else { "Expand" }).icon(icon(if open { "chevrons-down-up" } else { "chevrons-up-down" })).on_click(move |_, _, cx| {
+            me.update(cx, |this, cx| {
+                if !this.expanded.remove(&key) {
+                    this.expanded.insert(key.clone());
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+    if let Some(input) = t.input.clone().filter(|i| !i.trim().is_empty()) {
+        let what = match t.kind {
+            ToolKind::Execute => "Copy command",
+            ToolKind::Read | ToolKind::Edit | ToolKind::Delete | ToolKind::Move => "Copy path",
+            ToolKind::Search => "Copy query",
+            ToolKind::Fetch => "Copy address",
+            _ => "Copy input",
+        };
+        if t.kind == ToolKind::Fetch && (input.starts_with("https://") || input.starts_with("http://")) {
+            let url = input.clone();
+            menu = menu.item(PopupMenuItem::new("Open address").icon(icon("external-link")).on_click(move |_, _, cx| cx.open_url(&url)));
+        }
+        menu = menu.item(PopupMenuItem::new(what).icon(icon("copy")).on_click(move |_, window, cx| menus::copy_text(input.clone(), window, cx)));
+    }
+    if let Some(out) = t.output.clone().filter(|o| !o.trim().is_empty()) {
+        menu = menu.item(PopupMenuItem::new("Copy output").icon(icon("clipboard-copy")).on_click(move |_, window, cx| menus::copy_text(out.clone(), window, cx)));
+    }
+    let mut paths: Vec<&std::path::Path> = vec![];
+    for d in &t.diffs {
+        if !paths.contains(&d.path.as_path()) {
+            paths.push(&d.path);
+        }
+    }
+    let diff: String = paths.iter().map(|p| unified_patch(&p.display().to_string(), &t.diffs.iter().filter(|d| d.path == *p).collect::<Vec<_>>())).collect();
+    if !diff.trim().is_empty() {
+        menu = menu.item(PopupMenuItem::new("Copy diff").icon(icon("file-diff")).on_click(move |_, window, cx| menus::copy_text(diff.clone(), window, cx)));
+    }
+    menu
+}
+
 /// A rounded, clickable image preview that fits within `max_w` × `max_h`; click opens it in
 /// Mothr's image viewer.
 pub(super) fn image_view(path: &std::path::Path, id: String, max_w: f32, max_h: f32, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let open = path.to_path_buf();
+    let menu = path.to_path_buf();
     div()
         .id(ElementId::Name(id.into()))
         .rounded(sz(tokens::radius::MD))
@@ -2854,6 +3021,7 @@ pub(super) fn image_view(path: &std::path::Path, id: String, max_w: f32, max_h: 
                     move || div().p_2().text_xs().child(format!("Can't preview {name}")).into_any_element()
                 }),
         )
+        .context_menu(move |m, _, _| menus::image_items(m, &menu, true))
 }
 
 pub(super) fn mime_for(p: &std::path::Path) -> Option<String> {

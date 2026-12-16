@@ -3,7 +3,7 @@
 
 use super::kit::*;
 use super::tokens::{self, sz};
-use gpui_kit::component::{h_flex, tooltip::Tooltip, v_flex};
+use gpui_kit::component::{h_flex, menu::ContextMenuExt as _, tooltip::Tooltip, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::path::PathBuf;
@@ -113,6 +113,7 @@ impl Render for Lightbox {
         let picture = img(path.clone()).with_fallback(fallback);
         // Clicking the picture switches between fitting the window and actual size; clicking
         // around it closes the viewer.
+        let menu_path = path.clone();
         let picture = div()
             .id("lb-picture")
             .cursor_pointer()
@@ -126,7 +127,8 @@ impl Render for Lightbox {
                 } else {
                     d.max_w_full().max_h_full().flex().child(picture.max_w_full().max_h_full().object_fit(ObjectFit::ScaleDown))
                 }
-            });
+            })
+            .context_menu(move |m, _, _| super::menus::image_items(m, &menu_path, false));
 
         let stage = div()
             .id("lb-stage")
@@ -172,7 +174,7 @@ impl Render for Lightbox {
                 )
             });
 
-        let open = path.clone();
+        let (open, copy) = (path.clone(), path.clone());
         let top = h_flex()
             .id("lb-top")
             .flex_none()
@@ -189,6 +191,7 @@ impl Render for Lightbox {
                 chrome_button("lb-size", if actual { "zoom-out" } else { "zoom-in" }, if actual { "Fit to window  (Space)" } else { "Actual size  (Space)" })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_size(cx))),
             )
+            .child(chrome_button("lb-copy", "copy", "Copy image").on_click(move |_, window, cx| super::menus::copy_image(&copy, window, cx)))
             .child(chrome_button("lb-external", "external-link", "Open in default app").on_click(move |_, _, cx| cx.open_with_system(&open)))
             .child(chrome_button("lb-close", "x", "Close  (Esc)").on_click(cx.listener(|_, _, _, cx| cx.emit(LightboxEvent::Close))));
 

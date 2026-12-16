@@ -11,6 +11,12 @@ import androidx.compose.ui.unit.dp
 actual fun rememberShareFile(): (name: String, mime: String, bytes: ByteArray) -> Unit = { _, _, _ -> }
 
 @Composable
+actual fun rememberShareText(): (text: String) -> Unit = { _ -> }
+
+@Composable
+actual fun rememberSaveFile(): (name: String, mime: String, bytes: ByteArray) -> Unit = { _, _, _ -> }
+
+@Composable
 actual fun rememberOpenUrl(): (url: String) -> Unit = { _ -> }
 
 @Composable

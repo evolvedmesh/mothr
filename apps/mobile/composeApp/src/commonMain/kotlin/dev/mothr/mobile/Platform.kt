@@ -7,6 +7,14 @@ import androidx.compose.ui.Modifier
 @Composable
 expect fun rememberShareFile(): (name: String, mime: String, bytes: ByteArray) -> Unit
 
+/** Hands text (a message, a link) to the system's share sheet. */
+@Composable
+expect fun rememberShareText(): (text: String) -> Unit
+
+/** Asks where to save a file (the system's file picker) and writes it there; says how it went. */
+@Composable
+expect fun rememberSaveFile(): (name: String, mime: String, bytes: ByteArray) -> Unit
+
 /** Opens an address in the phone's browser (claude.ai pages need their own sign-in). */
 @Composable
 expect fun rememberOpenUrl(): (url: String) -> Unit
