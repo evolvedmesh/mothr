@@ -132,7 +132,8 @@ pub fn tune(cx: &mut App) {
         c.list_even = pal.bg;
         c.list_head = pal.chrome;
 
-        c.switch = pal.brand;
+        // The track while off (on, a switch takes `primary`): a quiet neutral, so the two read apart.
+        c.switch = pal.text_faint.opacity(0.55);
         c.switch_thumb = gpui_kit::white();
         c.progress_bar = pal.brand;
         c.slider_bar = pal.brand;

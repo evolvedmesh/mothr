@@ -21,10 +21,12 @@ anyhow.workspace = true
 rand.workspace = true
 base64.workspace = true
 qrcode.workspace = true
+reqwest.workspace = true
+parking_lot.workspace = true
+chrono.workspace = true
+mdns-sd = "0.13"
 
 [dev-dependencies]
 mothr-projects.workspace = true
 mothr-terminal.workspace = true
 tokio-tungstenite = "0.28"
-reqwest.workspace = true
-chrono.workspace = true

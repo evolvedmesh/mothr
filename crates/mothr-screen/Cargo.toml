@@ -1,0 +1,71 @@
+[package]
+name = "mothr-screen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Mothr screen sharing: captures a screen, streams it as low-latency H.264 over QUIC, takes the viewer's mouse and keyboard, and shows another computer's screen in a window."
+
+[features]
+default = ["capture", "viewer"]
+# H.264 and the QUIC transport, which both ends use.
+stream = ["dep:openh264", "dep:openh264-sys2", "dep:fast_image_resize", "dep:quinn", "dep:rustls", "dep:rcgen", "dep:sha2", "dep:libloading"]
+# The host's stream: capture, encoding, input. It links the system's capture libraries
+# (PipeWire, libgbm, xkbcommon on Linux), so it runs in the desktop app (`mothr --screen-serve`)
+# and the hub, which a server may run without any of them, has it off.
+capture = ["stream", "dep:xcap", "dep:enigo", "dep:ashpd", "dep:pipewire"]
+# The viewer window (winit, drawn with wgpu), in the desktop app.
+viewer = ["stream", "dep:winit", "dep:wgpu", "dep:pollster"]
+
+[dependencies]
+mothr-core.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+rand.workspace = true
+chrono.workspace = true
+hex = "0.4"
+sha2 = { version = "0.10", optional = true }
+# Transport: QUIC, the certificate pinned by its fingerprint (handed over through the hub).
+quinn = { version = "0.11", default-features = false, features = ["rustls-ring", "runtime-tokio", "log"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"], optional = true }
+rcgen = { version = "0.14", optional = true }
+# Video: H.264 for real-time screen content (OpenH264, built from source).
+openh264 = { version = "0.9", optional = true }
+openh264-sys2 = { version = "0.9", default-features = false, optional = true }
+fast_image_resize = { version = "6", optional = true }
+# The GPU's encoders and decoders: mothr-media (native/), loaded at run time when it's there.
+libloading = { version = "0.8", optional = true }
+# Capture on Windows (DXGI), macOS (ScreenCaptureKit) and X11.
+xcap = { version = "0.10", optional = true }
+# Input on Windows, macOS, X11 and wlroots compositors.
+enigo = { version = "0.6", default-features = false, optional = true }
+winit = { version = "0.30", optional = true }
+# The viewer draws on the GPU (the same wgpu the app's UI uses).
+wgpu = { version = "30", optional = true }
+pollster = { version = "0.4", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+enigo = { version = "0.6", default-features = false, features = ["x11rb", "wayland"], optional = true }
+# Wayland: wlroots screencopy (Hyprland, sway; pure Rust, so the hub can ask whether it's
+# there), and the desktop portal (GNOME, KDE).
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "remote_desktop", "screencast"], optional = true }
+pipewire = { version = "0.10", optional = true }
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+# Checks the viewer's shader without a GPU.
+naga = { version = "30", features = ["wgsl-in"] }
+
+[[example]]
+name = "probe"
+required-features = ["capture"]
+
+[[example]]
+name = "encode_bench"
+required-features = ["capture"]

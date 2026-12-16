@@ -36,6 +36,7 @@ impl Shell {
         let subs = vec![
             cx.observe(&computers, |_, _, cx| cx.notify()),
             cx.subscribe_in(&computers, window, |this, _, ev: &ComputersEvent, window, cx| match ev {
+                ComputersEvent::JoinAsked(request) => super::remote::ask_join(this.computers.clone(), request.clone(), window, cx),
                 ComputersEvent::Connected(id, linked) => {
                     if let Some(linked) = linked.lock().take() {
                         this.add_workspace(id.clone(), linked, window, cx);

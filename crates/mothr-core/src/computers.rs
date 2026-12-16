@@ -18,11 +18,15 @@ pub struct SavedComputer {
     /// What the switcher calls it.
     pub name: String,
     pub via: Via,
+    /// The id of its hub ([`crate::screen::hub_id`]), when known: how a computer found nearby
+    /// is told apart from one added already.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_id: Option<String>,
 }
 
 impl SavedComputer {
     pub fn new(name: impl Into<String>, via: Via) -> Self {
-        Self { id: uuid::Uuid::new_v4().to_string(), name: name.into(), via }
+        Self { id: uuid::Uuid::new_v4().to_string(), name: name.into(), via, hub_id: None }
     }
 }
 

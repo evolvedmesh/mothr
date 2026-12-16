@@ -17,6 +17,7 @@ path = "src/main.rs"
 mothr-core.workspace = true
 mothr-hub.workspace = true
 mothr-remote.workspace = true
+mothr-screen.workspace = true
 mothr-terminal.workspace = true
 mothr-git.workspace = true
 mothr-design.workspace = true

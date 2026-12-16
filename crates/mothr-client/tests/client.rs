@@ -122,7 +122,7 @@ fn pairs_streams_and_sends_commands() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let hub = FakeHub::new();
     let token = generate_token();
-    let settings = RemoteSettings { enabled: true, bind: "127.0.0.1".into(), port: 0, token: token.clone(), tunnel: TunnelKind::None };
+    let settings = RemoteSettings { enabled: true, bind: "127.0.0.1".into(), port: 0, token: token.clone(), tunnel: TunnelKind::None, ..Default::default() };
     let server = rt.block_on(RemoteServer::start(hub.clone(), settings)).unwrap();
     let link = server.pairing_url().unwrap();
 

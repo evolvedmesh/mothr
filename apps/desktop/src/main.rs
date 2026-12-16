@@ -8,6 +8,7 @@ mod computers;
 mod hub_link;
 mod remote;
 mod repo;
+mod screen;
 mod store;
 mod terminal_link;
 mod ui;
@@ -42,6 +43,20 @@ macro_rules! k {
 }
 
 fn main() {
+    // Screen sharing's own processes (see `screen.rs` and `mothr_screen::host`): another
+    // computer's screen in a window, one stream of this screen (the hub starts it), or asking
+    // the desktop portal once. They log to stderr and never start the app.
+    if let Some(arg) = std::env::args().nth(1)
+        && [mothr_screen::VIEW_ARG, mothr_screen::SERVE_ARG, mothr_screen::PREPARE_ARG].contains(&arg.as_str())
+    {
+        let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "mothr=info,warn".into());
+        tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false).with_writer(std::io::stderr).init();
+        if let Err(e) = screen::run_helper(&arg) {
+            eprintln!("{e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     update::wait_for_previous();
     tracing_subscriber::fmt()
         .with_env_filter(

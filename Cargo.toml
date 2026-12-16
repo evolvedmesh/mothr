@@ -24,6 +24,7 @@ mothr-skills = { path = "crates/mothr-skills" }
 mothr-terminal = { path = "crates/mothr-terminal" }
 mothr-update = { path = "crates/mothr-update" }
 mothr-artifacts = { path = "crates/mothr-artifacts" }
+mothr-screen = { path = "crates/mothr-screen", default-features = false }
 
 gpui-kit = "0.10"
 anyhow = "1"

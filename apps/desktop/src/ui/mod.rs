@@ -22,6 +22,7 @@ pub mod options;
 pub mod picker;
 pub mod projects;
 pub mod prompt_editor;
+pub mod remote;
 pub mod resume;
 pub mod settings;
 pub mod shell;
