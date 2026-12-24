@@ -137,7 +137,7 @@ fn a_chat_goes_from_edits_to_a_merged_pull_request() {
         &agent,
         "#!/bin/sh\n[ \"$1\" = \"--version\" ] && echo \"2.0.0 (Claude Code)\" && exit 0\n[ \"$1\" = \"-p\" ] && printf 'feat(app): generated message\\n\\nWhat and why.\\n' && exit 0\nexec sleep 60\n",
     );
-    let mut settings = Settings { project_roots: vec![home.clone()], usage_poll_secs: 3600, ..Default::default() };
+    let mut settings = Settings { project_roots: vec![home.clone()], usage_poll_secs: 0, ..Default::default() };
     settings.agents.insert(AgentKind::ClaudeCode, AgentOverride { program: Some(agent.clone()), ..Default::default() });
     let hub: Arc<Hub> = Hub::start(rt.handle().clone(), settings);
     wait("the stand-in agent to be found", || hub.snapshot().agents.iter().any(|a| a.kind == AgentKind::ClaudeCode && a.transport.is_some()));
@@ -259,7 +259,7 @@ fn a_chat_goes_from_edits_to_a_merged_pull_request() {
     // The pull request is part of the chat on disk.
     hub.shutdown();
     drop(hub);
-    let mut settings = Settings { project_roots: vec![home.clone()], usage_poll_secs: 3600, ..Default::default() };
+    let mut settings = Settings { project_roots: vec![home.clone()], usage_poll_secs: 0, ..Default::default() };
     settings.agents.insert(AgentKind::ClaudeCode, AgentOverride { program: Some(agent), ..Default::default() });
     let hub = Hub::start(rt.handle().clone(), settings);
     assert_eq!(hub.session(id).unwrap().meta.pr.map(|p| (p.number, p.state)), Some((7, PrState::Merged)));

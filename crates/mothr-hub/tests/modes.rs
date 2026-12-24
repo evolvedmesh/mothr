@@ -26,7 +26,7 @@ fn chats_keep_to_their_agents_modes_and_the_last_one_is_remembered() {
     let hermes = save(&home, AgentKind::Hermes, PermissionMode::AllowAll);
     let claude = save(&home, AgentKind::ClaudeCode, PermissionMode::AllowAll);
 
-    let settings = Settings { project_roots: vec![home.clone()], usage_poll_secs: 3600, remember_permission_mode: true, ..Default::default() };
+    let settings = Settings { project_roots: vec![home.clone()], usage_poll_secs: 0, remember_permission_mode: true, ..Default::default() };
     let hub = Hub::start(rt.handle().clone(), settings);
     let mode = |id| hub.session(id).unwrap().meta.permission_mode;
     assert_eq!(mode(copilot), PermissionMode::Ask, "Copilot has no accept-edits mode");

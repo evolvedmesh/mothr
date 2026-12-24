@@ -11,7 +11,7 @@ fn the_first_client_hears_what_happened_before_it_came() {
     // SAFETY: this test binary runs this one test, so nothing else reads the environment.
     unsafe { std::env::set_var("MOTHR_HOME", &home) };
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
-    let settings = Settings { project_roots: vec![home.clone()], usage_poll_secs: 3600, ..Default::default() };
+    let settings = Settings { project_roots: vec![home.clone()], usage_poll_secs: 0, ..Default::default() };
     let hub = Hub::start(rt.handle().clone(), settings);
     hub.notify_on_connect(NoticeLevel::Warning, "settings were reset".into());
 

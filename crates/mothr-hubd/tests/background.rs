@@ -119,7 +119,7 @@ fn a_chat_keeps_working_while_the_desktop_is_away_and_everything_stops_when_aske
         std::env::set_var("MOTHR_HOME", &home);
         std::env::set_var("FAKE_PID_FILE", &pid_file);
     }
-    let mut settings = Settings { project_roots: vec![home.clone()], usage_poll_secs: 3600, github_actions: false, ..Default::default() };
+    let mut settings = Settings { project_roots: vec![home.clone()], usage_poll_secs: 0, github_actions: false, ..Default::default() };
     settings.agents.insert(AgentKind::ClaudeCode, AgentOverride { program: Some(agent.clone()), ..Default::default() });
     settings.save().unwrap();
 

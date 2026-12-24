@@ -15,12 +15,15 @@ mod claude;
 mod codex;
 mod copilot;
 mod local;
+mod pace;
 mod util;
 
 pub use claude::claude_rate_limit_event;
 pub use codex::codex_rate_limits;
+pub use pace::Pace;
 pub use mothr_core::{LimitWindow, Provider, ProviderUsage, WindowKind};
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub(crate) const USER_AGENT: &str = "mothr/0.1";
@@ -38,6 +41,7 @@ pub const ALL_PROVIDERS: [Provider; 5] = [
 #[derive(Debug, Clone)]
 pub struct UsageFetcher {
     client: reqwest::Client,
+    claude: Arc<Mutex<Pace>>,
 }
 
 impl Default for UsageFetcher {
@@ -57,19 +61,29 @@ impl UsageFetcher {
                 tracing::warn!("usage http client: {e}; falling back to defaults");
                 reqwest::Client::new()
             });
-        Self { client }
+        Self::with_client(client)
     }
 
     /// Use a caller-provided HTTP client (shared pool, proxies …).
     pub fn with_client(client: reqwest::Client) -> Self {
-        Self { client }
+        Self { client, claude: Arc::default() }
+    }
+
+    /// When Claude's usage API was asked and may be asked again, to keep for the next run.
+    pub fn claude_pace(&self) -> Pace {
+        self.claude.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn set_claude_pace(&self, pace: Pace) {
+        *self.claude.lock().unwrap_or_else(|e| e.into_inner()) = pace;
     }
 
     /// Current usage for one provider. `None` means the provider isn't
-    /// configured on this machine; failures come back as `Some` with `error` set.
-    pub async fn fetch(&self, provider: Provider) -> Option<ProviderUsage> {
+    /// configured on this machine, or that Claude's API was asked less than `min_age` ago or
+    /// is refusing requests; failures come back as `Some` with `error` set.
+    pub async fn fetch(&self, provider: Provider, min_age: Duration) -> Option<ProviderUsage> {
         let res = match provider {
-            Provider::Anthropic => claude::fetch(&self.client).await,
+            Provider::Anthropic => claude::fetch(&self.client, &self.claude, min_age).await,
             Provider::OpenAi => codex::fetch().await,
             Provider::GitHubCopilot => copilot::fetch(&self.client).await,
             Provider::OpenCode => local::fetch_opencode().await,
@@ -84,13 +98,13 @@ impl UsageFetcher {
     }
 
     /// All configured providers, fetched concurrently, in [`ALL_PROVIDERS`] order.
-    pub async fn fetch_all(&self) -> Vec<ProviderUsage> {
+    pub async fn fetch_all(&self, min_age: Duration) -> Vec<ProviderUsage> {
         let (a, b, c, d, e) = tokio::join!(
-            self.fetch(Provider::Anthropic),
-            self.fetch(Provider::OpenAi),
-            self.fetch(Provider::GitHubCopilot),
-            self.fetch(Provider::OpenCode),
-            self.fetch(Provider::Hermes),
+            self.fetch(Provider::Anthropic, min_age),
+            self.fetch(Provider::OpenAi, min_age),
+            self.fetch(Provider::GitHubCopilot, min_age),
+            self.fetch(Provider::OpenCode, min_age),
+            self.fetch(Provider::Hermes, min_age),
         );
         [a, b, c, d, e].into_iter().flatten().collect()
     }

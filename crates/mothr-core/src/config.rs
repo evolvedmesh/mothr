@@ -404,7 +404,8 @@ pub struct Settings {
     #[serde(deserialize_with = "lenient_map")]
     pub agents: BTreeMap<AgentKind, AgentOverride>,
     pub remote: RemoteSettings,
-    /// Seconds between account-limit refreshes.
+    /// Seconds between account-limit refreshes; 0 never asks on its own (the tests' hubs, which
+    /// would use the developer's own logins).
     pub usage_poll_secs: u64,
     /// Warn in the UI when any window crosses this fraction.
     pub warn_threshold: f32,

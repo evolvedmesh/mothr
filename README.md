@@ -414,8 +414,8 @@ background so they're ready to install.
   roots plus Claude/Codex history, with highlighted matches, git branch and stack tags. Repos
   can be pinned and recents are tracked.
 - **Limits and usage**:
-  - Claude 5-hour, weekly and per-model weekly windows (OAuth usage API, plus live
-    `rate_limit_event`s)
+  - Claude 5-hour, weekly and per-model weekly windows (OAuth usage API, asked at most every
+    five minutes and less often while it refuses, plus live `rate_limit_event`s)
   - Codex 5h and weekly (from rollout logs)
   - Copilot AI credits (AIC), also per chat
   - Hermes, via `hermes usage --json`

@@ -1,14 +1,18 @@
 //! Anthropic / Claude Code: OAuth usage endpoint + live `rate_limit_event`s.
 
+use crate::pace::Pace;
 use crate::util::{boolean, field, home, num, one_line, parse_time, sane_fraction, string, title_case};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use mothr_core::{LimitWindow, Provider, ProviderUsage, WindowKind};
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
 
 const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 pub(crate) const SOURCE_API: &str = "oauth api";
 pub(crate) const SOURCE_STREAM: &str = "session stream";
+const LIMITED: &str = "Claude is limiting how often usage can be checked. Mothr will try again later.";
 const EXPIRED: &str = "Claude login expired — run `claude` to refresh";
 
 /// The parts of Claude Code's OAuth credentials we care about.
@@ -252,7 +256,8 @@ pub(crate) fn parse_oauth_usage(v: &Value) -> Vec<LimitWindow> {
     windows
 }
 
-pub(crate) async fn fetch(client: &reqwest::Client) -> Option<ProviderUsage> {
+/// `None` also when it's too soon to ask again (see [`Pace`]): what is known stays as it is.
+pub(crate) async fn fetch(client: &reqwest::Client, pace: &Mutex<Pace>, min_age: Duration) -> Option<ProviderUsage> {
     let creds = load_creds().await?;
     let mut usage = ProviderUsage::new(Provider::Anthropic, SOURCE_API);
     usage.plan = creds.plan();
@@ -261,8 +266,16 @@ pub(crate) async fn fetch(client: &reqwest::Client) -> Option<ProviderUsage> {
         return Some(usage);
     }
     let token = creds.token.as_deref()?;
+    if !pace.lock().unwrap_or_else(|e| e.into_inner()).ask(Utc::now(), min_age) {
+        return None;
+    }
+    Some(request(client, USAGE_URL, token, pace, usage).await)
+}
+
+/// Ask the API and fill in `usage` with the windows or what went wrong.
+async fn request(client: &reqwest::Client, url: &str, token: &str, pace: &Mutex<Pace>, mut usage: ProviderUsage) -> ProviderUsage {
     let resp = client
-        .get(USAGE_URL)
+        .get(url)
         .bearer_auth(token)
         .header("anthropic-beta", "oauth-2025-04-20")
         .header(reqwest::header::USER_AGENT, crate::USER_AGENT)
@@ -273,10 +286,17 @@ pub(crate) async fn fetch(client: &reqwest::Client) -> Option<ProviderUsage> {
         Ok(r) => r,
         Err(e) => {
             usage.error = Some(format!("Couldn't reach Claude usage API: {}", crate::describe_reqwest(e)));
-            return Some(usage);
+            return usage;
         }
     };
     let status = resp.status();
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        let retry_after = resp.headers().get(reqwest::header::RETRY_AFTER).and_then(|v| v.to_str().ok()?.trim().parse().ok());
+        pace.lock().unwrap_or_else(|e| e.into_inner()).refused(Utc::now(), retry_after);
+        usage.error = Some(LIMITED.into());
+        return usage;
+    }
+    pace.lock().unwrap_or_else(|e| e.into_inner()).accepted();
     let body = resp.text().await.unwrap_or_default();
     if !status.is_success() {
         let api_msg = serde_json::from_str::<Value>(&body)
@@ -288,13 +308,12 @@ pub(crate) async fn fetch(client: &reqwest::Client) -> Option<ProviderUsage> {
             });
         usage.error = Some(match status.as_u16() {
             401 => EXPIRED.into(),
-            429 => "Claude usage API is rate limiting requests; try again shortly".into(),
             code => match api_msg {
                 Some(m) => format!("Claude usage API returned HTTP {code}: {m}"),
                 None => format!("Claude usage API returned HTTP {code}"),
             },
         });
-        return Some(usage);
+        return usage;
     }
     match serde_json::from_str::<Value>(&body) {
         Ok(v) => {
@@ -305,7 +324,7 @@ pub(crate) async fn fetch(client: &reqwest::Client) -> Option<ProviderUsage> {
         }
         Err(e) => usage.error = Some(format!("Unexpected Claude usage response: {e}")),
     }
-    Some(usage)
+    usage
 }
 
 /// Parse a Claude Code stream-json `rate_limit_event` line (or its bare
@@ -435,6 +454,34 @@ mod tests {
         assert!(claude_rate_limit_event(&json!({"rate_limit_info":null})).is_none());
         assert!(claude_rate_limit_event(&json!([1, 2])).is_none());
         assert!(claude_rate_limit_event(&json!("x")).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_refusal_holds_the_next_request_back() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/usage", server.local_addr().unwrap());
+        tokio::spawn(async move {
+            let ok = r#"{"five_hour":{"utilization":10.0,"resets_at":null}}"#;
+            for (head, body) in [("429 Too Many Requests\r\nretry-after: 600", "{}"), ("200 OK", ok)] {
+                let (mut conn, _) = server.accept().await.unwrap();
+                let _ = conn.read(&mut [0; 4096]).await;
+                let reply = format!("HTTP/1.1 {head}\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+                conn.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let (client, pace, now) = (reqwest::Client::new(), Mutex::new(Pace::default()), Utc::now());
+        let minutes = |m| now + chrono::TimeDelta::minutes(m);
+        let ask = || request(&client, &url, "token", &pace, ProviderUsage::new(Provider::Anthropic, SOURCE_API));
+
+        let refused = ask().await;
+        assert_eq!((refused.error.as_deref(), refused.windows.len()), (Some(LIMITED), 0));
+        assert!(!pace.lock().unwrap().ask(minutes(9), Duration::ZERO), "the API said ten minutes");
+        assert!(pace.lock().unwrap().ask(minutes(11), Duration::ZERO));
+
+        let answered = ask().await;
+        assert_eq!((answered.error, answered.windows.len()), (None, 1));
+        assert!(pace.lock().unwrap().ask(minutes(12), Duration::ZERO), "nothing holds it back any more");
     }
 
     #[test]

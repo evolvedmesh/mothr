@@ -8,7 +8,7 @@ use mothr_usage::UsageFetcher;
 #[tokio::main]
 async fn main() {
     let fetcher = UsageFetcher::new();
-    let all = fetcher.fetch_all().await;
+    let all = fetcher.fetch_all(std::time::Duration::ZERO).await;
     if all.is_empty() {
         println!("No providers configured on this machine.");
     }

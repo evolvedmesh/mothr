@@ -24,7 +24,7 @@ fn chats_take_more_projects() {
         std::fs::write(sessions_dir().join(format!("{}.json", m.id)), serde_json::to_vec(&SessionState::new(m)).unwrap()).unwrap();
     }
 
-    let settings = Settings { project_roots: vec![home.join("none")], usage_poll_secs: 3600, ..Default::default() };
+    let settings = Settings { project_roots: vec![home.join("none")], usage_poll_secs: 0, ..Default::default() };
     let hub = Hub::start(rt.handle().clone(), settings);
     let extra = |hub: &Hub| hub.session(id).unwrap().meta.extra_projects;
 
