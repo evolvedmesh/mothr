@@ -232,7 +232,7 @@ pub(crate) fn parse_oauth_usage(v: &Value) -> Vec<LimitWindow> {
         let limit = num(extra.get("monthly_limit")).map(|c| c / scale);
         let fraction = num(extra.get("utilization"))
             .map(|p| p / 100.0)
-            .or_else(|| match (used, limit) {
+            .or(match (used, limit) {
                 (Some(u), Some(l)) if l > 0.0 => Some(u / l),
                 _ => None,
             })
