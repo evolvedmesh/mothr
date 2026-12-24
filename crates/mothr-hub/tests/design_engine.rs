@@ -20,7 +20,7 @@ fn wait(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 fn start(rt: &tokio::runtime::Runtime, home: &Path, agent: &Path, engine: Option<DesignEngine>) -> Arc<Hub> {
-    let mut settings = Settings { project_roots: vec![home.to_path_buf()], usage_poll_secs: 3600, ..Default::default() };
+    let mut settings = Settings { project_roots: vec![home.to_path_buf()], usage_poll_secs: 0, ..Default::default() };
     settings.agents.insert(AgentKind::ClaudeCode, AgentOverride { program: Some(agent.to_path_buf()), design_engine: engine, ..Default::default() });
     let hub = Hub::start(rt.handle().clone(), settings);
     wait("the stand-in agent to be found", || hub.snapshot().agents.iter().any(|a| a.kind == AgentKind::ClaudeCode && a.transport.is_some()));

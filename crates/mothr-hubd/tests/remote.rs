@@ -73,7 +73,7 @@ fn a_desktop_works_with_a_hub_on_another_computer() {
     // The remote computer's settings: where its agent is, and the token its link carries.
     // SAFETY: this test binary runs this one test, so nothing else reads the environment.
     unsafe { std::env::set_var("MOTHR_HOME", &home) };
-    let mut settings = Settings { project_roots: vec![work.clone()], usage_poll_secs: 3600, github_actions: false, ..Default::default() };
+    let mut settings = Settings { project_roots: vec![work.clone()], usage_poll_secs: 0, github_actions: false, ..Default::default() };
     settings.remote.token = TOKEN.into();
     settings.agents.insert(AgentKind::ClaudeCode, AgentOverride { program: Some(agent), ..Default::default() });
     settings.save().unwrap();
