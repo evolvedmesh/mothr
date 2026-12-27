@@ -1739,7 +1739,7 @@ impl ChatView {
             .into_any_element()
     }
 
-    /// A run of finished tool calls folded into one line (Settings → Chat detail: Compact).
+    /// A run of finished tool calls folded into one line (Settings → Chats → Chat detail: Compact).
     fn render_steps(&mut self, steps: &Steps, members: &[Entry], open: bool, cx: &mut Context<Self>) -> AnyElement {
         let pal = tokens::p(cx);
         let mut stats = DiffStats::default();

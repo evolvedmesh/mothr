@@ -10,7 +10,7 @@ use super::lightbox::{Lightbox, LightboxEvent, ViewImage};
 use super::picker::{PickerEvent, ProjectPicker};
 use super::resume::{ResumeEvent, ResumePicker};
 use super::projects::{Location, ProjectsEvent, ProjectsPage};
-use super::settings::SettingsView;
+use super::settings::{Section, SectionChanged, SettingsView};
 use super::sidebar::{DraftRow, Sidebar, SidebarEvent};
 use super::skills::SkillsPage;
 use super::split::{ChatSwitcher, DraggedChat, SwitcherEvent};
@@ -68,7 +68,8 @@ pub enum Route {
 enum Place {
     Home,
     Session(SessionId),
-    Settings,
+    /// One section of it.
+    Settings(Option<Section>),
     /// The gallery, or one page of a design.
     Designs(Option<(PathBuf, DesignPage)>),
     /// The list, or a folder or file of one project.
@@ -586,7 +587,7 @@ impl Workspace {
         match self.route {
             Route::Home => Place::Home,
             Route::Session(id) => Place::Session(id),
-            Route::Settings => Place::Settings,
+            Route::Settings => Place::Settings(self.settings_view.as_ref().map(|v| v.read(cx).section())),
             Route::Designs => Place::Designs(self.designs.read(cx).place(cx)),
             Route::Projects => Place::Projects(self.projects.read(cx).place(cx)),
             Route::Workspaces => Place::Workspaces,
@@ -632,7 +633,7 @@ impl Workspace {
                 self.home.update(cx, |h, cx| h.focus(window, cx));
             }
             Place::Session(id) => self.open_session(id, window, cx),
-            Place::Settings => self.navigate(Route::Settings, window, cx),
+            Place::Settings(section) => self.open_settings(section, window, cx),
             Place::Designs(p) => {
                 self.navigate(Route::Designs, window, cx);
                 self.designs.update(cx, |d, cx| d.restore(p, window, cx));
@@ -659,7 +660,10 @@ impl Workspace {
             let store = self.store.clone();
             let remote = self.remote.clone();
             let updater = self.updater.clone();
-            self.settings_view = Some(cx.new(|cx| SettingsView::new(store, remote, updater, window, cx)));
+            let view = cx.new(|cx| SettingsView::new(store, remote, updater, window, cx));
+            // Moving between its sections is history.
+            cx.subscribe(&view, |this, _, _: &SectionChanged, cx| this.queue_history_sync(cx)).detach();
+            self.settings_view = Some(view);
         }
         let active = match route {
             Route::Session(id) => Some(id),
@@ -683,6 +687,14 @@ impl Workspace {
         });
         self.refresh_drafts(cx);
         cx.notify();
+    }
+
+    /// Settings, on `section` or as it was left.
+    fn open_settings(&mut self, section: Option<Section>, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(Route::Settings, window, cx);
+        if let (Some(section), Some(view)) = (section, &self.settings_view) {
+            view.update(cx, |v, cx| v.show(section, cx));
+        }
     }
 
     /// The Design page, as it was left.
@@ -1038,12 +1050,9 @@ impl Workspace {
         }
         match open {
             Some("settings") => this.navigate(Route::Settings, window, cx),
-            Some("remote") => {
-                this.navigate(Route::Settings, window, cx);
-                if let Some(sv) = &this.settings_view {
-                    sv.read(cx).scroll_to_bottom();
-                }
-            }
+            // MOTHR_OPEN=settings:<section>, e.g. settings:new-chats; remote is settings:remote.
+            Some(s) if s.starts_with("settings:") => this.open_settings(Section::from_id(&s["settings:".len()..]), window, cx),
+            Some("remote") => this.open_settings(Some(Section::Remote), window, cx),
             // MOTHR_OPEN=editor: the prompt editor of the new chat, or of the open chat (with
             // MOTHR_PREFILL's text, MOTHR_EDITOR_LAYOUT=split|preview).
             Some("editor") => {
@@ -1757,19 +1766,19 @@ mod tests {
         let mut h = History { here: Some(Place::Home), ..Default::default() };
         h.arrive(Place::Home);
         assert!(h.back.is_empty(), "staying put isn't a step");
-        h.arrive(Place::Settings);
+        h.arrive(Place::Settings(None));
         h.arrive(Place::Projects(None));
-        assert_eq!(h.back, vec![Place::Home, Place::Settings]);
+        assert_eq!(h.back, vec![Place::Home, Place::Settings(None)]);
         h.forward.push(Place::Designs(None));
         h.arrive(Place::Home);
         assert!(h.forward.is_empty(), "a new place drops the forward steps");
-        assert_eq!(h.back, vec![Place::Home, Place::Settings, Place::Projects(None)]);
+        assert_eq!(h.back, vec![Place::Home, Place::Settings(None), Place::Projects(None)]);
     }
 
     #[test]
     fn forgetting_a_place_collapses_repeats() {
-        let mut h = History { back: vec![Place::Home, Place::Settings, Place::Home], ..Default::default() };
-        h.forget(&Place::Settings);
+        let mut h = History { back: vec![Place::Home, Place::Settings(None), Place::Home], ..Default::default() };
+        h.forget(&Place::Settings(None));
         assert_eq!(h.back, vec![Place::Home]);
     }
 }
