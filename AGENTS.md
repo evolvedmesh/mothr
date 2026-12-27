@@ -58,7 +58,7 @@ apps/desktop        mothr-app: GPUI desktop app, binary `mothr`
   src/repo.rs         reads repos and files by path on the hub's computer (direct when local)
   src/update.rs       in-app updates (Settings → Updates)
   src/ui/             views: workspace (shell), chat, sidebar, home, settings, changes, diff,
-                      terminal, skills, projects/, git_graph/, design/, tokens.rs + theme.rs (design system)
+                      terminal, skills, palette/ (the command palette), projects/, git_graph/, design/, tokens.rs + theme.rs (design system)
 apps/mobile         Kotlin Multiplatform + Compose phone app over mothr-client (see its README)
 crates/
   mothr-core        domain model: agents (AgentKind, capabilities), sessions (Entry,
@@ -298,6 +298,10 @@ runs Mothr in a headless gamescope (nothing opens on screen) and writes a PNG to
 
 ## UI rules
 
+- **Everything you can do is in the command palette** (`ui/palette.rs`). Each view says what can
+  be done in it in a `commands.rs` beside it (`ui/chat/commands.rs`, `ui/settings/commands.rs`):
+  a new button, menu item, shortcut or setting is a new command there too, calling the same
+  method. The git graph's right-click menus reach it by themselves (`git_graph/menus.rs`).
 - Every size goes through `tokens::sz()` (UI scale), never raw `px()` for UI dimensions.
 - Colors come from the palette (`tokens::p(cx)`); never hard-code hex in views. New component
   colors are mapped in `ui/theme.rs::tune`.

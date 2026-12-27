@@ -142,6 +142,7 @@ window's rem size, so text, buttons, menus and spacing grow together.
 | Limits button | At the foot of the sidebar: one 20 px progress ring per agent account with its logo inside. Rings use the agent's tint until 75%, then amber/red. Hover shows the limits card, opening upwards; click pins it beside the sidebar. |
 | Home | A time-of-day greeting over a typed headline that cycles short phrases ("Fix a bug", "Ship it"), its caret in the accent and blinking while a phrase rests; the agent and repo under it; the composer docked at the bottom with the repo picker below. |
 | Settings | A list of sections in three groups beside the page (rows above it in a narrow window); the open one has the violet edge. A page is a title, one line on what it's about, and titled cards of rows with a hairline between them: the setting's name and what it does on the left, its control on the right. Pickers of two to five options are segments. |
+| Command palette | One box at the top middle of the window with its list under it, on `raised` with a strong hairline and the medium shadow: no backdrop, the page stays in sight. A row is "Category: Name" with the matched letters in the accent, a quiet word about it, its shortcut on the right. The box's first letter picks what is searched; a command that needs more asks in the same box. Themes and colors preview while they are selected. |
 | Agent avatar | The agent's real logo on a soft tile of its brand tint (logos in `apps/desktop/assets/logos`). |
 
 ## Voice

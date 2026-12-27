@@ -3,9 +3,10 @@
 use super::super::menus::copy_text;
 use super::dialogs::What;
 use super::{GitGraph, GitGraphEvent};
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::*;
 use mothr_git::Action;
+use std::rc::Rc;
 
 /// What was right-clicked.
 #[derive(Clone, PartialEq, Debug)]
@@ -22,40 +23,42 @@ pub enum Target {
     Columns,
 }
 
-struct Builder {
-    menu: PopupMenu,
-    me: WeakEntity<GitGraph>,
+type Do = Rc<dyn Fn(&mut GitGraph, &mut Window, &mut Context<GitGraph>)>;
+
+/// A line of a menu; the command palette offers the same ones (`commands.rs`).
+pub enum Entry {
+    Item { label: SharedString, on: Option<bool>, run: Do },
+    Line,
 }
 
+#[derive(Default)]
+pub struct Builder(Vec<Entry>);
+
 impl Builder {
-    fn item(mut self, label: impl Into<SharedString>, f: impl Fn(&mut GitGraph, &mut Window, &mut Context<GitGraph>) + 'static) -> Self {
-        let me = self.me.clone();
-        self.menu = self.menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-            me.update(cx, |t, cx| f(t, window, cx)).ok();
-        }));
+    fn push(mut self, label: impl Into<SharedString>, on: Option<bool>, f: impl Fn(&mut GitGraph, &mut Window, &mut Context<GitGraph>) + 'static) -> Self {
+        self.0.push(Entry::Item { label: label.into(), on, run: Rc::new(f) });
         self
+    }
+
+    fn item(self, label: impl Into<SharedString>, f: impl Fn(&mut GitGraph, &mut Window, &mut Context<GitGraph>) + 'static) -> Self {
+        self.push(label, None, f)
     }
 
     fn item_if(self, on: bool, label: impl Into<SharedString>, f: impl Fn(&mut GitGraph, &mut Window, &mut Context<GitGraph>) + 'static) -> Self {
         if on { self.item(label, f) } else { self }
     }
 
-    fn checked(mut self, label: impl Into<SharedString>, on: bool, f: impl Fn(&mut GitGraph, &mut Window, &mut Context<GitGraph>) + 'static) -> Self {
-        let me = self.me.clone();
-        self.menu = self.menu.item(PopupMenuItem::new(label).checked(on).on_click(move |_, window, cx| {
-            me.update(cx, |t, cx| f(t, window, cx)).ok();
-        }));
-        self
+    fn checked(self, label: impl Into<SharedString>, on: bool, f: impl Fn(&mut GitGraph, &mut Window, &mut Context<GitGraph>) + 'static) -> Self {
+        self.push(label, Some(on), f)
     }
 
-    fn copy(mut self, label: &'static str, text: impl Into<String>) -> Self {
+    fn copy(self, label: &'static str, text: impl Into<String>) -> Self {
         let text = text.into();
-        self.menu = self.menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| copy_text(text.clone(), window, cx)));
-        self
+        self.item(label, move |_, window, cx| copy_text(text.clone(), window, cx))
     }
 
     fn line(mut self) -> Self {
-        self.menu = self.menu.separator();
+        self.0.push(Entry::Line);
         self
     }
 }
@@ -65,11 +68,28 @@ impl GitGraph {
         let me = cx.entity().downgrade();
         let host = self.menu.clone();
         self.menu_on = Some(target.clone());
-        host.open(at, window, cx, |menu, _, _| self.build_menu(Builder { menu, me }, &target).menu);
+        let entries = self.menu_of(&target);
+        host.open(at, window, cx, |menu, _, _| {
+            entries.into_iter().fold(menu, |menu, entry| match entry {
+                Entry::Line => menu.separator(),
+                Entry::Item { label, on, run } => {
+                    let me = me.clone();
+                    let item = PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        me.update(cx, |t, cx| run(t, window, cx)).ok();
+                    });
+                    menu.item(match on {
+                        Some(on) => item.checked(on),
+                        None => item,
+                    })
+                }
+            })
+        });
     }
 
-    fn build_menu(&self, b: Builder, target: &Target) -> Builder {
-        match target {
+    /// What can be done with `target`.
+    pub fn menu_of(&self, target: &Target) -> Vec<Entry> {
+        let b = Builder::default();
+        let b = match target {
             Target::Uncommitted => b
                 .item("Stash uncommitted changes…", |t, w, cx| t.ask_stash(w, cx))
                 .line()
@@ -78,7 +98,7 @@ impl GitGraph {
                 .menu_if(self.panel, |b| b.line().item("Open Changes Panel", |_, _, cx| cx.emit(GitGraphEvent::OpenChanges))),
             Target::Commit(hash) => self.commit_menu(b, hash.clone()),
             Target::Stash(hash) => {
-                let Some(s) = self.snap.stash_of(hash).cloned() else { return b };
+                let Some(s) = self.snap.stash_of(hash).cloned() else { return vec![] };
                 let (a, c, d, e) = (s.clone(), s.clone(), s.clone(), s.clone());
                 b.item("Apply Stash…", move |t, w, cx| t.ask_stash_apply(&a, false, w, cx))
                     .item("Create Branch from Stash…", move |t, w, cx| t.ask_stash_branch(&c, w, cx))
@@ -110,7 +130,8 @@ impl GitGraph {
                         t.set_prefs(cx, |p| (p.graph_width, p.date_width, p.author_width, p.hash_width) = (None, None, None, None));
                     })
             }
-        }
+        };
+        b.0
     }
 
     fn commit_menu(&self, b: Builder, hash: String) -> Builder {

@@ -65,6 +65,8 @@ pub fn docked(id: &str, main: AnyElement, terminal: AnyElement, window: &Window)
     .into_any_element()
 }
 
+mod commands;
+
 fn dock_icon(d: Dock) -> &'static str {
     match d {
         Dock::Top => "panel-top",
@@ -662,6 +664,10 @@ fn is_app_key(ks: &Keystroke) -> bool {
     if matches!(ks.key.as_str(), "shift" | "control" | "alt" | "platform" | "function") {
         return true;
     }
+    // The command palette, as in VS Code.
+    if ks.key == "f1" && !m.modified() {
+        return true;
+    }
     // Toggle the terminal; and on macOS every ⌘ shortcut belongs to the app.
     if m.control && matches!(ks.key.as_str(), "`" | "~") {
         return true;
@@ -669,7 +675,7 @@ fn is_app_key(ks: &Keystroke) -> bool {
     if cfg!(target_os = "macos") {
         return m.platform && !matches!(ks.key.as_str(), "c" | "v");
     }
-    // Ctrl+Shift shortcuts (the repo finder, new design, resume …) except copy and paste.
+    // Ctrl+Shift shortcuts (the command palette, new design, resume …) except copy and paste.
     m.control && m.shift && !matches!(ks.key.as_str(), "c" | "v")
 }
 
@@ -823,6 +829,8 @@ mod tests {
     #[test]
     fn app_keeps_its_shortcuts() {
         assert!(is_app_key(&ks("ctrl-`")));
+        assert!(is_app_key(&ks("f1")));
+        assert!(!is_app_key(&ks("shift-f1")));
         if !cfg!(target_os = "macos") {
             assert!(is_app_key(&ks("ctrl-shift-p")));
             assert!(!is_app_key(&ks("ctrl-shift-c")));

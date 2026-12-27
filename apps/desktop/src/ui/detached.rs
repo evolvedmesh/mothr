@@ -1,6 +1,7 @@
 //! A chat in a window of its own: the chat and nothing else.
 
 use super::chat::{ChatEvent, ChatView};
+use super::palette::{self, Commands, Host, Open, Sources};
 use super::tokens::{self, sz};
 use crate::store::{Store, StoreEvent};
 use gpui_kit::component::{ActiveTheme as _, TitleBar};
@@ -11,12 +12,15 @@ pub struct DetachedChat {
     store: Entity<Store>,
     chat: Entity<ChatView>,
     id: SessionId,
+    /// The command palette, while it is open.
+    palette: Option<Open>,
     _subs: Vec<Subscription>,
 }
 
 impl DetachedChat {
     fn new(store: Entity<Store>, id: SessionId, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut this = Self { store: store.clone(), chat: cx.new(|cx| ChatView::new(id, store.clone(), window, cx)), id, _subs: vec![] };
+        let mut this = Self { store: store.clone(), chat: cx.new(|cx| ChatView::new(id, store.clone(), window, cx)), id, palette: None, _subs: vec![] };
+        palette::register(&cx.entity(), window, cx);
         this.watch(window, cx);
         // A chat that is deleted takes its window along.
         this._subs.push(cx.subscribe_in(&store, window, |this, _, ev: &StoreEvent, window, _| {
@@ -39,14 +43,18 @@ impl DetachedChat {
             }
             // Another chat from this one (a subagent, the orchestrator) takes this window's place.
             if let ChatEvent::Open(id) = ev {
-                this.id = *id;
-                let store = this.store.clone();
-                this.chat = cx.new(|cx| ChatView::new(*id, store, window, cx));
-                this.watch(window, cx);
-                this.retitle(window, cx);
-                cx.notify();
+                this.show(*id, window, cx);
             }
         }));
+    }
+
+    fn show(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        self.id = id;
+        let store = self.store.clone();
+        self.chat = cx.new(|cx| ChatView::new(id, store, window, cx));
+        self.watch(window, cx);
+        self.retitle(window, cx);
+        cx.notify();
     }
 
     fn retitle(&self, window: &mut Window, cx: &App) {
@@ -75,6 +83,28 @@ impl Render for DetachedChat {
             .font_family(theme.font_family.clone())
             .when(strip, |d| d.child(TitleBar::new()))
             .child(div().flex_1().min_h_0().child(self.chat.clone()))
+            .children(self.palette.as_ref().map(Open::element))
+    }
+}
+
+/// The palette of this window is about its chat, and what a window does.
+impl Host for DetachedChat {
+    fn palette(&mut self) -> &mut Option<Open> {
+        &mut self.palette
+    }
+
+    fn sources(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Sources {
+        let mut commands = Commands::default();
+        ChatView::commands(&self.chat, &mut commands, window, cx);
+        palette::window_commands(&mut commands, window, cx);
+        commands.add("Window", "Close", |window, _| window.remove_window());
+        let mut chats = Commands::default();
+        let me = cx.entity();
+        for (_, meta) in super::shell::chats_of(&self.store, cx) {
+            let id = meta.id;
+            chats.item(&me, meta.title.clone(), move |this, window, cx| this.show(id, window, cx)).detail(super::shell::chat_line(&meta, None)).icon(super::shell::chat_icon(&meta)).on(id == self.id);
+        }
+        Sources { commands, chats, repos: None }
     }
 }
 

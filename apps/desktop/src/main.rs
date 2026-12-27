@@ -94,9 +94,13 @@ fn main() {
                 KeyBinding::new("ctrl-`", ToggleTerminal, None),
                 KeyBinding::new("ctrl-~", ToggleTerminal, None),
                 KeyBinding::new("ctrl-shift-`", ToggleTerminal, None),
-                KeyBinding::new(k!("p"), OpenProjectPalette, None),
+                // The command palette, as in VS Code.
+                KeyBinding::new("f1", ui::palette::ShowCommands, None),
+                KeyBinding::new(k!("shift-p"), ui::palette::ShowCommands, None),
+                // The last binding of an action is the one shown for it.
                 KeyBinding::new(k!("k"), OpenProjectPalette, None),
-                KeyBinding::new(k!("shift-p"), OpenProjects, None),
+                KeyBinding::new(k!("p"), OpenProjectPalette, None),
+                KeyBinding::new(k!("shift-o"), OpenProjects, None),
                 KeyBinding::new(k!("b"), ToggleSidebar, None),
                 KeyBinding::new(k!(","), OpenSettings, None),
                 KeyBinding::new(k!("l"), FocusComposer, None),

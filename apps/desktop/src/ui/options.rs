@@ -15,6 +15,9 @@ use gpui_kit::*;
 use mothr_core::{AgentInstall, AgentKind, ChoiceInfo, ModelInfo, effort_label, model_name};
 use std::rc::Rc;
 
+mod commands;
+pub use commands::{mode_command, setting_commands};
+
 /// What `model` can be set to; shared with the phone app through mothr-client.
 pub use mothr_core::model_settings as settings_for;
 

@@ -2,6 +2,8 @@
 //! an outline, highlighted code with line numbers, images), and a full-screen mode with a
 //! tree of the whole project and a fuzzy "Go to file".
 
+mod commands;
+
 use super::outline::{self, Heading, Target};
 use super::Back;
 use crate::store::Store;
@@ -456,6 +458,12 @@ impl ProjectBrowser {
     }
 
     /// Show the repo's git graph in place of its files, or the files again.
+    pub fn show_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.graph_open {
+            self.toggle_graph(window, cx);
+        }
+    }
+
     fn toggle_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.graph_open = !self.graph_open;
         if self.graph_open && self.graph.is_none() {

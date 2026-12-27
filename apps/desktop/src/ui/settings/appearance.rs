@@ -57,7 +57,7 @@ impl SettingsView {
         }
 
         let mut sizes = segment_track(&pal);
-        for (scale, label) in [(1.0f32, "Compact"), (1.15, "Default"), (1.3, "Large"), (1.45, "Larger")] {
+        for (scale, label) in commands::SIZES {
             sizes = sizes.child(segment(SharedString::from(format!("scale-{label}")), label, (s.ui_scale - scale).abs() < 0.01, &pal).on_click(cx.listener(move |this, _, window, cx| {
                 this.update(cx, |s| s.ui_scale = scale);
                 tokens::set_scale(scale);

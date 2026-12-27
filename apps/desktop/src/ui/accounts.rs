@@ -18,6 +18,9 @@ use gpui_kit::*;
 use mothr_core::*;
 use std::collections::HashMap;
 
+mod commands;
+pub use commands::account_command;
+
 /// `accounts` as menu items, the one named by `current` (None inside: the main account) checked.
 /// One without a login can't be picked.
 pub fn items(mut menu: PopupMenu, accounts: &[AgentAccount], current: Option<Option<&str>>, disabled: bool, pick: impl Fn(AccountId, &mut Window, &mut App) + Clone + 'static) -> PopupMenu {
@@ -51,6 +54,40 @@ pub fn switch_menu(menu: PopupMenu, store: Entity<Store>, id: SessionId, account
             });
         })
     })
+}
+
+/// Ask before signing an account out and forgetting it.
+fn confirm_remove(store: &Entity<Store>, a: &AgentAccount, window: &mut Window, cx: &mut App) {
+    let (store, id, name) = (store.clone(), a.id.clone(), a.label());
+    let agent = a.agent;
+    let chats = store.read(cx).sessions.iter().filter(|s| s.meta.account.as_ref() == Some(&id) && s.meta.parent.is_none()).count();
+    let text = match chats {
+        0 => "Mothr signs it out and forgets it. Your subscription isn't touched, and you can add it again any time.".to_string(),
+        n => format!(
+            "Mothr signs it out and forgets it. Its {} here {}, and can go on once you switch {} to another account.",
+            if n == 1 { "chat".to_string() } else { format!("{n} chats") },
+            if n == 1 { "stays" } else { "stay" },
+            if n == 1 { "it" } else { "them" },
+        ),
+    };
+    window.open_dialog(cx, move |dialog, _, _| {
+        let (store, id, text) = (store.clone(), id.clone(), text.clone());
+        dialog
+            .title(format!("Remove {name}?"))
+            .w(sz(460.))
+            .content(move |content: DialogContent, _: &mut Window, cx: &mut App| content.child(div().text_size(sz(tokens::text::BASE)).text_color(tokens::p(cx).text_muted).child(text.clone())))
+            .footer(
+                DialogFooter::new()
+                    .gap(sz(8.))
+                    .child(Button::new("account-remove-cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("account-remove-yes").danger().label("Remove").on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        store.update(cx, |s, cx| {
+                            s.dispatch(AppCommand::RemoveAccount { agent, id: id.clone() }, window, cx);
+                        });
+                    })),
+            )
+    });
 }
 
 /// The accounts of Claude Code, under its row in Settings.
@@ -121,38 +158,6 @@ impl Accounts {
         if !code.is_empty() {
             self.dispatch(AppCommand::AccountSignInCode { agent: AGENT, id: id.clone(), code }, window, cx);
         }
-    }
-
-    fn confirm_remove(&self, a: &AgentAccount, window: &mut Window, cx: &mut Context<Self>) {
-        let (store, id, name) = (self.store.clone(), a.id.clone(), a.label());
-        let chats = store.read(cx).sessions.iter().filter(|s| s.meta.account.as_ref() == Some(&id) && s.meta.parent.is_none()).count();
-        let text = match chats {
-            0 => "Mothr signs it out and forgets it. Your subscription isn't touched, and you can add it again any time.".to_string(),
-            n => format!(
-                "Mothr signs it out and forgets it. Its {} here {}, and can go on once you switch {} to another account.",
-                if n == 1 { "chat".to_string() } else { format!("{n} chats") },
-                if n == 1 { "stays" } else { "stay" },
-                if n == 1 { "it" } else { "them" },
-            ),
-        };
-        window.open_dialog(cx, move |dialog, _, _| {
-            let (store, id, text) = (store.clone(), id.clone(), text.clone());
-            dialog
-                .title(format!("Remove {name}?"))
-                .w(sz(460.))
-                .content(move |content: DialogContent, _: &mut Window, cx: &mut App| content.child(div().text_size(sz(tokens::text::BASE)).text_color(tokens::p(cx).text_muted).child(text.clone())))
-                .footer(
-                    DialogFooter::new()
-                        .gap(sz(8.))
-                        .child(Button::new("account-remove-cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("account-remove-yes").danger().label("Remove").on_click(move |_, window, cx| {
-                            window.close_dialog(cx);
-                            store.update(cx, |s, cx| {
-                                s.dispatch(AppCommand::RemoveAccount { agent: AGENT, id: id.clone() }, window, cx);
-                            });
-                        })),
-                )
-        });
     }
 
     /// A sign-in under way: where to go, and the code it ends with.
@@ -259,7 +264,7 @@ impl Accounts {
             // The login Claude Code has on its own isn't Mothr's to remove.
             .when(!main, |menu| {
                 menu.separator().item(PopupMenuItem::new("Remove…").icon(icon("trash")).on_click(move |_, window, cx| {
-                    w3.update(cx, |t, cx| t.confirm_remove(&a3, window, cx)).ok();
+                    w3.update(cx, |t, cx| confirm_remove(&t.store, &a3, window, cx)).ok();
                 }))
             })
         });

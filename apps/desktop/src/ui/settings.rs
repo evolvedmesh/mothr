@@ -4,6 +4,7 @@
 mod agents;
 mod appearance;
 mod chats;
+mod commands;
 mod remote;
 mod repos;
 mod system;

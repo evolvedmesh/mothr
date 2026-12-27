@@ -17,8 +17,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use mothr_design::{Component, Screen};
 
-const MIN_ZOOM: f32 = 0.15;
-const MAX_ZOOM: f32 = 2.0;
+pub(super) const MIN_ZOOM: f32 = 0.15;
+pub(super) const MAX_ZOOM: f32 = 2.0;
 
 fn copy(text: String, what: &str, window: &mut Window, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -505,21 +505,22 @@ impl DesignViewer {
         col.into_any_element()
     }
 
+    /// The zoom at which the whole screen shows.
+    pub(super) fn fitted(&self, index: usize) -> f32 {
+        let viewport = self.viewport.get();
+        let Some((w, h)) = self.doc.screens.get(index).map(|s| s.size()).filter(|_| viewport.width > px(0.)) else { return 0.4 };
+        let ui = tokens::scale();
+        let avail_w = (f32::from(viewport.width) - 64.0).max(80.0);
+        let avail_h = (f32::from(viewport.height) - 64.0).max(80.0);
+        (avail_w / (w * ui)).min(avail_h / (h * ui)).clamp(MIN_ZOOM, 1.0)
+    }
+
     /// One screen on a canvas, fitted to the space available.
     fn render_screen(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let pal = tokens::p(cx);
         let Some(s) = self.doc.screens.get(index).cloned() else { return div().into_any_element() };
         let (w, h) = s.size();
-        let viewport = self.viewport.get();
-        let ui = tokens::scale();
-        let fit = if viewport.width > px(0.) {
-            let avail_w = (f32::from(viewport.width) - 64.0).max(80.0);
-            let avail_h = (f32::from(viewport.height) - 64.0).max(80.0);
-            (avail_w / (w * ui)).min(avail_h / (h * ui)).clamp(MIN_ZOOM, 1.0)
-        } else {
-            0.4
-        };
-        let zoom = self.zoom.unwrap_or(fit);
+        let zoom = self.zoom.unwrap_or_else(|| self.fitted(index));
         let total = self.doc.screens.len();
         let bg = s.background.as_deref().and_then(|b| self.doc.color(b)).map(hsla).unwrap_or(gpui_kit::white());
         let r = Renderer::new(&self.doc, zoom);

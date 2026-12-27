@@ -38,6 +38,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+mod commands;
+
 /// Newest entries a chat builds at first, and how many more "Show earlier" adds.
 const INITIAL_SHOWN: usize = 120;
 const EARLIER_STEP: usize = 200;
@@ -2105,6 +2107,48 @@ impl ChatView {
             .into_any_element()
     }
 
+    /// Pick an answer of question `qi`, or take it back. Without `multi` it replaces the pick.
+    fn pick_answer(&mut self, entry: &EntryId, qi: usize, label: &str, multi: bool, cx: &mut Context<Self>) {
+        let sel = self.answers.entry(entry.clone()).or_default();
+        while sel.len() <= qi {
+            sel.push(vec![]);
+        }
+        let s = &mut sel[qi];
+        if s.iter().any(|x| x == label) {
+            s.retain(|x| x != label);
+        } else {
+            if !multi {
+                s.clear();
+            }
+            s.push(label.to_string());
+        }
+        cx.notify();
+    }
+
+    /// Go on from question `qi` of `n`: to the next one, or send the answers after the last.
+    fn next_question(&mut self, entry: &EntryId, qi: usize, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // Fold the typed answer into this question's selection.
+        if let Some(inp) = self.other_inputs.get(&(entry.clone(), qi)).cloned() {
+            let v = inp.read(cx).value().trim().to_string();
+            if !v.is_empty() {
+                let sel = self.answers.entry(entry.clone()).or_default();
+                while sel.len() <= qi {
+                    sel.push(vec![]);
+                }
+                sel[qi].push(v);
+                inp.update(cx, |i, cx| i.set_value("", window, cx));
+            }
+        }
+        if qi + 1 == n {
+            let mut answers = self.answers.get(entry).cloned().unwrap_or_default();
+            answers.resize(n, vec![]);
+            self.dispatch(SessionCommand::AnswerQuestion { entry_id: entry.clone(), answers }, window, cx);
+        } else {
+            *self.question_step.entry(entry.clone()).or_insert(0) = qi + 1;
+            cx.notify();
+        }
+    }
+
     /// The pending question, one at a time, in place of the composer.
     fn render_question_dock(&mut self, q: &QuestionRequest, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
@@ -2142,22 +2186,7 @@ impl ChatView {
                     .border_color(if selected { theme.primary } else { theme.border })
                     .when(selected, |d| d.bg(theme.primary.opacity(0.1)))
                     .hover(|d| d.bg(theme.list_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let sel = this.answers.entry(eid2.clone()).or_default();
-                        while sel.len() <= qi {
-                            sel.push(vec![]);
-                        }
-                        let s = &mut sel[qi];
-                        if s.contains(&label) {
-                            s.retain(|x| x != &label);
-                        } else {
-                            if !multi {
-                                s.clear();
-                            }
-                            s.push(label.clone());
-                        }
-                        cx.notify();
-                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_answer(&eid2, qi, &label, multi, cx)))
                     .child(
                         div()
                             .flex_none()
@@ -2242,26 +2271,7 @@ impl ChatView {
                                     if !can_go {
                                         return;
                                     }
-                                    // Fold the typed answer into this question's selection.
-                                    if let Some(inp) = this.other_inputs.get(&(eid_next.clone(), qi)).cloned() {
-                                        let v = inp.read(cx).value().trim().to_string();
-                                        if !v.is_empty() {
-                                            let sel = this.answers.entry(eid_next.clone()).or_default();
-                                            while sel.len() <= qi {
-                                                sel.push(vec![]);
-                                            }
-                                            sel[qi].push(v);
-                                            inp.update(cx, |i, cx| i.set_value("", window, cx));
-                                        }
-                                    }
-                                    if last {
-                                        let mut answers = this.answers.get(&eid_next).cloned().unwrap_or_default();
-                                        answers.resize(n, vec![]);
-                                        this.dispatch(SessionCommand::AnswerQuestion { entry_id: eid_next.clone(), answers }, window, cx);
-                                    } else {
-                                        *this.question_step.entry(eid_next.clone()).or_insert(0) = qi + 1;
-                                        cx.notify();
-                                    }
+                                    this.next_question(&eid_next, qi, n, window, cx);
                                 })),
                         )),
                 ),
@@ -2973,6 +2983,17 @@ pub(super) fn is_image(p: &std::path::Path) -> bool {
     mime_for(p).is_some_and(|m| m.starts_with("image/"))
 }
 
+/// What a call changed, as one patch.
+fn tool_diff(t: &ToolCall) -> String {
+    let mut paths: Vec<&std::path::Path> = vec![];
+    for d in &t.diffs {
+        if !paths.contains(&d.path.as_path()) {
+            paths.push(&d.path);
+        }
+    }
+    paths.iter().map(|p| unified_patch(&p.display().to_string(), &t.diffs.iter().filter(|d| d.path == *p).collect::<Vec<_>>())).collect()
+}
+
 /// A tool call's right-click menu: what it ran on, what it printed, and opening it.
 fn tool_menu(menu: gpui_kit::component::menu::PopupMenu, t: &ToolCall, open: bool, has_body: bool, me: WeakEntity<ChatView>) -> gpui_kit::component::menu::PopupMenu {
     let mut menu = menu;
@@ -3005,13 +3026,7 @@ fn tool_menu(menu: gpui_kit::component::menu::PopupMenu, t: &ToolCall, open: boo
     if let Some(out) = t.output.clone().filter(|o| !o.trim().is_empty()) {
         menu = menu.item(PopupMenuItem::new("Copy output").icon(icon("clipboard-copy")).on_click(move |_, window, cx| menus::copy_text(out.clone(), window, cx)));
     }
-    let mut paths: Vec<&std::path::Path> = vec![];
-    for d in &t.diffs {
-        if !paths.contains(&d.path.as_path()) {
-            paths.push(&d.path);
-        }
-    }
-    let diff: String = paths.iter().map(|p| unified_patch(&p.display().to_string(), &t.diffs.iter().filter(|d| d.path == *p).collect::<Vec<_>>())).collect();
+    let diff = tool_diff(t);
     if !diff.trim().is_empty() {
         menu = menu.item(PopupMenuItem::new("Copy diff").icon(icon("file-diff")).on_click(move |_, window, cx| menus::copy_text(diff.clone(), window, cx)));
     }

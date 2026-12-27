@@ -1,6 +1,7 @@
 //! The Design page: a gallery of design systems and a storybook-style viewer for each one.
 
 mod canvas;
+mod commands;
 mod composer;
 mod export;
 mod gallery;

@@ -43,6 +43,8 @@ enum Source {
     Repo,
 }
 
+mod commands;
+
 /// One file section of the panel.
 #[derive(Clone)]
 struct Section {

@@ -222,7 +222,7 @@ impl GitGraph {
     }
 
     /// Open the file as it was in the commit, in the system's app for it.
-    fn open_at_revision(&mut self, path: String, cx: &mut Context<Self>) {
+    pub fn open_at_revision(&mut self, path: String, cx: &mut Context<Self>) {
         let hash = match (self.sides(), &self.open) {
             (Some((_, b)), _) if b != WORKING_TREE => b,
             (None, Some(Sel::Commit(h))) => h.clone(),
@@ -250,7 +250,7 @@ impl GitGraph {
         self.tasks.push(task);
     }
 
-    fn open_file(&mut self, path: &str, cx: &mut Context<Self>) {
+    pub fn open_file(&mut self, path: &str, cx: &mut Context<Self>) {
         let file = self.repo.join(path);
         if file.exists() { cx.open_with_system(&file) } else { self.say(format!("{path} isn't in the working tree now"), cx) }
     }
@@ -261,6 +261,23 @@ impl GitGraph {
             (None, Some(Sel::Commit(h))) => format!("{}:{h}", self.repo.display()),
             _ => String::new(),
         }
+    }
+
+    pub fn reviewing(&self) -> bool {
+        REVIEWS.lock().contains_key(&self.review_key())
+    }
+
+    /// Start a review of what is open, or end it.
+    pub fn toggle_review(&mut self, cx: &mut Context<Self>) {
+        let key = self.review_key();
+        if key.is_empty() {
+            return;
+        }
+        let mut all = REVIEWS.lock();
+        if all.remove(&key).is_none() {
+            all.insert(key, HashSet::new());
+        }
+        cx.notify();
     }
 
     // ------------------------------------------------------------------ rendering
@@ -445,13 +462,7 @@ impl GitGraph {
             .child(div().flex_1())
             .when(!key.is_empty() && !p.files.is_empty(), |d| {
                 d.child(Button::new("gg-review").ghost().xsmall().selected(reviewing).icon(icon("list-checks")).tooltip(if reviewing { "End the review" } else { "Start a review: files you haven't looked at are bold" }).on_click(cx.listener(
-                    move |_, _, _, cx| {
-                        let mut all = REVIEWS.lock();
-                        if all.remove(&key).is_none() {
-                            all.insert(key.clone(), HashSet::new());
-                        }
-                        cx.notify();
-                    },
+                    |this, _, _, cx| this.toggle_review(cx),
                 )))
             })
             .child(

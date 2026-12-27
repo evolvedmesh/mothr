@@ -1,6 +1,7 @@
 //! The Projects page: every indexed project with fuzzy search, and a browser for each one.
 
 mod browser;
+mod commands;
 mod outline;
 
 pub use browser::{BrowserEvent, Location, ProjectBrowser};
@@ -171,6 +172,13 @@ impl ProjectsPage {
         let _ = self.store.read(cx).hub.dispatch(AppCommand::GithubRefresh { project: Some(project.path.clone()) });
         self.open = Some(browser);
         cx.notify();
+    }
+
+    /// The open project's git graph instead of its files.
+    pub fn show_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(b) = &self.open {
+            b.update(cx, |b, cx| b.show_graph(window, cx));
+        }
     }
 
     /// Where the page is, for the app's back/forward history: the list (`None`) or a place in

@@ -43,6 +43,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+mod commands;
 mod frame;
 
 /// Tags the undo toast of a deleted draft.
@@ -690,7 +691,7 @@ impl Workspace {
     }
 
     /// Settings, on `section` or as it was left.
-    fn open_settings(&mut self, section: Option<Section>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_settings(&mut self, section: Option<Section>, window: &mut Window, cx: &mut Context<Self>) {
         self.navigate(Route::Settings, window, cx);
         if let (Some(section), Some(view)) = (section, &self.settings_view) {
             view.update(cx, |v, cx| v.show(section, cx));
@@ -721,13 +722,13 @@ impl Workspace {
     }
 
     /// Screens and nearby computers.
-    fn open_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.navigate(Route::Remote, window, cx);
         self.remote_page.update(cx, |r, cx| r.focus(window, cx));
     }
 
     /// The skill library and discovery.
-    fn open_skills(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_skills(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.navigate(Route::Skills, window, cx);
         self.skills.update(cx, |s, cx| {
             s.refresh(cx);
@@ -1053,6 +1054,12 @@ impl Workspace {
             // MOTHR_OPEN=settings:<section>, e.g. settings:new-chats; remote is settings:remote.
             Some(s) if s.starts_with("settings:") => this.open_settings(Section::from_id(&s["settings:".len()..]), window, cx),
             Some("remote") => this.open_settings(Some(Section::Remote), window, cx),
+            // MOTHR_OPEN=palette[:<text>]: the command palette, with this in its box (">" alone
+            // unless it says, e.g. palette:@theme).
+            Some(s) if s == "palette" || s.starts_with("palette:") => {
+                let text = s.strip_prefix("palette:").unwrap_or(">").to_string();
+                window.defer(cx, move |window, cx| crate::ui::palette::show(&text, window, cx));
+            }
             // MOTHR_OPEN=editor: the prompt editor of the new chat, or of the open chat (with
             // MOTHR_PREFILL's text, MOTHR_EDITOR_LAYOUT=split|preview).
             Some("editor") => {
@@ -1477,6 +1484,23 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Put the keyboard in what the page is mostly for: a chat's message box, a page's search.
+    fn focus_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.route {
+            Route::Session(id) => {
+                if let Some(c) = self.chats.get(&id).cloned() {
+                    c.update(cx, |c, cx| c.focus(window, cx));
+                }
+            }
+            Route::Designs => self.designs.update(cx, |d, cx| d.focus(window, cx)),
+            Route::Projects => self.projects.update(cx, |p, cx| p.focus(window, cx)),
+            Route::Workspaces => self.workspaces.update(cx, |w, cx| w.focus(window, cx)),
+            Route::Skills => self.skills.update(cx, |s, cx| s.focus(window, cx)),
+            Route::Remote => self.remote_page.update(cx, |r, cx| r.focus(window, cx)),
+            _ => self.home.update(cx, |h, cx| h.focus(window, cx)),
+        }
+    }
+
     /// Show or hide the sidebar and remember the choice for next launch.
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
@@ -1618,19 +1642,7 @@ impl Render for Workspace {
                     this.go_history(dir, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &FocusComposer, window, cx| match this.route {
-                Route::Session(id) => {
-                    if let Some(c) = this.chats.get(&id).cloned() {
-                        c.update(cx, |c, cx| c.focus(window, cx));
-                    }
-                }
-                Route::Designs => this.designs.update(cx, |d, cx| d.focus(window, cx)),
-                Route::Projects => this.projects.update(cx, |p, cx| p.focus(window, cx)),
-                Route::Workspaces => this.workspaces.update(cx, |w, cx| w.focus(window, cx)),
-                Route::Skills => this.skills.update(cx, |s, cx| s.focus(window, cx)),
-                Route::Remote => this.remote_page.update(cx, |r, cx| r.focus(window, cx)),
-                _ => this.home.update(cx, |h, cx| h.focus(window, cx)),
-            }))
+            .on_action(cx.listener(|this, _: &FocusComposer, window, cx| this.focus_page(window, cx)))
             // bottom leaves a strip to hold them and to drag the window by.
             .when(strip, |d| d.child(TitleBar::new()))
             .child(

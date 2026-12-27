@@ -20,6 +20,9 @@ use gpui_kit::*;
 use mothr_client::local::REJECTED;
 use mothr_core::{SshTarget, Via};
 
+mod commands;
+pub use commands::commands;
+
 /// The switcher: a button naming the computer on screen, over a list of all of them.
 ///
 /// `compact`: only the icon, for the rail and for a desktop that has no other computer yet.

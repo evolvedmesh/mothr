@@ -3,6 +3,7 @@
 
 use super::kit::*;
 use super::tokens::{self, sz};
+use super::palette;
 use super::workspace::{Seat, Workspace};
 use crate::computers::{ComputerId, Computers, ComputersEvent, LOCAL, Status};
 use crate::hub_link::Linked;
@@ -19,11 +20,16 @@ use mothr_client::local::HubClient;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod commands;
+pub use commands::{chat_icon, chat_line, chats_of};
+
 pub struct Shell {
     computers: Entity<Computers>,
     desktop: Arc<HubClient>,
     updater: Entity<Updater>,
     workspaces: HashMap<ComputerId, Entity<Workspace>>,
+    /// The command palette, while it is open.
+    palette: Option<palette::Open>,
     _subs: Vec<Subscription>,
 }
 
@@ -55,7 +61,8 @@ impl Shell {
                 }
             }),
         ];
-        let mut this = Self { computers, desktop, updater, workspaces: HashMap::new(), _subs: subs };
+        let mut this = Self { computers, desktop, updater, workspaces: HashMap::new(), palette: None, _subs: subs };
+        palette::register(&cx.entity(), window, cx);
         this.add_workspace(LOCAL.into(), local, window, cx);
         this
     }
@@ -131,9 +138,10 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.computers.read(cx).active.clone();
-        match self.workspaces.get(&active) {
+        let content = match self.workspaces.get(&active) {
             Some(ws) => ws.clone().into_any_element(),
             None => self.render_gate(&active, cx),
-        }
+        };
+        div().size_full().relative().child(content).children(self.palette.as_ref().map(palette::Open::element))
     }
 }

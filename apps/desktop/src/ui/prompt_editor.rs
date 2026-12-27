@@ -18,6 +18,8 @@ use gpui_kit::*;
 use mothr_core::AgentKind;
 use std::time::Duration;
 
+mod commands;
+
 pub enum PromptEditorEvent {
     /// The text changed.
     Changed,

@@ -19,6 +19,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use mothr_core::*;
 use std::collections::BTreeMap;
 
+mod commands;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum GroupMode {
     Smart,
