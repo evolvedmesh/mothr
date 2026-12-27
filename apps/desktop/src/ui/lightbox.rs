@@ -23,7 +23,8 @@ pub enum LightboxEvent {
 impl EventEmitter<LightboxEvent> for Lightbox {}
 
 pub struct Lightbox {
-    /// The images you can step through (the chat's, in order), and the one on screen.
+    /// The images you can step through (the chat's, in order), and the one on screen. Paths on
+    /// this computer: for another computer's pictures, the copies kept here.
     images: Vec<PathBuf>,
     index: usize,
     /// Actual size (scrolls) instead of fitting the window.
@@ -110,6 +111,7 @@ impl Render for Lightbox {
             let name = name.clone();
             move || div().text_size(sz(tokens::text::SM)).text_color(gpui_kit::white().opacity(0.7)).child(format!("Can't show {name}")).into_any_element()
         };
+        let fetching = crate::repo::is_fetching(&path);
         let picture = img(path.clone()).with_fallback(fallback);
         // Clicking the picture switches between fitting the window and actual size; clicking
         // around it closes the viewer.
@@ -122,7 +124,9 @@ impl Render for Lightbox {
                 this.toggle_size(cx);
             }))
             .map(|d| {
-                if actual {
+                if fetching {
+                    d.text_size(sz(tokens::text::SM)).text_color(ink.opacity(0.7)).child("Loading image…")
+                } else if actual {
                     d.flex_none().child(picture.flex_none())
                 } else {
                     d.max_w_full().max_h_full().flex().child(picture.max_w_full().max_h_full().object_fit(ObjectFit::ScaleDown))
@@ -221,7 +225,7 @@ impl Render for Lightbox {
                         .hover(|d| d.opacity(1.0))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| this.show(i, cx)))
-                        .child(img(p.clone()).size_full().object_fit(ObjectFit::Cover))
+                        .when(!crate::repo::is_fetching(p), |d| d.child(img(p.clone()).size_full().object_fit(ObjectFit::Cover)))
                 }))
         });
 

@@ -3019,7 +3019,9 @@ pub(super) fn image_view(path: &std::path::Path, id: String, max_w: f32, max_h: 
         .overflow_hidden()
         .cursor_pointer()
         .on_click(move |_, window, cx| window.dispatch_action(Box::new(super::lightbox::ViewImage { path: open.clone() }), cx))
-        .child(
+        .child(if crate::repo::is_fetching(path) {
+            div().p_2().text_xs().text_color(theme.muted_foreground).child("Loading image…").into_any_element()
+        } else {
             img(path.to_path_buf())
                 .max_w(sz(max_w))
                 .max_h(sz(max_h))
@@ -3027,8 +3029,9 @@ pub(super) fn image_view(path: &std::path::Path, id: String, max_w: f32, max_h: 
                 .with_fallback({
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     move || div().p_2().text_xs().child(format!("Can't preview {name}")).into_any_element()
-                }),
-        )
+                })
+                .into_any_element()
+        })
         .context_menu(move |m, _, _| menus::image_items(m, &menu, true))
 }
 
