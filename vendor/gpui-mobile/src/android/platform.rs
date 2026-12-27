@@ -42,6 +42,7 @@ use gpui::{
     WindowAppearance, WindowParams,
 };
 use gpui_wgpu::CosmicTextSystem;
+use mothr_emoji::EmojiText;
 use parking_lot::Mutex;
 use std::{
     cell::RefCell,
@@ -154,7 +155,7 @@ struct AndroidPlatformState {
     displays: DisplayList,
 
     // ── text ──────────────────────────────────────────────────────────────────
-    text_system: Arc<CosmicTextSystem>,
+    text_system: Arc<EmojiText>,
 
     // ── I/O ───────────────────────────────────────────────────────────────────
     clipboard: AndroidClipboard,
@@ -223,89 +224,9 @@ pub struct AndroidPlatform {
     appearance: Mutex<super::window::WindowAppearance>,
 }
 
-/// Check whether a TrueType/OpenType font file contains CBDT (Color Bitmap
-/// Data Table) tables — the bitmap emoji format that swash can render.
-///
-/// Returns `false` for COLR-only fonts (v0 or v1), SVG-only fonts, or if the
-/// file is too small / malformed to parse the table directory.
-fn font_has_cbdt_tables(data: &[u8]) -> bool {
-    // Minimum size: 12-byte offset table header.
-    if data.len() < 12 {
-        return false;
-    }
-    let num_tables = u16::from_be_bytes([data[4], data[5]]) as usize;
-    // Each table record is 16 bytes, starting at offset 12.
-    let table_dir_end = 12 + num_tables * 16;
-    if data.len() < table_dir_end {
-        return false;
-    }
-    for i in 0..num_tables {
-        let offset = 12 + i * 16;
-        if &data[offset..offset + 4] == b"CBDT" {
-            return true;
-        }
-    }
-    false
-}
-
-/// Load a file from the Android APK assets directory via the NDK
-/// `AAssetManager`.
-///
-/// `path` is relative to the `assets/` directory in the APK (e.g.
-/// `"fonts/NotoColorEmoji.ttf"`).
-fn load_asset_bytes(
-    asset_manager: &ndk::asset::AssetManager,
-    path: &str,
-) -> anyhow::Result<Vec<u8>> {
-    use std::ffi::CString;
-
-    let c_path = CString::new(path)?;
-
-    // Open the asset.  `AssetManager::open` returns `Option<Asset>`.
-    let mut asset = asset_manager
-        .open(&c_path)
-        .ok_or_else(|| anyhow::anyhow!("asset not found: {path}"))?;
-
-    // Read straight into one buffer of the asset's size: the emoji font is
-    // ~10 MB, and mapping it first and copying would hold it twice.
-    let mut bytes = Vec::with_capacity(asset.length());
-    std::io::Read::read_to_end(&mut asset, &mut bytes)
-        .map_err(|e| anyhow::anyhow!("failed to read asset {path}: {e}"))?;
-
-    Ok(bytes)
-}
-
-/// The bundled CBDT emoji font, relative to the APK's `assets/` directory.
-const BUNDLED_EMOJI_FONT: &str = "fonts/NotoColorEmoji.ttf";
-
-/// The text system still waiting for the bundled emoji font. On the host-driven
-/// path the platform can start before `set_host_activity` has provided an
-/// AssetManager; the font is then loaded when it does.
-static EMOJI_FONT_PENDING: std::sync::Mutex<Option<Arc<CosmicTextSystem>>> =
-    std::sync::Mutex::new(None);
-
-/// Load the bundled emoji font into a text system that started without an
-/// AssetManager. Called by `set_host_activity` once it has one.
-pub(crate) fn load_deferred_emoji_font() {
-    let Some(text_system) = EMOJI_FONT_PENDING.lock().expect("poisoned").take() else {
-        return;
-    };
-    match crate::android::jni::with_asset_manager(|assets| {
-        load_asset_bytes(assets, BUNDLED_EMOJI_FONT)
-    }) {
-        Some(Ok(bytes)) => {
-            log::info!(
-                "loaded bundled CBDT emoji font from assets ({} bytes)",
-                bytes.len()
-            );
-            if let Err(e) = text_system.add_fonts(vec![std::borrow::Cow::Owned(bytes)]) {
-                log::warn!("failed to add bundled emoji font: {e:#}");
-            }
-        }
-        Some(Err(e)) => log::warn!("failed to load bundled emoji font from assets: {e:#}"),
-        None => log::warn!("no AssetManager available — cannot load bundled emoji font"),
-    }
-}
+/// Android's emoji font: bitmaps until Android 12, and since then vector drawings (COLRv1),
+/// which `CosmicTextSystem` can't draw and [`EmojiText`] does.
+const EMOJI_FONT: &str = "/system/fonts/NotoColorEmoji.ttf";
 
 impl AndroidPlatform {
     // ── constructors ─────────────────────────────────────────────────────────
@@ -333,6 +254,7 @@ impl AndroidPlatform {
         };
 
         let text_system = Arc::new(CosmicTextSystem::new("Roboto"));
+        let mut emoji = None;
 
         // Load Android system fonts so GPUI's fallback chain can resolve.
         // GPUI tries ".SystemUIFont" → ".ZedMono" → … → "Noto Sans" → "DejaVu Sans" → "Arial".
@@ -369,11 +291,7 @@ impl AndroidPlatform {
                 "/system/fonts/NotoSansTelugu-VF.ttf",
                 "/system/fonts/NotoSansHebrew-Regular.ttf",
                 "/system/fonts/NotoSansThai-Regular.ttf",
-                // Emoji fonts — loaded so glyphs like 🦀 ✅ ❤️ render.
-                // NOTE: On Android 13+ (API 33+) the system NotoColorEmoji.ttf
-                // uses COLR v1 color outlines which swash cannot render.  We
-                // detect this below and load a bundled CBDT-based fallback
-                // instead.  The flag font is still useful regardless.
+                // The flags, which are not in `EMOJI_FONT` since Android 13.
                 "/system/fonts/NotoColorEmojiFlags.ttf",
                 // Serif (fallback)
                 "/system/fonts/NotoSerif-Regular.ttf",
@@ -392,65 +310,14 @@ impl AndroidPlatform {
                 }
             }
 
-            // ── Emoji font: prefer CBDT (bitmap) over COLR v1 ───────────
-            //
-            // swash can render CBDT/CBLC bitmap emoji and COLR v0 colour
-            // outlines, but NOT COLR v1 (used by Android 13+ / API 33+).
-            // If the system font lacks CBDT tables we load a bundled
-            // CBDT-based NotoColorEmoji from the APK assets instead.
-            let system_emoji_path = "/system/fonts/NotoColorEmoji.ttf";
-            let mut emoji_loaded = false;
-
-            if let Ok(system_emoji_bytes) = std::fs::read(system_emoji_path) {
-                if font_has_cbdt_tables(&system_emoji_bytes) {
-                    log::info!(
-                        "system emoji font has CBDT tables — using it ({} bytes)",
-                        system_emoji_bytes.len()
-                    );
-                    font_data.push(std::borrow::Cow::Owned(system_emoji_bytes));
-                    emoji_loaded = true;
-                } else {
-                    log::info!(
-                        "system emoji font is COLR v1 (no CBDT) — will try bundled fallback"
-                    );
+            match std::fs::read(EMOJI_FONT) {
+                Ok(bytes) => {
+                    // Kept for as long as the process runs, as the text system is; both use it.
+                    let bytes: &'static [u8] = Box::leak(bytes.into_boxed_slice());
+                    font_data.push(std::borrow::Cow::Borrowed(bytes));
+                    emoji = Some(bytes);
                 }
-            }
-
-            let mut emoji_deferred = false;
-            if !emoji_loaded {
-                // Try loading the bundled CBDT NotoColorEmoji from APK assets.
-                // The lock is held across the check, so a concurrent
-                // `set_host_activity` either provides the AssetManager first or
-                // finds the text system pending afterwards.
-                let mut pending = EMOJI_FONT_PENDING.lock().expect("poisoned");
-                if let Some(result) = crate::android::jni::with_asset_manager(|assets| {
-                    load_asset_bytes(assets, BUNDLED_EMOJI_FONT)
-                }) {
-                    match result {
-                        Ok(bytes) => {
-                            log::info!(
-                                "loaded bundled CBDT emoji font from assets ({} bytes)",
-                                bytes.len()
-                            );
-                            font_data.push(std::borrow::Cow::Owned(bytes));
-                            emoji_loaded = true;
-                        }
-                        Err(e) => {
-                            log::warn!("failed to load bundled emoji font from assets: {e:#}");
-                        }
-                    }
-                } else {
-                    log::warn!(
-                        "no AssetManager yet — the bundled emoji font loads once \
-                         set_host_activity provides one"
-                    );
-                    *pending = Some(Arc::clone(&text_system));
-                    emoji_deferred = true;
-                }
-            }
-
-            if !emoji_loaded && !emoji_deferred {
-                log::warn!("no compatible emoji font loaded — emoji glyphs may not render");
+                Err(e) => log::warn!("no emoji font, emoji may not show: {EMOJI_FONT}: {e}"),
             }
 
             if !font_data.is_empty() {
@@ -461,6 +328,8 @@ impl AndroidPlatform {
                 log::warn!("no system fonts found in /system/fonts/");
             }
         }
+
+        let text_system = Arc::new(EmojiText::new(text_system, emoji));
 
         let displays = if headless {
             // Provide a synthetic 1080×1920 display for headless builds.
@@ -513,7 +382,7 @@ impl AndroidPlatform {
     // ── text system ───────────────────────────────────────────────────────────
 
     /// Returns the text system.
-    pub fn text_system(&self) -> Arc<CosmicTextSystem> {
+    pub fn text_system(&self) -> Arc<EmojiText> {
         self.state.lock().text_system.clone()
     }
 

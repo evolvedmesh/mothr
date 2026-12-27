@@ -1,5 +1,6 @@
-//! The icons the web app carries. Everywhere else the whole catalog is embedded; on the web
-//! gpui-kit would fetch each icon from a public CDN, so the page brings the ones it draws.
+//! The icons the web and phone apps carry: the ones they draw. The desktop embeds the whole
+//! catalog, which a phone needn't download, and which gpui-kit would fetch icon by icon from a
+//! public CDN on the web.
 //!
 //! Written by a test, which also fails when the list falls behind:
 //! `MOTHR_UPDATE_ICONS=1 cargo test -p mothr-ui icons`

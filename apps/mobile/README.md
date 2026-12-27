@@ -145,5 +145,13 @@ Pairings made in the Compose app (Mothr 0.6 and earlier) carry over on the first
 
 ## Fonts
 
-Geist and Geist Mono come with `mothr-ui`. Android doesn't let GPUI use its color emoji font, so
-the app brings Noto Color Emoji (SIL OFL, `crates/mothr-mobile/assets/fonts`).
+Geist and Geist Mono come with `mothr-ui`. Emoji are the phone's own: bitmaps until Android 12,
+vector drawings (COLRv1) since then, which GPUI can't draw and `crates/mothr-emoji` does.
+
+## Size
+
+People update by downloading the whole APK, so keep an eye on it (15 MB for arm64). What keeps it
+small: the `phone` profile in the root `Cargo.toml` (built for size, except for what draws and lays
+out text), the library compressed in the APK (`useLegacyPackaging`), only the icons the app draws
+(`crates/mothr-ui/src/web_icons.rs`), and no emoji font of its own. To see what is in one:
+`unzip -v androidApp/build/outputs/apk/release/androidApp-release.apk | sort -k3 -nr | head`.

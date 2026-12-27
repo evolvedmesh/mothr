@@ -82,6 +82,8 @@ android_logger = "0.15"
 # wgpu renderer (Vulkan backend on Android)
 # Android uses Cosmic Text and system fonts; font-kit pulls in desktop Fontconfig.
 gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.12" }
+# Draws the emoji of Android 13 and later.
+mothr-emoji = { path = "../../crates/mothr-emoji" }
 
 # TalkBack: exposes GPUI's AccessKit tree (accesskit 0.24, as gpui-pre).
 accesskit_android = "0.7.5"

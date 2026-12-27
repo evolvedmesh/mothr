@@ -442,7 +442,7 @@ jobs:
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
           echo "MOTHR_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
 
-      # Release build: R8 minify + resource shrinking, Rust library built with --release. Only
+      # Release build: R8 minify + resource shrinking, Rust library built with the phone profile. Only
       # arm64-v8a, which covers practically every real phone. versionCode is the build time in
       # minutes: phones only update to a higher one, and stable and nightly builds come from
       # different workflows, so a run number wouldn't keep growing across both.

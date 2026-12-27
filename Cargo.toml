@@ -85,6 +85,57 @@ opt-level = 1
 lto = false
 codegen-units = 16
 
+# The phone app, which updates itself by downloading the whole APK: small, except for what every
+# frame and every letter goes through. Unwinding stays: a panic in a connection must not end the app.
+[profile.phone]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+[profile.phone.package.gpui-pre]
+opt-level = 3
+[profile.phone.package.gpui-pre-wgpu]
+opt-level = 3
+[profile.phone.package.gpui-pre-sum-tree]
+opt-level = 3
+[profile.phone.package.taffy]
+opt-level = 3
+[profile.phone.package.cosmic-text]
+opt-level = 3
+[profile.phone.package.harfrust]
+opt-level = 3
+[profile.phone.package.skrifa]
+opt-level = 3
+[profile.phone.package.read-fonts]
+opt-level = 3
+[profile.phone.package.swash]
+opt-level = 3
+[profile.phone.package.zeno]
+opt-level = 3
+[profile.phone.package.tiny-skia]
+opt-level = 3
+[profile.phone.package.tiny-skia-path]
+opt-level = 3
+[profile.phone.package.wgpu-core]
+opt-level = 3
+[profile.phone.package.wgpu-hal]
+opt-level = 3
+[profile.phone.package.png]
+opt-level = 3
+[profile.phone.package.fdeflate]
+opt-level = 3
+[profile.phone.package.miniz_oxide]
+opt-level = 3
+[profile.phone.package.zune-jpeg]
+opt-level = 3
+[profile.phone.package.ring]
+opt-level = 3
+[profile.phone.package.syntect]
+opt-level = 3
+[profile.phone.package.fancy-regex]
+opt-level = 3
+[profile.phone.package.regex-automata]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
