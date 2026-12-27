@@ -19,7 +19,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use mothr_client::{Attention, ConnectionState};
 use mothr_core::*;
-use mothr_ui::chats::{self, Subagents};
+use mothr_ui::chats::{self, Backing, Subagents};
 use mothr_ui::kit::*;
 use mothr_ui::menus::copy_text;
 use mothr_ui::tokens::{self, Palette, sz};
@@ -198,7 +198,7 @@ impl ChatsPage {
         let subs = subagents(store, id);
         let hub = self.hub.clone();
         Some(
-            chats::row(&m, subs, false, cx)
+            chats::row(&m, subs, Backing::Own, cx)
                 .on_click(move |_, window, cx| shell::open_only(Route::Chat(id), window, cx))
                 .context_menu(move |menu, _, cx| chat_menu(menu, &hub, id, cx))
                 .into_any_element(),

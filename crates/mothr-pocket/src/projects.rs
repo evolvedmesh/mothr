@@ -219,7 +219,7 @@ impl Render for ProjectPage {
             let mut rows = vec![];
             for s in chats.iter().take(20) {
                 let id = s.meta.id;
-                rows.push(mothr_ui::chats::row(&s.meta, crate::chats::subagents(store, id), false, cx).on_click(move |_, window, cx| shell::open(Route::Chat(id), window, cx)).into_any_element());
+                rows.push(mothr_ui::chats::row(&s.meta, crate::chats::subagents(store, id), mothr_ui::chats::Backing::Own, cx).on_click(move |_, window, cx| shell::open(Route::Chat(id), window, cx)).into_any_element());
             }
             body = body
                 .child(div().px(sz(14.)).pt(sz(6.)).child(group(
