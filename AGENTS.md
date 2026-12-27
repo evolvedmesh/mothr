@@ -105,7 +105,7 @@ crates/
                     endpoint for the desktop; door.rs (joining without a link: /api/hello,
                     /api/join, tailnet same-owner trust) and nearby.rs (mDNS + tailnet discovery)
   mothr-client      remote-API client: client.rs + model.rs (the phone and web app's `Client` and its
-                    `Store`), attention.rs (what needs the user), pairing.rs, update.rs;
+                    `Store`), attention.rs (what needs the user), pairing.rs;
                     local.rs, ssh.rs = the desktop's link to its hubs
   mothr-mobile      the phone app's native library (`libmothr.so`): bridge.rs (UniFFI: what the shell in
                     apps/mobile does for the app and tells it), device.rs (mothr-pocket's Platform over
@@ -129,7 +129,7 @@ crates/
                     capture/window libraries and are on only in the app, never in mothr-hubd
   mothr-update      updates: newest GitHub release, SHA256SUMS-checked downloads, the Linux,
                     Windows and macOS install layouts (install.rs); used by the desktop app
-                    and mothr-client
+                    (all of it), mothr-mobile (the APK) and mothr-client (the hub for another computer)
 mothr-design/       Mothr's own design system written in its Design DSL (system.json)
 install.sh          the public Linux and macOS installer (raw.githubusercontent.com/…/main/install.sh);
                     keep it to bash 3.2 and BSD tools (macOS's)

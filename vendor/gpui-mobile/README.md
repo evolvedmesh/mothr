@@ -12,6 +12,9 @@ Why it is here instead of a git dependency:
   media session, deep links, …) and the component gallery are left out, along with the permissions
   and Java they bring.
 
+`create_renderer` (`src/android/window.rs`) tries Vulkan and then OpenGL ES, never both at once: on
+a phone without a usable Vulkan driver, upstream can't open its window.
+
 The Java half (`dev.gpui.mobile.*`) is in `apps/mobile/androidApp/src/main/java`; its class and
 method names are looked up from here over JNI, so change both together.
 

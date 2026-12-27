@@ -35,6 +35,7 @@ pub struct Prefs {
     pub compact_chats: bool,
     pub show_thinking: bool,
     pub run_in_background: bool,
+    /// Download new versions of the app before they are asked for. Off, they are only offered.
     pub auto_update: bool,
     /// What the next new chat starts with.
     pub last_agent: Option<AgentKind>,
@@ -57,7 +58,7 @@ impl Default for Prefs {
             compact_chats: true,
             show_thinking: false,
             run_in_background: true,
-            auto_update: true,
+            auto_update: false,
             last_agent: None,
             last_mode: BTreeMap::new(),
             last_project: None,

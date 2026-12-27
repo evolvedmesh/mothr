@@ -54,6 +54,8 @@ pub struct Update {
     pub version: String,
     pub notes: String,
     pub size: u64,
+    /// It is on the device already, checked.
+    pub downloaded: bool,
 }
 
 pub trait Platform: 'static {
@@ -114,7 +116,11 @@ pub trait Platform: 'static {
     fn check_update(&self) -> Option<Reply<Result<Option<Update>, String>>> {
         None
     }
-    /// Download it and hand it to the system's installer.
+    /// Download it, and check it against the release's checksums.
+    fn download_update(&self, _: &Update) -> Reply<Result<(), String>> {
+        oneshot::channel().1
+    }
+    /// Hand it to the system's installer. No answer: the user turned it down.
     fn install_update(&self, _: &Update) -> Reply<Result<(), String>> {
         oneshot::channel().1
     }

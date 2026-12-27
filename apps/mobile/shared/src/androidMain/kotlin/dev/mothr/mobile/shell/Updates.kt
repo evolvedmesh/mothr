@@ -14,6 +14,7 @@ import dev.mothr.bridge.InstallOutcome
 import dev.mothr.bridge.Updater
 import java.io.File
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -42,22 +43,43 @@ internal class AndroidUpdater(private val app: Context) : Updater {
             if (!app.packageManager.canRequestPackageInstalls()) return InstallOutcome.Cancelled
         }
         return try {
-            outcomes.clear()
-            commit(File(apk))
-            outcomes.poll(10, TimeUnit.MINUTES) ?: InstallOutcome.Cancelled
+            // One that was left without an answer: this one takes its place.
+            abandonOthers()
+            val installer = app.packageManager.packageInstaller
+            val id = installer.createSession(params())
+            val outcome = ArrayBlockingQueue<InstallOutcome>(1)
+            waiting[id] = outcome
+            try {
+                commit(id, File(apk))
+                outcome.poll(10, TimeUnit.MINUTES) ?: InstallOutcome.Cancelled
+            } finally {
+                waiting.remove(id)
+            }
         } catch (e: Exception) {
             InstallOutcome.Failed(e.message ?: "Couldn't install the update")
         }
     }
 
-    private fun commit(apk: File) {
+    private fun abandonOthers() {
         val installer = app.packageManager.packageInstaller
-        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+        for (session in installer.mySessions) {
+            try {
+                installer.abandonSession(session.sessionId)
+            } catch (_: SecurityException) {
+                // It ended in the meantime.
+            }
+            waiting[session.sessionId]?.offer(InstallOutcome.Cancelled)
+        }
+    }
+
+    private fun params() =
+        PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(app.packageName)
             if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
         }
-        val id = installer.createSession(params)
-        installer.openSession(id).use { session ->
+
+    private fun commit(id: Int, apk: File) {
+        app.packageManager.packageInstaller.openSession(id).use { session ->
             apk.inputStream().use { input ->
                 session.openWrite("mothr.apk", 0, apk.length()).use { out ->
                     input.copyTo(out)
@@ -72,8 +94,8 @@ internal class AndroidUpdater(private val app: Context) : Updater {
     }
 
     companion object {
-        /** From [UpdateReceiver] to the [install] that waits. */
-        val outcomes = ArrayBlockingQueue<InstallOutcome>(1)
+        /** From [UpdateReceiver] to the [install] that waits, by the installer's session. */
+        val waiting = ConcurrentHashMap<Int, ArrayBlockingQueue<InstallOutcome>>()
     }
 }
 
@@ -90,7 +112,7 @@ class UpdateReceiver : BroadcastReceiver() {
             PackageInstaller.STATUS_FAILURE_ABORTED -> InstallOutcome.Cancelled
             else -> InstallOutcome.Failed(intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "Couldn't install the update")
         }
-        AndroidUpdater.outcomes.offer(outcome)
+        AndroidUpdater.waiting[intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)]?.offer(outcome)
     }
 
     internal companion object {
