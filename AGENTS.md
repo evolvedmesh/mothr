@@ -99,11 +99,14 @@ crates/
   mothr-webview     one page in a window of its own (wry + tao), behind the `window` feature
   mothr-screen      screen sharing, Mothr's own: host.rs (in the hub, /api/screen/*) starts a stream
                     process per viewer, the app's `mothr --screen-serve` (serve.rs: capture.rs,
-                    wlr.rs, portal.rs → yuv.rs → codec.rs H.264 → net.rs QUIC, proto.rs; inject.rs
-                    input); view.rs is the viewer window (`mothr --screen-view`, desktop
-                    `screen.rs`), drawn by render.rs (wgpu, YUV → RGB in a shader); display.rs
-                    makes virtual displays. codec.rs encodes and decodes on the GPU through
-                    media.rs, which loads `mothr-media` at run time (native/: media.c over a small
+                    wlr.rs, portal.rs → yuv.rs → codec.rs H.264 → net.rs QUIC, proto.rs; flight.rs
+                    decides how many frames may be on their way; inject.rs input, wlkeys.rs the
+                    wlroots keyboard); view.rs is the viewer window (`mothr --screen-view`, desktop
+                    `screen.rs`), drawn by render.rs (wgpu, YUV → RGB in a shader), with the
+                    control panel over it (panel.rs), who has the keyboard (hold.rs: Esc five
+                    times lets go) and the system's shortcuts (grab.rs); display.rs makes
+                    virtual displays. codec.rs encodes and decodes on the GPU through media.rs,
+                    which loads `mothr-media` at run time (native/: media.c over a small
                     LGPL FFmpeg, built by native/build.sh, shipped next to `mothr` by build.yml);
                     OpenH264 is only the fallback. Features: `capture` and `viewer` link
                     capture/window libraries and are on only in the app, never in mothr-hubd

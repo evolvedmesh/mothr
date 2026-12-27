@@ -6,7 +6,8 @@
 //! video on it, frame after frame: a [`FrameHeader`] and the frame's H.264 (Annex B). Frames are
 //! written only as fast as the viewer reads them, so a slow link drops captured frames at the
 //! host instead of queueing them: the viewer acknowledges each frame ([`ToHost::Shown`]) and the
-//! host keeps only a few unacknowledged, so latency stays bounded.
+//! host keeps only as many unacknowledged as the link's round trip needs (flight.rs), so latency
+//! stays bounded.
 
 use anyhow::{Context as _, bail};
 use serde::{Deserialize, Serialize};
@@ -37,8 +38,8 @@ pub enum ToHost {
     Input(Input),
     /// A frame was lost or the decoder is lost: send a full frame next.
     Keyframe,
-    /// The frame captured at `captured_us` was decoded (or dropped): the host keeps only a few
-    /// frames in flight, so a slow link drops pictures instead of falling behind.
+    /// The frame captured at `captured_us` was decoded (or dropped): the host keeps only
+    /// what the link needs in flight, so a slow link drops pictures instead of falling behind.
     Shown { captured_us: u64 },
 }
 
@@ -46,8 +47,17 @@ pub enum ToHost {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ToViewer {
-    /// Streaming: the size of the frames to come.
-    Welcome { width: u32, height: u32, name: String },
+    /// Streaming: the size of the frames to come. `problem` says what the host can't take from
+    /// the viewer (the keyboard, say); with `watch_only`, neither mouse nor keyboard.
+    Welcome {
+        width: u32,
+        height: u32,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        problem: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        watch_only: bool,
+    },
     Refused { why: String },
     /// Streaming stopped, and why.
     Ended { why: String },
@@ -154,6 +164,12 @@ pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R, buf: &mut Vec<u8>) -> a
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_hosts_welcome_still_reads() {
+        let w: ToViewer = serde_json::from_str(r#"{"t":"welcome","width":1,"height":2,"name":"box"}"#).unwrap();
+        assert_eq!(w, ToViewer::Welcome { width: 1, height: 2, name: "box".into(), problem: None, watch_only: false });
+    }
 
     #[test]
     fn frame_headers_round_trip() {

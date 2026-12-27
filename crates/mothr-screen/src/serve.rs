@@ -8,6 +8,7 @@
 
 use crate::capture::{self, Backend, Source};
 use crate::codec::Video;
+use crate::flight::Flight;
 use crate::inject::Injector;
 use crate::net::{self, Identity};
 use crate::proto::{self, FrameHeader, Hello, Input, ToHost, ToViewer};
@@ -106,24 +107,35 @@ async fn stream(args: &ServeArgs, conn: &quinn::Connection, ctl_send: &mut quinn
     let area = source.area();
     let video = Video::new(max, fps, args.bitrate_kbps.saturating_mul(1000));
     let (w, h) = video.size_for(area.width.max(1), area.height.max(1));
-    proto::send(ctl_send, &ToViewer::Welcome { width: w, height: h, name: args.host_name.clone() }).await?;
+    let problem = match &injector {
+        Some(i) => i.problem(),
+        None => Some(if cfg!(target_os = "macos") { "Allow Mothr under Accessibility in its Privacy & Security settings to control it." } else { "It takes no mouse or keyboard from other programs." }.to_string()),
+    };
+    proto::send(ctl_send, &ToViewer::Welcome { width: w, height: h, name: args.host_name.clone(), problem, watch_only: injector.is_none() }).await?;
 
+    let source: Box<dyn Source> = Box::new(capture::Ahead::new(source)?);
     let stop = Arc::new(AtomicBool::new(false));
     let want_key = Arc::new(AtomicBool::new(false));
-    let flight = Arc::new(Flight::default());
+    let flight = Arc::new(Flight::new(fps));
+    let started = Instant::now();
     // Capacity 1: the next frame is encoded only once the last one was taken for sending.
     let (frames_tx, mut frames_rx) = tokio::sync::mpsc::channel::<(FrameHeader, Vec<u8>)>(1);
     let encoder = {
         let (stop, want_key, flight) = (stop.clone(), want_key.clone(), flight.clone());
-        std::thread::Builder::new().name("mothr-encode".into()).spawn(move || encode_loop(source, video, frames_tx, stop, want_key, flight))?
+        std::thread::Builder::new().name("mothr-encode".into()).spawn(move || encode_loop(source, video, frames_tx, stop, want_key, flight, started))?
     };
     let (input_tx, input_rx) = std::sync::mpsc::channel::<Option<Input>>();
     let injector_thread = std::thread::Builder::new().name("mothr-input".into()).spawn(move || {
         let Some(mut injector) = injector else { return };
+        let mut failed = false;
         while let Ok(msg) = input_rx.recv() {
             match msg {
                 Some(input) => {
                     if let Err(e) = injector.play(&input) {
+                        // Once where it's seen: the rest fail alike.
+                        if !std::mem::replace(&mut failed, true) {
+                            tracing::warn!("screen: the viewer's input didn't get through: {e:#}");
+                        }
                         tracing::debug!("screen: {e:#}");
                     }
                 }
@@ -148,7 +160,7 @@ async fn stream(args: &ServeArgs, conn: &quinn::Connection, ctl_send: &mut quinn
                     let _ = input_tx.send(Some(input));
                 }
                 Some(ToHost::Keyframe) => want_key.store(true, Ordering::Relaxed),
-                Some(ToHost::Shown { captured_us }) => flight.shown(captured_us),
+                Some(ToHost::Shown { captured_us }) => flight.shown(captured_us, started.elapsed()),
                 Some(ToHost::Hello(_)) => {}
                 None => return anyhow::Ok(()),
             }
@@ -193,84 +205,80 @@ async fn open(backend: Backend, display: Option<&str>, fps: u32) -> anyhow::Resu
     .await?
 }
 
-/// Frames sent and not yet acknowledged by the viewer.
-#[derive(Default)]
-struct Flight(std::sync::Mutex<std::collections::VecDeque<u64>>);
+/// Once the screen stops changing, its last picture is sent again and again for a while, each
+/// time better: the last frame of a scroll had one frame's share of the bitrate, and it's the one
+/// that stays on screen to be read. This long after the frame before it…
+const REFINE_EVERY: Duration = Duration::from_millis(100);
+/// …this many times…
+const REFINE_TIMES: u32 = 20;
+/// …or until this many in a row were next to nothing (bytes): there's nothing left to improve.
+const REFINED: (u32, usize) = (3, 1500);
 
-/// At most this many frames on their way: about 50 ms at 60 frames a second.
-const MAX_IN_FLIGHT: usize = 3;
-
-impl Flight {
-    fn sent(&self, captured_us: u64) {
-        if let Ok(mut q) = self.0.lock() {
-            q.push_back(captured_us);
-        }
-    }
-
-    fn shown(&self, captured_us: u64) {
-        if let Ok(mut q) = self.0.lock() {
-            while q.front().is_some_and(|&c| c <= captured_us) {
-                q.pop_front();
-            }
-        }
-    }
-
-    fn full(&self) -> bool {
-        self.0.lock().map(|q| q.len() >= MAX_IN_FLIGHT).unwrap_or(false)
-    }
-}
-
-fn encode_loop(mut source: Box<dyn Source>, mut video: Video, out: tokio::sync::mpsc::Sender<(FrameHeader, Vec<u8>)>, stop: Arc<AtomicBool>, want_key: Arc<AtomicBool>, flight: Arc<Flight>) -> anyhow::Result<()> {
-    let started = Instant::now();
+fn encode_loop(mut source: Box<dyn Source>, mut video: Video, out: tokio::sync::mpsc::Sender<(FrameHeader, Vec<u8>)>, stop: Arc<AtomicBool>, want_key: Arc<AtomicBool>, flight: Arc<Flight>, started: Instant) -> anyhow::Result<()> {
     let mut last: Option<capture::Frame> = None;
-    // Pictures dropped because the last frame was still being sent, in this half second.
-    let (mut window, mut dropped, mut sent) = (Instant::now(), 0u32, 0u32);
+    let mut window = Instant::now();
+    // Frames sent in this half second.
+    let mut sent = 0u32;
+    // When the last frame went out, and how many times it has been refined since.
+    let (mut sent_at, mut refined, mut small) = (Instant::now(), REFINE_TIMES, 0);
+    // The newest picture was dropped: it still has to be sent if nothing newer comes.
+    let mut owed = false;
     let mut logged = false;
     while !stop.load(Ordering::Relaxed) {
         if window.elapsed() >= Duration::from_millis(500) {
-            // More than one in ten dropped: the link is the limit. None: try for more.
-            if sent + dropped > 0 {
-                video.adapt(dropped * 10 > sent + dropped);
+            let congested = flight.congested(started.elapsed());
+            if sent > 0 || congested {
+                video.adapt(congested);
             }
-            (window, dropped, sent) = (Instant::now(), 0, 0);
+            (window, sent) = (Instant::now(), 0);
         }
         let keyframe = want_key.load(Ordering::Relaxed);
-        let fresh = source.next(Duration::from_millis(100))?;
-        let frame = match fresh {
-            // Nothing changed on screen: nothing to send.
-            Some(f) if !keyframe && last.as_ref().is_some_and(|l| l.width == f.width && l.height == f.height && l.data == f.data) => continue,
-            Some(f) => {
-                last = Some(f);
-                last.as_ref()
-            }
-            // A viewer that joined or lost a frame gets the last picture again, in full.
-            None if keyframe => last.as_ref(),
-            None => None,
-        };
-        let Some(frame) = frame else { continue };
+        let due = (refined < REFINE_TIMES).then(|| REFINE_EVERY.saturating_sub(sent_at.elapsed()));
+        let wait = if owed { Duration::from_millis(4) } else { due.unwrap_or(Duration::MAX).clamp(Duration::from_millis(1), Duration::from_millis(100)) };
+        let fresh = source.next(wait)?.filter(|f| !last.as_ref().is_some_and(|l| l.width == f.width && l.height == f.height && l.data == f.data));
+        let changed = fresh.is_some();
+        if changed {
+            last = fresh;
+        }
+        // Nothing changed: a viewer that joined or lost a frame gets the last picture again, in
+        // full, and one that just stopped moving gets it better.
+        let refine = !changed && !owed && !keyframe;
+        if refine && (refined >= REFINE_TIMES || sent_at.elapsed() < REFINE_EVERY) {
+            continue;
+        }
+        let Some(frame) = last.as_ref() else { continue };
         // Encode only when the link has room: a captured picture waiting is dropped instead.
-        if flight.full() {
-            dropped += 1;
+        if flight.full(started.elapsed()) {
+            owed |= changed;
             continue;
         }
         let Ok(permit) = out.try_reserve() else {
             if out.is_closed() {
                 break;
             }
-            dropped += 1;
+            owed |= changed;
             continue;
         };
         if want_key.swap(false, Ordering::Relaxed) {
             video.keyframe();
         }
         let captured_us = started.elapsed().as_micros() as u64;
+        let frames = if refine { video.refine(frame, captured_us, sent_at.elapsed())? } else { video.encode(frame, captured_us)? };
+        if refine {
+            let size: usize = frames.iter().map(|f| f.data.len()).sum();
+            small = if size < REFINED.1 { small + 1 } else { 0 };
+            refined = if small >= REFINED.0 { REFINE_TIMES } else { refined + 1 };
+        } else {
+            (refined, small) = (0, 0);
+        }
+        (sent_at, owed) = (Instant::now(), false);
         let mut permit = Some(permit);
-        for f in video.encode(frame, captured_us)? {
+        for f in frames {
             // Usually one frame for one picture; a GPU encoder may hand one over a picture late.
             let Some(p) = permit.take().or_else(|| out.try_reserve().ok()) else { break };
             sent += 1;
             let header = FrameHeader { keyframe: f.keyframe, width: f.width, height: f.height, captured_us: f.captured_us, len: f.data.len() as u32 };
-            flight.sent(header.captured_us);
+            flight.sent(header.captured_us, started.elapsed());
             p.send((header, f.data));
         }
         if !logged {

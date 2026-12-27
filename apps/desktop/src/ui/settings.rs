@@ -104,7 +104,7 @@ impl SettingsView {
                         h_flex()
                             .gap_4()
                             .items_center()
-                            .child(line("Open streams full screen", "Off, a stream opens in a window. Ctrl+Alt+Shift+F switches, Ctrl+Alt+Shift+Q closes it."))
+                            .child(line("Open streams full screen", "Off, a stream opens in a window. Ctrl+Alt+Shift+F switches, Ctrl+Alt+Shift+Q closes it. Esc five times gives the keyboard back to this computer."))
                             .child(Switch::new("screen-fullscreen").checked(screen.fullscreen).on_change(cx.listener(|this, v: &bool, _, cx| {
                                 let v = *v;
                                 this.update(cx, |s| s.screen.fullscreen = v)

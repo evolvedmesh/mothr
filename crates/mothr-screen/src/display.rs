@@ -2,7 +2,8 @@
 //! exists only while someone watches. The stream process makes it before it captures
 //! ([`up`]) and removes it when the viewer leaves ([`down`]). What can make an output:
 //!
-//! - Hyprland: `hyprctl output create headless`.
+//! - Hyprland: `hyprctl output create headless`, sized through `keyword` or, with a Lua config,
+//!   `eval`.
 //! - sway (and other wlroots compositors with its IPC): `swaymsg create_output`.
 //!
 //! GNOME, KDE, X11, Windows and macOS have no way for another program to add an output, so there
@@ -105,8 +106,15 @@ pub fn up(dir: &Path, width: u32, height: u32, fps: u32) -> anyhow::Result<Strin
     let (width, height, fps) = (width.clamp(640, 7680), height.clamp(360, 4320), fps.clamp(24, 240));
     let output = match c {
         Compositor::Hyprland => {
+            // One whose state file is gone (nothing else has this name).
+            let _ = run("hyprctl", &["output", "remove", OUTPUT]);
             run("hyprctl", &["output", "create", "headless", OUTPUT])?;
-            run("hyprctl", &["keyword", "monitor", &format!("{OUTPUT},{width}x{height}@{fps},auto,1")])?;
+            // `keyword` with a hyprland.conf; a hyprland.lua takes only `eval`.
+            let sized = run("hyprctl", &["keyword", "monitor", &format!("{OUTPUT},{width}x{height}@{fps},auto,1")]).or_else(|_| run("hyprctl", &["eval", &hyprland_lua(width, height, fps)]));
+            if let Err(e) = sized {
+                let _ = run("hyprctl", &["output", "remove", OUTPUT]);
+                return Err(e);
+            }
             OUTPUT.to_string()
         }
         Compositor::Sway => {
@@ -114,13 +122,21 @@ pub fn up(dir: &Path, width: u32, height: u32, fps: u32) -> anyhow::Result<Strin
             run("swaymsg", &["create_output"])?;
             let after = outputs(c)?;
             let made = after.into_iter().find(|o| !before.contains(o)).context("sway made no new output")?;
-            run("swaymsg", &["output", &made, "mode", &format!("{width}x{height}@{fps}Hz")])?;
+            if let Err(e) = run("swaymsg", &["output", &made, "mode", &format!("{width}x{height}@{fps}Hz")]) {
+                let _ = run("swaymsg", &["output", &made, "unplug"]);
+                return Err(e);
+            }
             made
         }
     };
     std::fs::create_dir_all(dir)?;
     std::fs::write(dir.join(STATE_FILE), serde_json::to_vec(&Made { compositor: c, output: output.clone() })?)?;
     Ok(output)
+}
+
+/// Hyprland's Lua for the output's size and rate.
+fn hyprland_lua(width: u32, height: u32, fps: u32) -> String {
+    format!(r#"hl.monitor({{ output = "{OUTPUT}", mode = "{width}x{height}@{fps}", position = "auto", scale = 1 }})"#)
 }
 
 /// Remove the output `up` made (after a stream).
@@ -159,6 +175,11 @@ mod tests {
         assert_eq!(parse_outputs(sway).unwrap(), ["eDP-1", "HEADLESS-1"]);
         let hypr = r#"[{"id":0,"name":"DP-1"},{"id":1,"name":"DP-2"}]"#;
         assert_eq!(parse_outputs(hypr).unwrap(), ["DP-1", "DP-2"]);
+    }
+
+    #[test]
+    fn hyprlands_lua_sets_the_mode() {
+        assert_eq!(hyprland_lua(2560, 1440, 120), r#"hl.monitor({ output = "MOTHR-SCREEN", mode = "2560x1440@120", position = "auto", scale = 1 })"#);
     }
 
     #[test]

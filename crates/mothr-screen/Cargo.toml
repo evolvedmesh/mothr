@@ -12,9 +12,9 @@ stream = ["dep:openh264", "dep:openh264-sys2", "dep:fast_image_resize", "dep:qui
 # The host's stream: capture, encoding, input. It links the system's capture libraries
 # (PipeWire, libgbm, xkbcommon on Linux), so it runs in the desktop app (`mothr --screen-serve`)
 # and the hub, which a server may run without any of them, has it off.
-capture = ["stream", "dep:xcap", "dep:enigo", "dep:ashpd", "dep:pipewire"]
+capture = ["stream", "dep:xcap", "dep:enigo", "dep:ashpd", "dep:pipewire", "dep:wayland-protocols-misc", "dep:xkbcommon"]
 # The viewer window (winit, drawn with wgpu), in the desktop app.
-viewer = ["stream", "dep:winit", "dep:wgpu", "dep:pollster"]
+viewer = ["stream", "dep:winit", "dep:wgpu", "dep:pollster", "dep:ab_glyph", "dep:x11-dl", "dep:windows-sys", "wayland-client/system"]
 
 [dependencies]
 mothr-core.workspace = true
@@ -39,23 +39,35 @@ fast_image_resize = { version = "6", optional = true }
 libloading = { version = "0.8", optional = true }
 # Capture on Windows (DXGI), macOS (ScreenCaptureKit) and X11.
 xcap = { version = "0.10", optional = true }
-# Input on Windows, macOS, X11 and wlroots compositors.
+# Input on Windows, macOS and X11.
 enigo = { version = "0.6", default-features = false, optional = true }
 winit = { version = "0.30", optional = true }
 # The viewer draws on the GPU (the same wgpu the app's UI uses).
 wgpu = { version = "30", optional = true }
 pollster = { version = "0.4", optional = true }
+# The text on the viewer's control panel.
+ab_glyph = { version = "0.2", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-enigo = { version = "0.6", default-features = false, features = ["x11rb", "wayland"], optional = true }
+enigo = { version = "0.6", default-features = false, features = ["x11rb"], optional = true }
 # Wayland: wlroots screencopy (Hyprland, sway; pure Rust, so the hub can ask whether it's
 # there), and the desktop portal (GNOME, KDE).
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+# The virtual keyboard for wlroots compositors.
+wayland-protocols-misc = { version = "0.3", features = ["client"], optional = true }
+xkbcommon = { version = "0.9", optional = true }
 ashpd = { version = "0.14", default-features = false, features = ["async-io", "remote_desktop", "screencast"], optional = true }
 pipewire = { version = "0.10", optional = true }
 libc = "0.2"
+
+# The viewer's keyboard grab on X11 (loaded at run time, as winit does).
+x11-dl = { version = "2.21", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+# The viewer's keyboard hook.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"], optional = true }
 
 [dev-dependencies]
 tempfile = "3"

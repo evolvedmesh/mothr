@@ -476,8 +476,16 @@ background so they're ready to install.
   and every computer can both share and view:
   - **Low latency.** The screen goes out as H.264 tuned for screen content (no B-frames, a full
     frame only when the stream starts or one was lost) over QUIC. Nothing queues: when the link
-    or the encoder can't keep up, pictures are dropped before encoding, never delayed. 60 fps by
-    default (30 to 120 in Settings → Screen sharing).
+    or the encoder can't keep up, pictures are dropped before encoding, never delayed. How many
+    may be on their way follows the link's own round trip, so a faraway computer still gets the
+    full frame rate. 60 fps by default (30 to 120 in Settings → Screen sharing).
+  - **The keyboard goes where you're looking.** While you control the other computer, its window
+    takes every key, shortcuts like Super+T and Alt+Tab included. **Esc five times in a row**
+    gives the keyboard back to this computer, and a click on the picture takes it again. A panel
+    at the top of the picture (rest the pointer at the top edge) says who has the keyboard and
+    has buttons for that, full screen and closing. The system's own shortcuts can be taken on
+    Windows, X11 and the Wayland compositors that allow it (Hyprland, sway, KDE; GNOME asks first); on macOS
+    they stay with this computer.
   - **On the GPU.** Both ends encode and decode on the graphics card: NVENC and NVDEC on NVIDIA
     (Linux and Windows), VA-API on AMD and Intel (Linux), AMF on AMD and Media Foundation on
     Intel (Windows), VideoToolbox on macOS. The viewer draws with the GPU too (Vulkan, Direct3D 12
@@ -487,7 +495,7 @@ background so they're ready to install.
     10 ms at 1 to 1.3 Mbit/s while typing (software: 22 ms), 1080p in 4 to 5 ms.
   - **Sharp and light.** Text keeps a quality floor. The bitrate follows the link (down when
     pictures pile up, back up when they flow, at most what Settings → Screen sharing allows), and
-    a screen that doesn't change sends nothing. A computer too slow to encode its full screen at
+    a screen that goes still is sharpened for a moment and then sends nothing. A computer too slow to encode its full screen at
     the frame rate streams it a little smaller until it can.
   - **Captured the way each system allows:** desktop duplication on Windows, ScreenCaptureKit
     on macOS (it asks once for Screen Recording and Accessibility), the X server on X11,

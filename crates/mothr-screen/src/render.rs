@@ -41,6 +41,12 @@ fn nv12(i: Out) -> @location(0) vec4f {
     return rgb(textureSample(luma, picture_sampler, i.uv).r, uv.x, uv.y);
 }
 
+// The control panel: colours as they are, premultiplied.
+@fragment
+fn over(i: Out) -> @location(0) vec4f {
+    return textureSample(luma, picture_sampler, i.uv);
+}
+
 @fragment
 fn i420(i: Out) -> @location(0) vec4f {
     return rgb(textureSample(luma, picture_sampler, i.uv).r, textureSample(chroma1, picture_sampler, i.uv).r, textureSample(chroma2, picture_sampler, i.uv).r);
@@ -55,6 +61,15 @@ struct Planes {
     bind: wgpu::BindGroup,
 }
 
+/// A picture that lies over the stream.
+struct Over {
+    size: (u32, u32),
+    bind: wgpu::BindGroup,
+}
+
+/// Where a picture goes in the window: x, y, width, height, in its pixels.
+pub type Rect = (u32, u32, u32, u32);
+
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -66,6 +81,10 @@ pub struct Renderer {
     layout: wgpu::BindGroupLayout,
     nv12: wgpu::RenderPipeline,
     i420: wgpu::RenderPipeline,
+    over: wgpu::RenderPipeline,
+    panel: Option<Over>,
+    /// One dark pixel, over a stream that isn't being controlled.
+    shade: Option<Over>,
     sampler: wgpu::Sampler,
     planes: Option<Planes>,
     /// What draws, for the log.
@@ -102,7 +121,7 @@ impl Renderer {
             entries: &[texture(0), texture(1), texture(2), wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None }],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("yuv"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-        let pipeline = |entry: &str| {
+        let pipeline = |entry: &str, blend: Option<wgpu::BlendState>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&pipeline_layout),
@@ -110,15 +129,18 @@ impl Renderer {
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
                 multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(entry), compilation_options: Default::default(), targets: &[Some(view_format.into())] }),
+                fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(entry), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: view_format, blend, write_mask: wgpu::ColorWrites::ALL })] }),
                 multiview_mask: None,
                 cache: None,
             })
         };
-        let (nv12, i420) = (pipeline("nv12"), pipeline("i420"));
+        let (nv12, i420) = (pipeline("nv12", None), pipeline("i420", None));
+        let over = pipeline("over", Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING));
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("yuv"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         let info = adapter.get_info();
-        Ok(Self { surface, device, queue, config, view_format, layout, nv12, i420, sampler, planes: None, adapter: format!("{} ({:?})", info.name, info.backend) })
+        let mut me = Self { surface, device, queue, config, view_format, layout, nv12, i420, over, panel: None, shade: None, sampler, planes: None, adapter: format!("{} ({:?})", info.name, info.backend) };
+        me.shade = Some(me.make_over(1, 1, &[0, 0, 0, 110]));
+        Ok(me)
     }
 
     /// Follow the window's size.
@@ -149,6 +171,48 @@ impl Renderer {
         }
     }
 
+    /// The control panel as it looks now (RGBA, premultiplied).
+    pub fn set_panel(&mut self, width: u32, height: u32, data: &[u8]) {
+        self.panel = Some(self.make_over(width, height, data));
+    }
+
+    fn make_over(&self, width: u32, height: u32, data: &[u8]) -> Over {
+        let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("over"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            data,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) },
+            size,
+        );
+        let view = texture.create_view(&Default::default());
+        // The layout has three pictures; this one stands in for all.
+        let bind = self.bind([&view, &view, &view]);
+        Over { size: (width, height), bind }
+    }
+
+    fn bind(&self, views: [&wgpu::TextureView; 3]) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("yuv"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(views[0]) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(views[1]) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(views[2]) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        })
+    }
+
     fn make_planes(&self, pic: &Picture) -> Planes {
         let (cw, ch) = pic.chroma();
         let plane = |label, w, h, format| {
@@ -170,21 +234,13 @@ impl Renderer {
         let views: Vec<wgpu::TextureView> = textures.iter().map(|t| t.create_view(&Default::default())).collect();
         // NV12 has no third plane: its second stands in, unread.
         let third = views.get(2).unwrap_or(&views[1]);
-        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("yuv"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&views[0]) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&views[1]) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(third) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-            ],
-        });
+        let bind = self.bind([&views[0], &views[1], third]);
         Planes { size: (pic.width, pic.height), format: pic.format, textures, bind }
     }
 
-    /// Draw the picture into `place` (x, y, width, height in the window's pixels), black around it.
-    pub fn draw(&mut self, place: (u32, u32, u32, u32)) -> anyhow::Result<()> {
+    /// Draw the picture into `place`, black around it; darker with `shaded`; the panel over it
+    /// with its corner at `panel`.
+    pub fn draw(&mut self, place: Rect, shaded: bool, panel: Option<(u32, u32)>) -> anyhow::Result<()> {
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return Ok(()),
@@ -205,14 +261,23 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            if let Some(planes) = &self.planes {
-                let (x, y, w, h) = place;
-                let (x, y) = (x.min(self.config.width - 1), y.min(self.config.height - 1));
-                let (w, h) = (w.clamp(1, self.config.width - x), h.clamp(1, self.config.height - y));
+            let (across, down) = (self.config.width, self.config.height);
+            let mut put = |pipeline: &wgpu::RenderPipeline, bind: &wgpu::BindGroup, (x, y, w, h): Rect| {
+                let (x, y) = (x.min(across - 1), y.min(down - 1));
+                let (w, h) = (w.clamp(1, across - x), h.clamp(1, down - y));
                 pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
-                pass.set_pipeline(if planes.format == Format::Nv12 { &self.nv12 } else { &self.i420 });
-                pass.set_bind_group(0, &planes.bind, &[]);
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, bind, &[]);
                 pass.draw(0..3, 0..1);
+            };
+            if let Some(planes) = &self.planes {
+                put(if planes.format == Format::Nv12 { &self.nv12 } else { &self.i420 }, &planes.bind, place);
+                if let Some(shade) = self.shade.as_ref().filter(|_| shaded) {
+                    put(&self.over, &shade.bind, place);
+                }
+            }
+            if let (Some((x, y)), Some(p)) = (panel, &self.panel) {
+                put(&self.over, &p.bind, (x, y, p.size.0, p.size.1));
             }
         }
         self.queue.submit([encoder.finish()]);
@@ -227,7 +292,7 @@ mod tests {
     fn the_shader_compiles() {
         let module = naga::front::wgsl::parse_str(super::SHADER).expect("the shader parses");
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&module).expect("the shader is valid");
-        for entry in ["vs", "nv12", "i420"] {
+        for entry in ["vs", "nv12", "i420", "over"] {
             assert!(module.entry_points.iter().any(|e| e.name == entry), "{entry}");
         }
     }

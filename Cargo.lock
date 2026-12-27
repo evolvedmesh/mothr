@@ -2076,10 +2076,6 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
- "tempfile",
- "wayland-client",
- "wayland-protocols-misc",
- "wayland-protocols-wlr",
  "windows 0.61.3",
  "x11rb",
  "xkbcommon 0.9.0",
@@ -5233,6 +5229,7 @@ dependencies = [
 name = "mothr-screen"
 version = "0.6.0"
 dependencies = [
+ "ab_glyph",
  "anyhow",
  "ashpd 0.14.3",
  "chrono",
@@ -5259,10 +5256,14 @@ dependencies = [
  "tracing",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-misc",
  "wayland-protocols-wlr",
  "wgpu",
+ "windows-sys 0.61.2",
  "winit",
+ "x11-dl",
  "xcap",
+ "xkbcommon 0.9.0",
 ]
 
 [[package]]

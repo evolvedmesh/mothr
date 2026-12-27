@@ -8,6 +8,7 @@
 //! | Hyprland, sway and other wlroots compositors | wlr-screencopy ([`crate::wlr`]) | no |
 //! | GNOME, KDE and other Wayland desktops | the desktop portal over PipeWire ([`crate::portal`]) | once (then a restore token) |
 
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 #[cfg(feature = "capture")]
@@ -37,6 +38,81 @@ pub trait Source: Send {
     /// The next picture, waiting at most `timeout`; `None` when nothing changed in that time.
     fn next(&mut self, timeout: Duration) -> anyhow::Result<Option<Frame>>;
     fn area(&self) -> Area;
+}
+
+/// A capture on a thread of its own, always getting the next picture while the last one is being
+/// encoded. Only the newest is kept.
+pub struct Ahead {
+    shared: Arc<(Mutex<Next>, Condvar)>,
+    area: Area,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[derive(Default)]
+struct Next {
+    frame: Option<Frame>,
+    /// Why the capture ended.
+    ended: Option<anyhow::Error>,
+    stop: bool,
+}
+
+impl Ahead {
+    pub fn new(mut source: Box<dyn Source>) -> anyhow::Result<Self> {
+        let shared = Arc::new((Mutex::new(Next::default()), Condvar::new()));
+        let area = source.area();
+        let theirs = shared.clone();
+        let thread = std::thread::Builder::new().name("mothr-capture".into()).spawn(move || {
+            let (next, news) = &*theirs;
+            loop {
+                let got = source.next(Duration::from_millis(100));
+                let mut next = next.lock().unwrap_or_else(|e| e.into_inner());
+                if next.stop {
+                    return;
+                }
+                match got {
+                    Ok(Some(f)) => next.frame = Some(f),
+                    Ok(None) => continue,
+                    Err(e) => {
+                        next.ended = Some(e);
+                        news.notify_one();
+                        return;
+                    }
+                }
+                news.notify_one();
+            }
+        })?;
+        Ok(Self { shared, area, thread: Some(thread) })
+    }
+}
+
+impl Source for Ahead {
+    fn next(&mut self, timeout: Duration) -> anyhow::Result<Option<Frame>> {
+        let (next, news) = &*self.shared;
+        let next = next.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut next, _) = news.wait_timeout_while(next, timeout, |n| n.frame.is_none() && n.ended.is_none()).unwrap_or_else(|e| e.into_inner());
+        match (next.frame.take(), next.ended.take()) {
+            // The last picture first; the end is told next time.
+            (Some(f), ended) => {
+                next.ended = ended;
+                Ok(Some(f))
+            }
+            (None, Some(e)) => Err(e),
+            (None, None) => Ok(None),
+        }
+    }
+
+    fn area(&self) -> Area {
+        self.area
+    }
+}
+
+impl Drop for Ahead {
+    fn drop(&mut self) {
+        self.shared.0.lock().unwrap_or_else(|e| e.into_inner()).stop = true;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
 }
 
 /// How screens are captured here, or why they can't be.
@@ -200,5 +276,34 @@ mod sources {
         let monitor = pick_monitor(display)?;
         let area = monitor_area(&monitor)?;
         Ok(Box::new(Poll { monitor, area, every: Duration::from_secs_f64(1.0 / fps.clamp(1, 240) as f64), last: None }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Counting(u8);
+
+    impl Source for Counting {
+        fn next(&mut self, _: Duration) -> anyhow::Result<Option<Frame>> {
+            self.0 += 1;
+            anyhow::ensure!(self.0 <= 5, "unplugged");
+            Ok(Some(Frame { width: 1, height: 1, data: vec![self.0; 4], bgra: true }))
+        }
+
+        fn area(&self) -> Area {
+            Area { x: 0, y: 0, width: 1, height: 1 }
+        }
+    }
+
+    #[test]
+    fn the_newest_picture_comes_and_then_the_end() {
+        let mut a = Ahead::new(Box::new(Counting(0))).unwrap();
+        while !a.thread.as_ref().unwrap().is_finished() {
+            std::thread::yield_now();
+        }
+        assert_eq!(a.next(Duration::from_secs(1)).unwrap().unwrap().data[0], 5);
+        assert!(a.next(Duration::from_secs(1)).is_err());
     }
 }
