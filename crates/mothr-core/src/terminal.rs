@@ -1,6 +1,6 @@
 //! Terminals beside chats, as remote clients see them: a styled snapshot of the screen.
 //!
-//! The desktop paints the terminal from the emulator directly; the web client and the phone get
+//! The desktop paints the terminal from the emulator directly; the web app and the phone get
 //! [`TerminalScreen`]s (pushed as [`crate::HubEvent::Terminal`]) and send keystrokes back as
 //! [`crate::AppCommand::TerminalInput`].
 

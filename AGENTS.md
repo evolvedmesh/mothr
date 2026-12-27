@@ -10,8 +10,8 @@ Mothr is a Rust desktop app (GPUI via `gpui-kit`) that runs coding agents behind
 UI. The chats live in a background hub process (`mothr-hubd`) the desktop is a client of, so they
 keep running when the app closes. It talks to Claude Code over its native stream-json control protocol and to the other agents
 (Codex via `codex-acp`, Copilot, OpenCode, Hermes) over the Agent Client Protocol (ACP). It
-never embeds an agent's terminal UI. A remote-control server lets a browser (embedded web
-client) and the Kotlin Multiplatform phone app drive the same chats.
+never embeds an agent's terminal UI. A remote-control server lets a browser (web
+app) and the phone app drive the same chats.
 
 Mothr is itself one of the agents' hosts: you may be running inside it. Never test against the
 user's real profile; see "Running it" below.
@@ -39,13 +39,12 @@ code:
   `codegraph status` to check the index is fresh.
 
 Treat source shown by CodeGraph as already read. Fall back to grep/Read for non-code files
-(TOML, JSON, Markdown, Kotlin resources, and above all `crates/mothr-remote/assets/index.html`,
-the web client, which is one big HTML/JS file) or when the index is stale.
+(TOML, JSON, Markdown, Android resources, `vendor/`) or when the index is stale.
 
 ## Layout
 
 Turborepo monorepo (bun workspaces: `apps/*`, `crates`) over a Cargo workspace
-(`crates/*`, `apps/desktop`). `bun run build|test|lint|dev` fans out through turbo; each
+(`crates/*`, `apps/desktop`, `apps/web`; `vendor/` holds two patched dependencies). `bun run build|test|lint|dev` fans out through turbo; each
 workspace's `package.json` just calls cargo or gradle.
 
 ```
@@ -58,9 +57,21 @@ apps/desktop        mothr-app: GPUI desktop app, binary `mothr`
   src/repo.rs         reads repos and files by path on the hub's computer (direct when local)
   src/update.rs       in-app updates (Settings → Updates)
   src/ui/             views: workspace (shell), chat, sidebar, home, settings, changes, diff,
-                      terminal, skills, palette/ (the command palette), projects/, git_graph/, design/, tokens.rs + theme.rs (design system)
-apps/mobile         Kotlin Multiplatform + Compose phone app over mothr-client (see its README)
+                      terminal, skills, palette/ (the command palette), projects/, git_graph/,
+                      design/; the views the phone and browser show too come from crates/mothr-ui
+apps/mobile         phone app: a thin Kotlin/Swift shell that hosts a GPUI surface; the screens are
+                    crates/mothr-pocket, the native library crates/mothr-mobile (see its README)
+apps/web            the web app: crates/mothr-pocket in a browser (WebAssembly, WebGL). build.ts builds it into
+                    crates/mothr-remote/assets/web, which mothr-remote's build script embeds; src/device.rs
+                    is the browser's side of mothr-pocket's Platform
 crates/
+  mothr-ui          the shared GPUI components: design tokens and theme (tokens.rs, theme.rs), kit, menus,
+                    transcript, message, composer, question, options, changes, diff, pr, usage, artifact,
+                    slides, terminal grid, icons and fonts. A view reaches its hub through host.rs's
+                    `Host` (desktop: ui/host.rs; pocket: host.rs). Used by all three apps
+  mothr-pocket      the phone's and the browser's screens (chats, chat, new chat, projects, usage, settings,
+                    computers, …) over mothr-client's `Store`; what only a device can do is its
+                    `Platform` trait. `examples/preview.rs` runs it in a desktop window
   mothr-core        domain model: agents (AgentKind, capabilities), sessions (Entry,
                     SessionEvent, SessionCommand, SessionState::apply), AppCommand/HubEvent/
                     HubApi (hub.rs), settings (config.rs), skills, workspaces, terminals
@@ -89,13 +100,17 @@ crates/
   mothr-terminal    terminals beside chats: user's login shell on a pty, screens for remote
   mothr-webview     helper binary `mothr-webview` (wry + tao, `--features window`): one page in
                     a window with a persistent profile; ships next to `mothr` in every build
-  mothr-remote      axum server (server.rs) + embedded web client (assets/index.html),
+  mothr-remote      axum server (server.rs) + the embedded web app (web.rs, built by apps/web),
                     auth, tunnels (Tailscale, Dev Tunnels), QR; LocalServer = the hub's loopback
                     endpoint for the desktop; door.rs (joining without a link: /api/hello,
                     /api/join, tailnet same-owner trust) and nearby.rs (mDNS + tailnet discovery)
-  mothr-client      remote-API client exported to Kotlin via UniFFI: model.rs (state +
-                    entry_view), views.rs (flat uniffi records), pairing.rs, update.rs;
-                    local.rs (plain Rust) = the desktop's link to the background hub
+  mothr-client      remote-API client: client.rs + model.rs (the phone and web app's `Client` and its
+                    `Store`), attention.rs (what needs the user), pairing.rs, update.rs;
+                    local.rs, ssh.rs = the desktop's link to its hubs
+  mothr-mobile      the phone app's native library (`libmothr.so`): bridge.rs (UniFFI: what the shell in
+                    apps/mobile does for the app and tells it), device.rs (mothr-pocket's Platform over
+                    it), background.rs (connections and notifications off screen), android.rs (surface,
+                    touches, keys through vendor/gpui-mobile)
   mothr-artifacts   what agents make: slide format, Markdown → PDF / DOCX / PPTX / HTML (own PDF
                     writer, hand-written Office XML), headless-Chromium printing of web pages
   mothr-webview     one page in a window of its own (wry + tao), behind the `window` feature
@@ -125,23 +140,27 @@ scripts/            set-version.sh (sets the version), changes.sh (next version 
 
 ## Invariants
 
-- **One reducer.** Every view (hub, desktop, web client, phone via mothr-client) applies the
+- **One reducer.** Every view (hub, desktop, web app, phone via mothr-client) applies the
   same `SessionEvent`s through `SessionState::apply` (`crates/mothr-core/src/session.rs`).
-  The web client has a hand-written JS port, `applyEvent` in `crates/mothr-remote/assets/index.html`.
-  Change both together. No test compares them, so check the web client by hand.
-  Compact chats fold tool calls the same way everywhere: `fold_steps` (`mothr-core/src/steps.rs`)
-  for the desktop and, through `ChatDetail::steps`, the phone; `foldSteps` in `index.html` for
-  the web client. Change both together too.
-- **Remote transcripts are fetched per chat.** The web client and phone connect with
+  Never apply an event any other way.
+  Compact chats fold tool calls the same way everywhere too: `fold_steps`
+  (`mothr-core/src/steps.rs`).
+- **One component library.** What two apps show is one view in `mothr-ui`, used by the desktop,
+  the phone and the browser; don't write a second one in `apps/desktop` or `mothr-pocket`. A
+  shared view asks its `Host` for data and actions and never knows which app it is in; what
+  differs by input is `mothr_ui::theme`'s touch mode (`tappable()`, `menus::item`), not a fork.
+  `mothr-ui` and `mothr-pocket` also compile for `wasm32-unknown-unknown`, Android and iOS: no
+  threads, `std::fs`, processes, `Instant::now` from std or tokio runtime in them.
+- **Remote transcripts are fetched per chat.** The phone and the web app connect with
   `?transcripts=on_demand`: the snapshot holds `SessionState::outline`s, opening a chat fetches
   the newest page of its transcript, and scrolling up fetches the pages before it (`server.rs`;
-  `Store` in `mothr-client/src/model.rs` and `loadTranscript` in `index.html`). The bookkeeping
+  `Store` in `mothr-client/src/model.rs`). The bookkeeping
   (what was asked for, what is held, what's above it, surviving a reconnect) is
   `mothr-client/src/pages.rs`, shared by the phone's `Store` and the desktop's: the desktop asks
   for outlines when its hub isn't on this computer (`HubClient::request_transcript`, chats on
   screen get their pages through `Store::show_chats`). Never put whole transcripts in one
   message again. Events reach a partly loaded chat through
-  `SessionState::apply_partial` (`applyPartial` in JS). If `apply`, a chat list or notifications
+  `SessionState::apply_partial`. If `apply`, a chat list or notifications
   start to depend on more entries, `outline`, `Unloaded` and `apply_partial` must cover them.
 - **Drivers only translate.** Agent-protocol specifics stay in `mothr-agents`; the hub and UI
   speak only `SessionCommand` / `SessionEvent` / `AppCommand` / `HubEvent`.
@@ -176,7 +195,7 @@ scripts/            set-version.sh (sets the version), changes.sh (next version 
   that open or reveal a folder in the file manager and "Download archive" (disabled or refused
   for another computer).
 - **Terminals stream raw bytes.** The hub keeps each shell's bytes (`mothr-terminal` stream.rs)
-  and a viewer feeds them to its own `Mirror`; phones and the web client get screen snapshots.
+  and a viewer feeds them to its own `Mirror`; phones and browsers get screen snapshots.
 - **Updates must not trip over a running hub.** The hub outlives the app, so every install
   layout ships `mothr-hubd` next to `mothr` and `mothr-update` swaps it like the app (Windows
   renames both aside). The app replaces an idle hub of another version when it starts.
@@ -227,16 +246,16 @@ Most features cross layers. Before you call something done, walk its row:
 
 | Change | Touch |
 | --- | --- |
-| New/changed `SessionEvent` | `session.rs` enum + `SessionState::apply` (+ unit test there); JS `applyEvent` in `index.html`; `mothr-client/src/model.rs` `entry_view` / `views.rs` if the phone shows it; desktop rendering in `ui/chat.rs`; driver(s) that emit it |
-| New/changed `SessionCommand` | `session.rs`; both drivers (`claude.rs`, `acp.rs`), or a capability gate; desktop UI; web client sender; `mothr-client/src/lib.rs` method + Kotlin caller |
-| New `AppCommand` | `hub.rs` enum; `Hub::dispatch` in `mothr-hub/src/lib.rs`; desktop caller via `Store::dispatch`; web client / `mothr-client` if remote users need it |
-| New `HubEvent` | `hub.rs`; hub broadcast; `apps/desktop/src/store.rs::on_event`; web client handler; `mothr-client/src/model.rs` |
-| New or renamed permission mode of an agent | `agent.rs` (`AgentKind::modes`, and a `PermissionMode` variant only for a policy no existing one covers, with `closest_in`); `policy.rs::wire` for ACP agents (`claude.rs::claude_mode` for Claude Code); the web client's `AGENTS[...].modes`; `home.rs::mode_icon`; a test in `agent.rs` |
-| New artifact kind or export format | `ArtifactKind` / `ArtifactFormat` in `mothr-core/src/artifact.rs`; `mothr-artifacts` (`export`, tests that open the output); desktop panel (`ui/artifact.rs`); the web client's `ART_FORMATS` / `ART_KIND` and renderer in `index.html`; `mothr-client` (`EntryView::Artifact`) and `Artifacts.kt` |
+| New/changed `SessionEvent` | `session.rs` enum + `SessionState::apply` (+ unit test there); `mothr-client/src/model.rs` if the phone reacts to it; rendering in the desktop's `ui/chat.rs` and `mothr-pocket`; driver(s) that emit it |
+| New/changed `SessionCommand` | `session.rs`; both drivers (`claude.rs`, `acp.rs`), or a capability gate; the shared view in `mothr-ui` that offers it, or the desktop's and `mothr-pocket`'s; a `Client` method in `mothr-client/src/client.rs` when it isn't just a command |
+| New `AppCommand` | `hub.rs` enum; `Hub::dispatch` in `mothr-hub/src/lib.rs`; desktop caller via `Store::dispatch`; `mothr-pocket` through `Client::command` if the phone and browser need it |
+| New `HubEvent` | `hub.rs`; hub broadcast; `apps/desktop/src/store.rs::on_event`; `mothr-client/src/model.rs` |
+| New or renamed permission mode of an agent | `agent.rs` (`AgentKind::modes`, and a `PermissionMode` variant only for a policy no existing one covers, with `closest_in`); `policy.rs::wire` for ACP agents (`claude.rs::claude_mode` for Claude Code); `mode_icon` in `mothr-ui/src/options.rs`; a test in `agent.rs` |
+| New artifact kind or export format | `ArtifactKind` / `ArtifactFormat` in `mothr-core/src/artifact.rs`; `mothr-artifacts` (`export`, tests that open the output); the shared `mothr-ui/src/artifact.rs` card, the desktop's panel (`ui/artifact.rs`) and `mothr-pocket/src/artifact.rs` |
 | New thing the desktop reads or does by path on the hub's computer (a repo, a folder, a file) | a route in `mothr-hubd/src/repo.rs` (or a `Call` in `mothr-git/src/rpc.rs`), a method on `apps/desktop/src/repo.rs` that keeps the direct path for a local hub, and the view calls that; disable "Open in file manager" style actions when `!hub.is_local()` |
 | New setting | `config.rs` `Settings` with a serde default; the section it belongs to in `ui/settings/` (a new section: `Section` in `ui/settings.rs`); a `config.rs` test if it has logic |
-| New agent or agent capability | `agent.rs` (`AgentKind`, `ALL`, names, `modes`, `supports_*`); `detect.rs` (binary candidates, `Transport`); logo in `apps/desktop/assets/logos` + `assets.rs` + `NOTICE.md`; the web client's `AGENTS` table in `index.html` (names, color, modes with their labels, mirrors `modes`); `crates/mothr-remote/examples/demo.rs` |
-| Design token / color | `ui/tokens.rs` (+ `theme.rs::tune` for component colors); `DESIGN.md`; `mothr-design/system.json`. The web client (`:root` CSS vars) and the phone (`Theme.kt`) have their own palettes; update them when the change should show there too |
+| New agent or agent capability | `agent.rs` (`AgentKind`, `ALL`, names, `modes`, `supports_*`); `detect.rs` (binary candidates, `Transport`); logo in `crates/mothr-ui/assets/logos` + `assets.rs` + `NOTICE.md`; `crates/mothr-remote/examples/demo.rs` |
+| Design token / color | `mothr-ui/src/tokens.rs` (+ `theme.rs::tune` for component colors); `DESIGN.md`; `mothr-design/system.json`. The phone uses the same tokens (`mothr-ui`) and so does the web app; only its loading page (`mothr-remote/assets/app.html`) repeats a few of them |
 
 ## Building and checking
 
@@ -255,8 +274,15 @@ cargo clippy --workspace --all-targets        # keep it warning-free
   `pr-checklist` (`pr-title.yml`). The apps are built only by release PRs, releases and the
   nightly dev build, so before opening a PR build both locally and tick them in the template, or
   `pr-checklist` fails:
-  `cargo build -p mothr-app`, `RUSTUP_TOOLCHAIN=1.93.0 ./gradlew :composeApp:assembleDebug`
+  `cargo build -p mothr-app`, `RUSTUP_TOOLCHAIN=1.99.1 ./gradlew :androidApp:assembleDebug`
   (in `apps/mobile`), `cargo test --workspace`, and clippy.
+- The web app is WebAssembly, built apart: `bun apps/web/build.ts` (needs the
+  `wasm32-unknown-unknown` target, the `wasm-bindgen` CLI of the version in Cargo.lock, and
+  `wasm-opt`), then build `mothr-hubd` again to embed it. Without it everything still builds and
+  the page says the web app is missing; releases set `MOTHR_REQUIRE_WEB` so theirs can't.
+  While working on it: `bun apps/web/build.ts --dev --out <dir>` and a server started with
+  `MOTHR_WEB_DIR=<dir>`. Lint it with
+  `cargo clippy -p mothr-web --target wasm32-unknown-unknown -- -D warnings` (CI does).
 - Debug builds use `opt-level = 1` (dependencies at 3); release uses thin LTO and one codegen
   unit, so `cargo build --release` takes several minutes. Don't use it as an edit loop.
 - Windows code paths compile only for a Windows target. From Linux, check them with
@@ -269,12 +295,13 @@ cargo clippy --workspace --all-targets        # keep it warning-free
   WebKitGTK 4.1 (`libgtk-3-dev`, `libwebkit2gtk-4.1-dev`) for the `mothr-webview` helper, which
   is built apart: `cargo build -p mothr-webview --features window`. CI lints it too.
 - **Mobile** needs JDK 17, the Android SDK and NDK r28. Gotchas:
-  - Gobley 0.3.7 can't read Cargo 1.100+'s build-dir layout; build with
-    `RUSTUP_TOOLCHAIN=1.93.0 ./gradlew …` (CI pins the same).
+  - Gobley 0.3.7 can't read Cargo 1.100+'s build-dir layout, and GPUI needs more than 1.93;
+    build with `RUSTUP_TOOLCHAIN=1.99.1 ./gradlew …` (CI pins the same).
   - If both `ANDROID_HOME` and `ANDROID_SDK_ROOT` are set to different SDKs, AGP refuses to
     configure; unset one (`env -u ANDROID_SDK_ROOT ./gradlew …`).
-  - Release builds are R8-minified. JNA and the UniFFI bindings (`dev.mothr.client`) are kept
-    by `composeApp/proguard-rules.pro`; keep it in step if bindings move packages.
+  - Release builds are R8-minified. JNA, the UniFFI bindings (`dev.mothr.bridge`) and the
+    classes gpui-mobile finds by name (`dev.gpui.mobile`) are kept by
+    `androidApp/proguard-rules.pro`; keep it in step if bindings move packages.
 
 ## Tests
 
@@ -292,19 +319,20 @@ Always on an isolated profile: `MOTHR_HOME=$(mktemp -d) cargo run`. The agents k
 their own logins (`~/.claude`, `~/.codex`, …). Developer hooks (`MOTHR_OPEN`,
 `MOTHR_DEV_PROMPT`, `MOTHR_PREFILL`, `MOTHR_TRACE`, …) and examples (`drive`, `past`, `demo`,
 `skills`, `export_design`) are listed in the README. The `run-mothr` skill has the full recipes
-for the desktop app, the web client and the phone app on an emulator. For UI work, verify with
+for the desktop app, the web app and the phone app on an emulator. For UI work, verify with
 screenshots: `.agents/skills/desktop-ui/scripts/ui-shot.sh shot out.png MOTHR_OPEN=settings`
 runs Mothr in a headless gamescope (nothing opens on screen) and writes a PNG to look at.
 
 ## UI rules
 
 - **Everything you can do is in the command palette** (`ui/palette.rs`). Each view says what can
-  be done in it in a `commands.rs` beside it (`ui/chat/commands.rs`, `ui/settings/commands.rs`):
-  a new button, menu item, shortcut or setting is a new command there too, calling the same
-  method. The git graph's right-click menus reach it by themselves (`git_graph/menus.rs`).
+  be done in it in a `commands.rs` beside it (`ui/chat/commands.rs`, `ui/settings/commands.rs`),
+  and for a view from `mothr-ui` in `ui/commands/` (the palette is the desktop's): a new
+  button, menu item, shortcut or setting is a new command there too, calling the same method.
+  The git graph's right-click menus reach it by themselves (`git_graph/menus.rs`).
 - Every size goes through `tokens::sz()` (UI scale), never raw `px()` for UI dimensions.
 - Colors come from the palette (`tokens::p(cx)`); never hard-code hex in views. New component
-  colors are mapped in `ui/theme.rs::tune`.
+  colors are mapped in `mothr-ui/src/theme.rs::tune`.
 - Follow DESIGN.md: quiet chrome, one accent (violet) for live state and selection, monochrome
   primary controls, no gradients/glows/sparkles in the chrome, calm 120–320 ms motion.
 - Agents keep their identity through their brand tint and logo, never through chrome.
@@ -339,7 +367,7 @@ runs Mothr in a headless gamescope (nothing opens on screen) and writes a PNG to
 
 Task recipes live in `.agents/skills/` (Claude Code sees them through `.claude/skills`):
 
-- `run-mothr`: launch the desktop app, web client or phone app on an isolated profile and check
+- `run-mothr`: launch the desktop app, web app or phone app on an isolated profile and check
   a change works.
 - `protocol-change`: add or change a `SessionEvent`, `SessionCommand`, `AppCommand` or
   `HubEvent` across every layer.

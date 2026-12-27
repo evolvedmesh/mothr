@@ -1,7 +1,7 @@
 //! Everything the new-chat box offers, for the command palette.
 
 use super::*;
-use crate::ui::options::{mode_command, setting_commands};
+use crate::ui::commands::options::{mode_command, setting_commands};
 use crate::ui::palette::Commands;
 use mothr_core::permission_modes;
 
@@ -12,7 +12,7 @@ impl Home {
         let store = h.store.clone();
         Self::branch_question(h, this, out);
         if let Some((editor, _)) = &h.editor {
-            PromptEditor::commands(editor, out, cx);
+            crate::ui::commands::prompt_editor::commands(editor, out, cx);
         }
         if h.gate.is_none() && h.agent.is_some() && h.has_draft(cx) && h.editor.is_none() {
             out.on(this, "Chat", "Start the Chat", |h, window, cx| h.start(window, cx)).keys("enter").alias("Send Message");

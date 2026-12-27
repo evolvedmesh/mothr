@@ -3,11 +3,11 @@ name = "mothr-remote"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Mothr remote control: an authenticated HTTP/WebSocket server plus an embedded web client, reachable over LAN, Tailscale or Dev Tunnels."
+description = "Mothr remote control: an authenticated HTTP/WebSocket server plus an embedded web app, reachable over LAN, Tailscale or Dev Tunnels."
 
 [dependencies]
 mothr-core.workspace = true
-mothr-artifacts.workspace = true
+mothr-artifacts = { workspace = true, features = ["export"] }
 mothr-design.workspace = true
 axum.workspace = true
 gethostname = "1"

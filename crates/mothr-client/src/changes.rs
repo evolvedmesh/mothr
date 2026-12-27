@@ -1,140 +1,162 @@
-//! A chat's changes as the phone shows them: the files git says differ in its checkout, and the
-//! patch of one of them. Fetched on demand, never part of the chat's own state.
+//! Telling the app what changed, so a screen redraws only what it shows.
+//!
+//! A reader that falls behind doesn't make this grow: what waits for it is swapped for one
+//! [`Change::Snapshot`], which means "look at everything again".
 
-use mothr_core::{GitChanges, GitFile, GitFileStatus, file_name, parent_path};
+use async_channel::{Receiver, Sender, TrySendError, WeakReceiver};
+use mothr_core::{EntryId, HubEvent, SessionEvent, SessionId};
+use parking_lot::Mutex;
 
-/// What happened to a file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum ChangeKindView {
-    Added,
-    Modified,
-    Deleted,
-    Renamed,
+/// Changes waiting for a reader before they are folded into one.
+const WAITING: usize = 256;
+
+/// Something in the [`crate::Store`] changed. It already has the new state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    /// The link went up or down.
+    Connection,
+    /// Anything may be different, the connection too: the hub sent everything anew, or the
+    /// reader fell behind.
+    Snapshot,
+    Session(SessionId, SessionChange),
+    /// Everything that isn't about one chat: limits, projects, drafts, agents, toasts, …
+    Other,
 }
 
-impl From<GitFileStatus> for ChangeKindView {
-    fn from(s: GitFileStatus) -> Self {
-        match s {
-            GitFileStatus::Added => Self::Added,
-            GitFileStatus::Modified => Self::Modified,
-            GitFileStatus::Deleted => Self::Deleted,
-            GitFileStatus::Renamed => Self::Renamed,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionChange {
+    /// An entry was added or changed; again and again while a reply streams in. It can be one
+    /// above the pages held. A request (and its answer) changes the chat's status with it.
+    Entry(EntryId),
+    /// Its entries are other ones: the chat is new, a page of its transcript arrived, or it was
+    /// cut for an edit.
+    Transcript,
+    /// What is known of the chat beside its transcript: title, status, mode, queue, subagents.
+    Meta,
+    Terminal,
+    /// Its pull request or checkout.
+    PullRequest,
+    /// The hub drafted a commit message or pull request text.
+    PrDraft,
+    Removed,
+}
+
+impl Change {
+    /// What `event` changes.
+    pub(crate) fn of(event: &HubEvent) -> Self {
+        use SessionChange as C;
+        let (id, what) = match event {
+            HubEvent::SessionCreated { state } => (state.meta.id, C::Transcript),
+            HubEvent::Session { id, event } => (
+                *id,
+                match event {
+                    SessionEvent::Upsert { entry } => C::Entry(entry.id().to_string()),
+                    SessionEvent::AppendText { entry_id, .. } | SessionEvent::StreamEnd { entry_id } | SessionEvent::UserRef { entry_id, .. } | SessionEvent::Resolved { entry_id, .. } => C::Entry(entry_id.clone()),
+                    SessionEvent::Truncate { .. } => C::Transcript,
+                    _ => C::Meta,
+                },
+            ),
+            HubEvent::SessionMeta { meta } => (meta.id, C::Meta),
+            HubEvent::SessionRemoved { id } => (*id, C::Removed),
+            HubEvent::PrStatus { status } => (status.chat, C::PullRequest),
+            HubEvent::PrDraft { id, .. } => (*id, C::PrDraft),
+            HubEvent::Terminal { screen } => (screen.id, C::Terminal),
+            HubEvent::TerminalClosed { id } => (*id, C::Terminal),
+            _ => return Self::Other,
+        };
+        Self::Session(id, what)
+    }
+}
+
+struct Reader {
+    tx: Sender<Change>,
+    /// Weak, so the channel closes when the reader lets go of it.
+    rx: WeakReceiver<Change>,
+    last: Option<Change>,
+}
+
+impl Reader {
+    /// False once nobody listens.
+    fn tell(&mut self, change: &Change) -> bool {
+        // The same again while it still waits to be read says nothing new.
+        if self.last.as_ref() == Some(change) && !self.tx.is_empty() {
+            return !self.tx.is_closed();
         }
+        let sent = match self.tx.try_send(change.clone()) {
+            Ok(()) => change.clone(),
+            Err(TrySendError::Closed(_)) => return false,
+            Err(TrySendError::Full(_)) => {
+                let Some(rx) = self.rx.upgrade() else { return false };
+                while rx.try_recv().is_ok() {}
+                let _ = self.tx.try_send(Change::Snapshot);
+                Change::Snapshot
+            }
+        };
+        self.last = Some(sent);
+        true
     }
 }
 
-/// One changed file in the list.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct ChangedFileView {
-    /// Relative to the checkout; what `MothrClient::chat_change_patch` and a commit take.
-    pub path: String,
-    pub name: String,
-    /// The folder it's in (`""` for the root).
-    pub folder: String,
-    /// Where a renamed file came from.
-    pub old_path: Option<String>,
-    pub kind: ChangeKindView,
-    pub added: u32,
-    pub removed: u32,
-    pub binary: bool,
-    /// Git doesn't track it yet.
-    pub untracked: bool,
-    /// "100644 → 100755" when the permissions changed.
-    pub mode_change: Option<String>,
-    /// Too large to show in full.
-    pub clipped: bool,
-}
+#[derive(Default)]
+pub(crate) struct Readers(Mutex<Vec<Reader>>);
 
-/// What a chat's checkout holds.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct ChangesView {
-    /// What the files are compared with: the branch a worktree started from, or "HEAD".
-    pub against: String,
-    /// The checkout is the chat's own worktree.
-    pub worktree: bool,
-    pub files: Vec<ChangedFileView>,
-    /// More files changed than are listed.
-    pub omitted: u32,
-    pub added: u32,
-    pub removed: u32,
-}
-
-/// One file's patch, without git's header lines.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct PatchView {
-    pub file: ChangedFileView,
-    /// Hunks, one line per line: " context", "+added", "-removed", "@@ … @@". Empty for a binary
-    /// file, a mode change, a plain rename or a file too large to show.
-    pub patch: String,
-}
-
-pub fn changed_file_view(f: &GitFile) -> ChangedFileView {
-    ChangedFileView {
-        name: file_name(&f.path).to_string(),
-        folder: parent_path(&f.path).to_string(),
-        path: f.path.clone(),
-        old_path: f.old_path.clone(),
-        kind: f.status.into(),
-        added: f.added as u32,
-        removed: f.removed as u32,
-        binary: f.binary,
-        untracked: f.untracked,
-        mode_change: f.mode.as_ref().map(|(a, b)| format!("{a} → {b}")),
-        clipped: f.clipped,
+impl Readers {
+    pub fn add(&self) -> Receiver<Change> {
+        let (tx, rx) = async_channel::bounded(WAITING);
+        self.0.lock().push(Reader { tx, rx: rx.downgrade(), last: None });
+        rx
     }
-}
 
-pub fn changes_view(c: GitChanges) -> ChangesView {
-    let total = GitFile::total(&c.files);
-    ChangesView {
-        against: c.against,
-        worktree: c.worktree,
-        files: c.files.iter().map(changed_file_view).collect(),
-        omitted: c.omitted as u32,
-        added: total.added as u32,
-        removed: total.removed as u32,
+    /// Call after the change is in the store: a reader looks there as soon as it hears.
+    pub fn tell(&self, change: Change) {
+        self.0.lock().retain_mut(|r| r.tell(&change));
     }
-}
-
-pub fn patch_view(f: GitFile) -> PatchView {
-    // Git's own header (names, modes, hashes) is what the list already says.
-    let patch = f.patch.find("\n@@ ").map(|i| f.patch[i + 1..].trim_end().to_string()).unwrap_or_default();
-    PatchView { file: changed_file_view(&f), patch }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn file(patch: &str) -> GitFile {
-        GitFile {
-            path: "src/a.rs".into(),
-            old_path: None,
-            status: GitFileStatus::Modified,
-            added: 1,
-            removed: 1,
-            binary: false,
-            untracked: false,
-            mode: Some(("100644".into(), "100755".into())),
-            clipped: false,
-            patch: patch.into(),
+    fn entry(id: SessionId, n: usize) -> Change {
+        Change::Session(id, SessionChange::Entry(format!("e{n}")))
+    }
+
+    #[test]
+    fn a_streaming_reply_waits_as_one_change() {
+        let readers = Readers::default();
+        let rx = readers.add();
+        let id = SessionId::new_v4();
+        for _ in 0..1000 {
+            readers.tell(entry(id, 0));
         }
+        readers.tell(Change::Connection);
+        readers.tell(entry(id, 0));
+        assert_eq!(rx.len(), 3);
+        assert_eq!(rx.try_recv(), Ok(entry(id, 0)));
+        // Read, so the next one is news again.
+        while rx.try_recv().is_ok() {}
+        readers.tell(entry(id, 0));
+        assert_eq!(rx.try_recv(), Ok(entry(id, 0)));
     }
 
     #[test]
-    fn a_patch_is_shown_from_its_first_hunk() {
-        let v = patch_view(file("diff --git a/src/a.rs b/src/a.rs\nindex 1..2 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-a\n+b\n"));
-        assert_eq!(v.patch, "@@ -1 +1 @@\n-a\n+b");
-        assert_eq!((v.file.name.as_str(), v.file.folder.as_str()), ("a.rs", "src"));
-        assert_eq!(v.file.mode_change.as_deref(), Some("100644 → 100755"));
-        // Nothing to show for a change without hunks.
-        assert_eq!(patch_view(file("diff --git a/x b/x\nold mode 100644\nnew mode 100755\n")).patch, "");
+    fn a_slow_reader_is_told_to_look_at_everything() {
+        let readers = Readers::default();
+        let (slow, quick) = (readers.add(), readers.add());
+        let id = SessionId::new_v4();
+        for n in 0..WAITING * 3 {
+            readers.tell(entry(id, n));
+            assert_eq!(quick.try_recv(), Ok(entry(id, n)));
+        }
+        assert!(slow.len() <= WAITING);
+        assert_eq!(slow.try_recv(), Ok(Change::Snapshot));
     }
 
     #[test]
-    fn totals_add_up() {
-        let c = GitChanges { against: "main".into(), worktree: true, files: vec![file(""), file("")], omitted: 3 };
-        let v = changes_view(c);
-        assert_eq!((v.added, v.removed, v.omitted, v.files.len()), (2, 2, 3, 2));
+    fn a_reader_that_left_is_forgotten() {
+        let readers = Readers::default();
+        drop(readers.add());
+        readers.tell(Change::Other);
+        assert!(readers.0.lock().is_empty());
     }
 }

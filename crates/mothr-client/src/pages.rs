@@ -9,6 +9,7 @@
 
 use mothr_core::{Entry, SessionEvent, SessionId, SessionState, Unloaded};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// A transcript page to ask the hub for: the newest, or the one ending before an entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,7 +18,7 @@ pub struct PageRequest {
     pub before: Option<String>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Pages {
     /// The hub sends chats as outlines, and a transcript when asked.
     on_demand: bool,
@@ -34,7 +35,7 @@ pub struct Pages {
     paging: HashSet<SessionId>,
     /// The open chats as they were before a reconnect, shown until their transcripts are back,
     /// and whether each was whole. Only for the screen: the sessions have what the hub says now.
-    previous: HashMap<SessionId, (SessionState, bool)>,
+    previous: HashMap<SessionId, (Arc<SessionState>, bool)>,
 }
 
 impl Pages {
@@ -69,8 +70,8 @@ impl Pages {
                 continue;
             }
             let was = match self.shown.get(&id).map(Option::is_none) {
-                _ if !self.on_demand => Some((s, true)),
-                Some(whole) => Some((s, whole)),
+                _ if !self.on_demand => Some((Arc::new(s), true)),
+                Some(whole) => Some((Arc::new(s), whole)),
                 None => self.previous.remove(&id),
             };
             previous.extend(was.map(|w| (id, w)));
@@ -94,7 +95,7 @@ impl Pages {
                 *s = SessionState { entries, ..*state };
                 // After a reconnect, the older pages already read stay.
                 if let Some((before, whole)) = self.previous.remove(&id)
-                    && s.keep_earlier(before)
+                    && s.keep_earlier(Arc::unwrap_or_clone(before))
                     && whole
                 {
                     unloaded = None;
@@ -169,7 +170,7 @@ impl Pages {
 
     /// The open chat as it was before a reconnect, while its transcript is on its way.
     pub fn previous(&self, id: SessionId) -> Option<&SessionState> {
-        self.previous.get(&id).map(|(p, _)| p)
+        self.previous.get(&id).map(|(p, _)| &**p)
     }
 
     /// Whether older entries than the ones held exist on the hub.

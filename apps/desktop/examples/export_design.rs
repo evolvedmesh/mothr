@@ -7,7 +7,7 @@ use mothr_design::export::{ExportAssets, FontFile, build_storybook, export_html,
 use std::path::PathBuf;
 
 fn assets() -> ExportAssets {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/fonts");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/mothr-ui/assets/fonts");
     let fonts = [("Geist", 400), ("Geist", 500), ("Geist", 600), ("Geist", 700), ("Geist Mono", 400), ("Geist Mono", 500), ("Geist Mono", 600)]
         .into_iter()
         .filter_map(|(family, weight)| {

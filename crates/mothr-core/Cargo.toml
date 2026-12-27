@@ -10,7 +10,8 @@ serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 chrono.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+# Not the workspace's: "full" doesn't build for a browser.
+tokio = { version = "1", features = ["sync"] }
 dirs.workspace = true
 anyhow.workspace = true
 toml.workspace = true

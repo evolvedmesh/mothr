@@ -1,8 +1,10 @@
 //! The Artifact panel: what an agent made (a document, slides, a page, a picture), beside the
-//! chat, with export. The chat shows a card for each artifact ([`card`]); the panel opens
+//! chat, with export. The chat shows a card for each artifact (`mothr_ui::artifact::card`); the panel opens
 //! when one arrives and again from its card.
 
 use super::kit::*;
+pub use mothr_ui::artifact::Shown;
+use mothr_ui::artifact::{file_label, find_in, kind_icon, source_of};
 use super::tokens::{self, sz};
 use super::web_pane::{Target as WebTarget, WebPane};
 use crate::store::Store;
@@ -17,7 +19,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use mothr_artifacts::{Deck, Format, Slide, md::{Block, Span}};
+use mothr_artifacts::{Deck, Format};
+use mothr_ui::host::Picture;
+use mothr_ui::slides::slide_view;
 use mothr_core::*;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -35,38 +39,9 @@ pub use commands::export_commands;
 
 impl EventEmitter<ArtifactEvent> for ArtifactPanel {}
 
-/// An artifact as the transcript records it.
-#[derive(Clone)]
-pub struct Shown {
-    pub title: String,
-    pub kind: ArtifactKind,
-    pub path: PathBuf,
-    pub versions: Vec<ArtifactVersion>,
-    /// The page, for a link.
-    pub url: Option<String>,
-}
-
 /// The artifact `entry` of chat `session`.
 pub fn find(store: &Store, session: SessionId, entry: &str) -> Option<Shown> {
-    store.session(session)?.entries.iter().find_map(|e| match e {
-        Entry::Artifact { id, title, kind, path, versions, url, .. } if id == entry => Some(Shown { title: title.clone(), kind: *kind, path: path.clone(), versions: versions.clone(), url: url.clone() }),
-        _ => None,
-    })
-}
-
-fn kind_icon(kind: ArtifactKind) -> &'static str {
-    match kind {
-        ArtifactKind::Document => "file-text",
-        ArtifactKind::Slides => "presentation",
-        ArtifactKind::Html => "globe",
-        ArtifactKind::Image => "image",
-        ArtifactKind::Link => "palette",
-        ArtifactKind::Other => "file",
-    }
-}
-
-fn file_label(path: &Path) -> String {
-    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    find_in(store.session(session)?, entry)
 }
 
 // ------------------------------------------------------------------ export
@@ -99,14 +74,6 @@ pub fn export_items(menu: PopupMenu, kind: ArtifactKind, target: Target) -> Popu
         menu = menu.separator().item(PopupMenuItem::new("Copy Markdown").icon(icon("copy")).on_click(move |_, window, cx| copy_source(&t, window, cx)));
     }
     menu
-}
-
-/// The file the target names right now: an earlier copy or the live file.
-fn source_of(shown: &Shown, version: Option<usize>) -> PathBuf {
-    match version {
-        Some(v) if v >= 1 && v <= shown.versions.len() => shown.versions[v - 1].file.clone(),
-        _ => shown.path.clone(),
-    }
 }
 
 fn copy_source(t: &Target, window: &mut Window, cx: &mut App) {
@@ -158,64 +125,6 @@ pub fn save_as(t: &Target, format: Format, window: &mut Window, cx: &mut App) {
             });
         })
         .detach();
-}
-
-// ------------------------------------------------------------------ chat card
-
-/// The compact card the transcript shows for an artifact: a click opens the panel.
-pub fn card(shown: &Shown, target: Target, on_open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, pal: &tokens::Palette) -> impl IntoElement {
-    let pal = *pal;
-    let kind = shown.kind;
-    let meta = match (shown.versions.len(), &shown.url) {
-        (_, Some(url)) => format!("Opens in the Mothr window · {}", url.trim_start_matches("https://").split(['#', '?']).next().unwrap_or_default()),
-        (0 | 1, None) => format!("{} · {}", kind.label(), file_label(&shown.path)),
-        (n, None) => format!("{} · {} · {n} versions", kind.label(), file_label(&shown.path)),
-    };
-    let id = SharedString::from(format!("artifact-card-{}", target.entry));
-    h_flex()
-        .id(id)
-        .w_full()
-        .max_w(sz(520.))
-        .gap(sz(12.))
-        .p(sz(10.))
-        .items_center()
-        .rounded(sz(tokens::radius::LG))
-        .border_1()
-        .border_color(pal.border)
-        .bg(pal.surface)
-        .cursor_pointer()
-        .hover(move |d| d.bg(pal.surface_hover).border_color(pal.border_strong))
-        .on_click(on_open)
-        .child(
-            div()
-                .flex_none()
-                .size(sz(36.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(sz(tokens::radius::MD))
-                .bg(pal.brand_soft)
-                .text_color(pal.brand)
-                .child(icon(kind_icon(kind)).size(sz(18.))),
-        )
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap(sz(1.))
-                .child(div().truncate().text_size(sz(tokens::text::BASE)).font_weight(FontWeight::MEDIUM).child(shown.title.clone()))
-                .child(div().truncate().text_size(sz(tokens::text::SM)).text_color(pal.text_muted).child(meta)),
-        )
-        .when(kind != ArtifactKind::Link, |d| {
-            d.child(
-                Button::new(SharedString::from(format!("artifact-export-{}", target.entry)))
-                    .ghost()
-                    .small()
-                    .icon(icon("download"))
-                    .tooltip("Export")
-                    .dropdown_menu(move |menu, _, _| export_items(menu, kind, target.clone())),
-            )
-        })
 }
 
 // ------------------------------------------------------------------ panel
@@ -549,6 +458,7 @@ impl ArtifactPanel {
         let at = self.slide.min(n.saturating_sub(1));
         let Some(slide) = deck.slides.get(at) else { return empty_state("presentation", "No slides", "The file has no slides yet.", cx).into_any_element() };
         let base = shown.path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let picture = move |src: &str| Picture::File(if Path::new(src).is_absolute() { PathBuf::from(src) } else { base.join(src) });
         let (room_w, room_h) = self.room.get();
         // The stage is as wide as the room allows at 16:9, leaving space for the strip below.
         let reserved = f32::from(sz(150.));
@@ -571,7 +481,7 @@ impl ArtifactPanel {
                         this.go(i, cx);
                         window.focus(&this.focus, cx);
                     }))
-                    .child(slide_view(s, f32::from(sz(96.)), &base, &pal)),
+                    .child(slide_view(s, f32::from(sz(96.)), &picture, &pal)),
             );
         }
         let controls = h_flex()
@@ -586,7 +496,7 @@ impl ArtifactPanel {
             .size_full()
             .child(
                 self.room(
-                    v_flex().size_full().items_center().justify_center().gap(sz(10.)).child(div().rounded(sz(tokens::radius::MD)).border_1().border_color(pal.border).overflow_hidden().child(slide_view(slide, stage_w, &base, &pal))).child(controls),
+                    v_flex().size_full().items_center().justify_center().gap(sz(10.)).child(div().rounded(sz(tokens::radius::MD)).border_1().border_color(pal.border).overflow_hidden().child(slide_view(slide, stage_w, &picture, &pal))).child(controls),
                 ),
             )
             .when(!notes.is_empty(), |d| {
@@ -606,7 +516,7 @@ impl ArtifactPanel {
                 .id("artifact-doc")
                 .size_full()
                 .overflow_y_scroll()
-                .child(div().w_full().max_w(sz(720.)).mx_auto().px(sz(28.)).py(sz(24.)).child(TextView::new(state).selectable(true).style(super::chat::markdown_style(cx))))
+                .child(div().w_full().max_w(sz(720.)).mx_auto().px(sz(28.)).py(sz(24.)).child(TextView::new(state).selectable(true).style(mothr_ui::message::markdown_style(cx))))
                 .into_any_element(),
             Body::Slides(deck) => self.render_slides(deck, shown, cx),
             Body::Image => {
@@ -713,111 +623,3 @@ impl Render for ArtifactPanel {
 }
 
 // ------------------------------------------------------------------ slides, drawn natively
-
-/// One slide as an element `w` pixels wide at 16:9. Sizes follow the width, so the stage and the
-/// thumbnails are the same drawing at two scales.
-fn slide_view(slide: &Slide, w: f32, base: &Path, pal: &tokens::Palette) -> Div {
-    let k = w / 960.;
-    let cover = slide.is_title_slide();
-    let mut col = v_flex()
-        .flex_none()
-        .w(px(w))
-        .h(px(w * 9. / 16.))
-        .overflow_hidden()
-        .bg(pal.surface)
-        .text_color(pal.text)
-        .px(px(70. * k))
-        .py(px(52. * k))
-        .gap(px(10. * k));
-    if cover {
-        col = col.justify_center().items_center().text_center();
-    }
-    let sizes = if cover { [76., 46., 38., 34., 32., 32.] } else { [56., 44., 36., 33., 32., 32.] };
-    let body = if cover { 36. } else { 32. };
-    col.children(slide.blocks.iter().map(|b| block_view(b, k, body, &sizes, base, pal, cover)))
-}
-
-fn block_view(b: &Block, k: f32, body: f32, heads: &[f32; 6], base: &Path, pal: &tokens::Palette, cover: bool) -> AnyElement {
-    let text = |spans: &[Span], size: f32, bold: bool, color: Hsla| styled_spans(spans, px(size * k), bold, color, pal);
-    match b {
-        Block::Heading(level, spans) => {
-            let size = heads[usize::from(*level).clamp(1, 6) - 1];
-            div().w_full().child(text(spans, size, true, pal.text)).pb(px(size * k * 0.12)).into_any_element()
-        }
-        Block::Para(spans) => div().w_full().line_height(relative(1.35)).child(text(spans, body, false, if cover { pal.text_muted } else { pal.text })).into_any_element(),
-        Block::Image { src, .. } => {
-            let path = if Path::new(src).is_absolute() { PathBuf::from(src) } else { base.join(src) };
-            div().w_full().child(img(path).max_h(px(260. * k)).object_fit(ObjectFit::Contain)).into_any_element()
-        }
-        Block::Rule => div().w_full().h(px(1.)).bg(pal.border).into_any_element(),
-        Block::Quote(inner) => v_flex()
-            .w_full()
-            .pl(px(14. * k))
-            .border_l_2()
-            .border_color(pal.brand)
-            .text_color(pal.text_muted)
-            .gap(px(6. * k))
-            .children(inner.iter().map(|b| block_view(b, k, body, heads, base, pal, false)))
-            .into_any_element(),
-        Block::Code { text, .. } => v_flex()
-            .w_full()
-            .p(px(12. * k))
-            .rounded(px(6. * k))
-            .bg(pal.code_bg)
-            .font_family(tokens::FONT_MONO)
-            .text_size(px(24. * k))
-            .children(text.lines().map(|l| div().child(if l.is_empty() { " ".to_string() } else { l.replace('\t', "    ") })))
-            .into_any_element(),
-        Block::List { ordered, start, items } => v_flex()
-            .w_full()
-            .gap(px(6. * k))
-            .children(items.iter().enumerate().map(|(i, item)| {
-                let marker = if *ordered { format!("{}.", start + i as u64) } else { "•".to_string() };
-                h_flex()
-                    .w_full()
-                    .items_start()
-                    .gap(px(10. * k))
-                    .child(div().flex_none().min_w(px(24. * k)).text_size(px(body * k)).text_color(pal.text_muted).child(marker))
-                    .child(v_flex().flex_1().min_w_0().gap(px(4. * k)).children(item.iter().map(|b| block_view(b, k, body, heads, base, pal, false))))
-            }))
-            .into_any_element(),
-        Block::Table { head, rows } => {
-            let cell = |spans: &[Span], bold: bool| div().flex_1().min_w_0().px(px(8. * k)).py(px(5. * k)).border_1().border_color(pal.border).child(styled_spans(spans, px((body - 3.) * k), bold, pal.text, pal));
-            let mut t = v_flex().w_full();
-            t = t.child(h_flex().w_full().bg(pal.surface_hover).children(head.iter().map(|c| cell(c, true))));
-            for r in rows {
-                t = t.child(h_flex().w_full().children(r.iter().map(|c| cell(c, false))));
-            }
-            t.into_any_element()
-        }
-    }
-}
-
-/// Spans as one run of wrapped text with their bold, italic, code and link styling.
-fn styled_spans(spans: &[Span], size: Pixels, bold: bool, color: Hsla, pal: &tokens::Palette) -> Div {
-    let mut text = String::new();
-    let mut runs = vec![];
-    for s in spans {
-        if s.text.is_empty() {
-            continue;
-        }
-        text.push_str(&s.text);
-        let mut f = font(if s.code { tokens::FONT_MONO } else { tokens::FONT_UI });
-        if bold || s.bold {
-            f.weight = FontWeight::SEMIBOLD;
-        }
-        if s.italic {
-            f.style = FontStyle::Italic;
-        }
-        let c = if s.link.is_some() { pal.brand } else { color };
-        runs.push(TextRun {
-            len: s.text.len(),
-            font: f,
-            color: c,
-            background_color: s.code.then_some(pal.surface_hover),
-            underline: s.link.is_some().then_some(UnderlineStyle { thickness: px(1.), color: Some(c), wavy: false }),
-            strikethrough: s.strike.then_some(StrikethroughStyle { thickness: px(1.), color: Some(c) }),
-        });
-    }
-    div().text_size(size).child(StyledText::new(text).with_runs(runs))
-}

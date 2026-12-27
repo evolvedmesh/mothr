@@ -1,7 +1,7 @@
 #!/bin/sh
 # Sets Mothr's version everywhere it lives: the Cargo workspace (every crate and the desktop
 # app inherit it), its entries in Cargo.lock, and through Cargo.toml the Android app's
-# versionName (apps/mobile/composeApp/build.gradle.kts reads it from there).
+# versionName (apps/mobile/androidApp/build.gradle.kts reads it from there).
 #
 #   scripts/set-version.sh 1.2.0          the prepare-release workflow, committed on release/1.2.0
 #   scripts/set-version.sh 1.2.0-dev.3    the build jobs, for a nightly build (not committed)

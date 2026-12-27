@@ -3,7 +3,7 @@
 mod commands;
 
 use crate::store::Store;
-use crate::ui::home::{agent_menu, mode_icon};
+use crate::ui::options::{agent_menu, mode_icon};
 use crate::ui::kit::*;
 use crate::ui::tokens::{self, sz};
 use gpui_kit::component::{

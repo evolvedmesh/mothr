@@ -1,0 +1,20 @@
+[package]
+name = "mothr-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Mothr's GPUI components: the design system and the chat, shared by the desktop app, the phone app and the web app."
+
+[dependencies]
+# syntect highlights code in chat replies and diffs.
+gpui-kit = { workspace = true, features = ["syntect"] }
+mothr-core.workspace = true
+mothr-artifacts.workspace = true
+async-channel.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+web-time = "1"
+
+[dev-dependencies]
+mothr-git.workspace = true
+tempfile = "3"

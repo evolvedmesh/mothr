@@ -3,7 +3,6 @@
 // A GUI app on Windows: no console window behind it. Debug builds keep the console for logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-mod assets;
 mod computers;
 mod hub_link;
 mod remote;
@@ -82,7 +81,7 @@ fn main() {
     let settings = linked.as_ref().map(|l| l.hub.settings()).unwrap_or_else(|_| Settings::load());
 
     gpui_kit::application()
-        .with_assets(assets::Assets)
+        .with_assets(mothr_ui::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
             cx.bind_keys([

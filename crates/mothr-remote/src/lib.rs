@@ -1,7 +1,7 @@
 //! Mothr remote control.
 //!
 //! Serves an authenticated HTTP + WebSocket API on top of [`mothr_core::HubApi`] together
-//! with an embedded single-page web client, so the whole app can be driven from a phone,
+//! with an embedded single-page web app, so the whole app can be driven from a phone,
 //! tablet or another computer. Reachability options: the local network (bind address),
 //! Tailscale (a direct listener on the tailnet address) or Microsoft Dev Tunnels.
 //!
@@ -14,6 +14,7 @@ mod auth;
 pub mod door;
 pub mod nearby;
 mod server;
+mod web;
 mod tailnet;
 mod tunnel;
 

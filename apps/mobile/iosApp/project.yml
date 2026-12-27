@@ -1,5 +1,8 @@
 # XcodeGen spec for the iOS host. Generate the Xcode project on a Mac with:
 #   cd apps/mobile/iosApp && xcodegen generate
+#
+# Before each build Xcode runs Gradle, which builds crates/mothr-mobile as a static library and
+# links it with the Kotlin in ../shared into one static framework, MothrShared.
 name: Mothr
 options:
   bundleIdPrefix: dev.mothr
@@ -9,19 +12,39 @@ targets:
   Mothr:
     type: application
     platform: iOS
-    sources: [iosApp]
+    sources: [Sources]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.mothr.mobile
         PRODUCT_NAME: Mothr
-        INFOPLIST_FILE: iosApp/Info.plist
+        INFOPLIST_FILE: Info.plist
         SWIFT_VERSION: "5.0"
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/Mothr-Bridging-Header.h
+        TARGETED_DEVICE_FAMILY: "1,2"
         ENABLE_USER_SCRIPT_SANDBOXING: NO
-        FRAMEWORK_SEARCH_PATHS: "$(SRCROOT)/../composeApp/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)"
-        OTHER_LDFLAGS: ["$(inherited)", "-framework", "ComposeApp"]
+        # The Rust library is linked statically and its gpui_ios_* functions are called from Swift
+        # only: nothing in it may be stripped, and the debug dylib can't load it on a device.
+        ENABLE_DEBUG_DYLIB: NO
+        DEAD_CODE_STRIPPING: NO
+        FRAMEWORK_SEARCH_PATHS: "$(SRCROOT)/../shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)"
+        OTHER_LDFLAGS: ["$(inherited)", "-framework", "MothrShared", "-lc++"]
+    dependencies:
+      - sdk: AVFoundation.framework
+      - sdk: BackgroundTasks.framework
+      - sdk: CoreText.framework
+      - sdk: Metal.framework
+      - sdk: MetalKit.framework
+      - sdk: PhotosUI.framework
+      - sdk: QuartzCore.framework
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: UIKit.framework
+      - sdk: UniformTypeIdentifiers.framework
+      - sdk: UserNotifications.framework
+      - sdk: WebKit.framework
     preBuildScripts:
-      - name: Build Kotlin + Rust (Gradle)
+      - name: Build Rust + Kotlin (Gradle)
         basedOnDependencyAnalysis: false
         script: |
           cd "$SRCROOT/.."
-          ./gradlew :composeApp:embedAndSignAppleFrameworkForXcode
+          ./gradlew :shared:embedAndSignAppleFrameworkForXcode

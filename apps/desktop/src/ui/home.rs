@@ -1,8 +1,9 @@
 //! The launcher: pick an agent, a project and a permission mode, then start chatting.
 
-use super::chat::{file_chip, image_view, is_image, mime_for};
+use mothr_ui::host::Picture;
+use mothr_ui::message::{file_chip, image_view, is_image, mime_for};
 use super::kit::*;
-use super::options::{Pick, RunSettings, run_settings, settings_for};
+use super::options::{EDITOR_KEYS, Pick, RunSettings, mode_menu, mode_tip, run_settings, settings_for};
 use super::prompt_editor::{EditorInfo, PromptEditor, PromptEditorEvent, SaveState};
 use super::terminal::{TerminalEvent, TerminalView, docked};
 use super::{clip, tokens};
@@ -1091,109 +1092,6 @@ impl Home {
     }
 }
 
-#[cfg(target_os = "macos")]
-pub(super) const EDITOR_KEYS: &str = "⌘⇧E";
-#[cfg(not(target_os = "macos"))]
-pub(super) const EDITOR_KEYS: &str = "Ctrl+Shift+E";
-
-/// Button that picks one of the detected agents.
-pub fn agent_menu<T: 'static>(
-    id: &'static str,
-    agents: Vec<AgentInstall>,
-    current: Option<AgentKind>,
-    weak: WeakEntity<T>,
-    set: impl Fn(&mut T, AgentKind, &mut Context<T>) + Clone + 'static,
-) -> impl IntoElement {
-    Button::new(id)
-        .ghost()
-        .when_some(current, |b, k| b.icon(agent_logo(k)))
-        .label(current.map(|k| k.display_name()).unwrap_or("No agent"))
-        .dropdown_caret(true)
-        .dropdown_menu(move |mut menu, _, _| {
-            menu = menu.label("Agent");
-            for a in &agents {
-                let weak = weak.clone();
-                let set = set.clone();
-                let kind = a.kind;
-                let note = if a.available() { a.version.clone().map(|v| format!("  v{v}")).unwrap_or_default() } else { "  — not installed".into() };
-                menu = menu.item(
-                    PopupMenuItem::new(format!("{}{}", kind.display_name(), note))
-                        .icon(agent_logo(kind))
-                        .checked(current == Some(kind))
-                        .disabled(!a.available())
-                        .on_click(move |_, _, cx| {
-                            if let Some(e) = weak.upgrade() {
-                                e.update(cx, |t, cx| set(t, kind, cx));
-                            }
-                        }),
-                );
-            }
-            menu
-        })
-}
-
-/// Permission-mode picker. In a composer it is a quiet chip (`chip`: no caret, and the mode's
-/// description as its tooltip); in Settings it reads as a form control.
-pub fn mode_menu<T: 'static>(
-    id: impl Into<ElementId>,
-    agent: AgentKind,
-    modes: Vec<PermissionMode>,
-    mode: PermissionMode,
-    chip: Option<String>,
-    weak: WeakEntity<T>,
-    set: impl Fn(&mut T, PermissionMode, &mut Window, &mut Context<T>) + Clone + 'static,
-) -> impl IntoElement {
-    let danger = mode.is_dangerous();
-    Button::new(id)
-        .ghost()
-        .icon(icon(mode_icon(mode)))
-        .label(agent.mode_label(mode))
-        .map(|b| match &chip {
-            Some(tip) => b.tooltip(tip.clone()),
-            None => b.dropdown_caret(true),
-        })
-        .when(danger, |b| b.text_color(hex(0xEF4444)))
-        .dropdown_menu(move |mut menu, _, _| {
-            menu = menu.label("Permissions");
-            for m in &modes {
-                let m = *m;
-                let spec = agent.mode_spec(m);
-                let weak = weak.clone();
-                let set = set.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(format!("{} — {}", spec.label, spec.description))
-                        .icon(icon(mode_icon(m)))
-                        .checked(m == mode)
-                        .on_click(move |_, window, cx| {
-                            if let Some(e) = weak.upgrade() {
-                                e.update(cx, |t, cx| set(t, m, window, cx));
-                            }
-                        }),
-                );
-            }
-            menu
-        })
-}
-
-/// The tooltip of a mode picker: what `agent` calls the mode, and what it does.
-pub fn mode_tip(agent: AgentKind, mode: PermissionMode) -> String {
-    let spec = agent.mode_spec(mode);
-    format!("{} — {}", spec.label, spec.description)
-}
-
-pub fn mode_icon(m: PermissionMode) -> &'static str {
-    match m {
-        PermissionMode::Ask => "shield-check",
-        PermissionMode::AcceptEdits => "file-pen",
-        PermissionMode::Auto => "zap",
-        PermissionMode::Plan => "map",
-        PermissionMode::AllowAll => "shield-alert",
-        PermissionMode::Autopilot => "plane",
-        PermissionMode::DontAsk => "file-check",
-        PermissionMode::ReadOnly => "eye",
-    }
-}
-
 impl Home {
     /// Developer hook: type a message and send it, to see the branch question.
     pub fn dev_send(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1411,7 +1309,7 @@ impl Render for Home {
                     h_flex()
                         .gap_1()
                         .items_center()
-                        .child(if is_image(p) { image_view(p, format!("home-att-{i}"), 72., 56., cx).into_any_element() } else { file_chip(p, cx).into_any_element() })
+                        .child(if is_image(p) { image_view(p, &Picture::File(p.clone()), format!("home-att-{i}"), 72., 56., cx).into_any_element() } else { file_chip(p, cx).into_any_element() })
                         .child(
                             Button::new(ElementId::Name(format!("home-rm-att-{i}").into()))
                                 .ghost()

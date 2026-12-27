@@ -108,7 +108,7 @@ fn a_chat_runs_in_its_own_worktree() {
     let meta = hub.session(id).unwrap().meta;
     assert_eq!(meta.cwd(), w.path);
     assert_eq!(meta.project, repo, "the chat still belongs to the repo it came from");
-    // The folder can be browsed (the web client and the phone ask for it by path).
+    // The folder can be browsed (the web app and the phone ask for it by path).
     assert!(hub.list_dir(&w.path, "").unwrap().entries.iter().any(|e| e.name == "a.txt"));
 
     // A second chat with the same words gets a name of its own.

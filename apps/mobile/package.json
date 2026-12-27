@@ -1,12 +1,12 @@
 {
   "name": "@mothr/mobile",
   "private": true,
-  "description": "Mothr for phones: Kotlin Multiplatform + Compose UI over the shared Rust client (crates/mothr-client).",
+  "description": "Mothr for phones: the Android and iOS shell around the screens in crates/mothr-pocket.",
   "scripts": {
-    "build": "./gradlew :composeApp:assembleDebug --console=plain",
-    "dev": "./gradlew :composeApp:installDebug --console=plain && adb shell am start -n dev.mothr.mobile/.MainActivity",
-    "test": "./gradlew :composeApp:testDebugUnitTest --console=plain",
-    "lint": "./gradlew :composeApp:compileDebugKotlinAndroid --console=plain"
+    "build": "./gradlew :androidApp:assembleDebug --console=plain",
+    "dev": "./gradlew :androidApp:installDebug --console=plain && adb shell am start -n dev.mothr.mobile/.MainActivity",
+    "test": "./gradlew :androidApp:testDebugUnitTest --console=plain",
+    "lint": "./gradlew :androidApp:compileDebugKotlin --console=plain"
   },
   "dependencies": {
     "@mothr/crates": "workspace:*"

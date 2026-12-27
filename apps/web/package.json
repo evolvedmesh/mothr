@@ -1,0 +1,11 @@
+{
+  "name": "@mothr/web",
+  "private": true,
+  "description": "Mothr in a browser: the phone app's screens as WebAssembly, served by a computer's hub.",
+  "scripts": {
+    "build": "bun build.ts",
+    "dev": "bun build.ts --dev",
+    "test": "cargo check -p mothr-web --target wasm32-unknown-unknown",
+    "lint": "cargo clippy -p mothr-web --target wasm32-unknown-unknown -- -D warnings"
+  }
+}

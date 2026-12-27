@@ -3,9 +3,13 @@
 
 use super::*;
 use crate::ui::artifact::{Target, export_commands};
-use crate::ui::options::{mode_command, setting_commands};
+use crate::ui::commands::options::{mode_command, setting_commands};
+use crate::ui::commands::{changes, pr, prompt_editor};
+use crate::ui::host::host;
 use crate::ui::palette::{Commands, not_empty};
-use crate::ui::{accounts, pr, worktree};
+use crate::ui::{accounts, worktree};
+use mothr_ui::composer::{apply_pick, settings_of};
+use mothr_ui::transcript::tool_diff;
 
 /// A message's first line, short enough for a list.
 fn gist(text: &str) -> String {
@@ -46,11 +50,11 @@ impl ChatView {
         let v = this.read(cx);
         let store = v.store.clone();
         let Some(s) = store.read(cx).session(v.id).cloned() else { return };
-        let (id, busy) = (v.id, v.is_busy(cx));
+        let (id, busy) = (v.id, v.composer.read(cx).is_busy(cx));
 
         Self::asked(this, &s, out, cx);
         if let Some(editor) = this.read(cx).editor() {
-            PromptEditor::commands(&editor, out, cx);
+            prompt_editor::commands(&editor, out, cx);
         }
         Self::composer(this, &s, busy, out, cx);
         Self::settings(this, &s, busy, out, cx);
@@ -86,10 +90,10 @@ impl ChatView {
 
         // The panels on screen.
         let v = this.read(cx);
-        let (changes, artifact) = (v.changes.clone().filter(|_| v.changes_open), v.artifact.clone().filter(|_| v.artifact_open));
+        let (panel, artifact) = (v.changes.clone().filter(|_| v.changes_open), v.artifact.clone().filter(|_| v.artifact_open));
         let (graph, map, terminal) = (v.graph.clone().filter(|_| v.graph_open), v.agent_map.clone().filter(|_| v.agents_open), v.terminal.clone().filter(|_| v.terminal_open));
-        if let Some(p) = changes {
-            ChangesPanel::commands(&p, out, cx);
+        if let Some(p) = panel {
+            changes::commands(&p, store.read(cx).hub.is_local(), out, cx);
         }
         if let Some(p) = artifact {
             ArtifactPanel::commands(&p, out, cx);
@@ -107,7 +111,7 @@ impl ChatView {
 
     /// Permissions and questions waiting for an answer, in this chat.
     fn asked(this: &Entity<Self>, s: &SessionState, out: &mut Commands, cx: &App) {
-        let v = this.read(cx);
+        let dock = this.read(cx).question.clone();
         let mut edits = 0;
         for e in &s.entries {
             match e {
@@ -133,27 +137,24 @@ impl ChatView {
                 }
                 Entry::Question(q) if q.answers.is_none() => {
                     let n = q.questions.len().max(1);
-                    let qi = v.question_step.get(&q.id).copied().unwrap_or(0).min(n - 1);
+                    let (qi, picked) = dock.read(cx).step(q);
                     let Some(question) = q.questions.get(qi) else { continue };
                     let multi = question.multi_select;
-                    let picked = v.answers.get(&q.id).and_then(|a| a.get(qi)).cloned().unwrap_or_default();
                     for o in &question.options {
                         let (entry, label) = (q.id.clone(), o.label.clone());
-                        out.on(this, "Needs You", format!("{} — {}", if multi { "Pick or Unpick" } else { "Answer" }, o.label), move |v, window, cx| {
+                        out.on(&dock, "Needs You", format!("{} — {}", if multi { "Pick or Unpick" } else { "Answer" }, o.label), move |v, window, cx| {
                             if multi {
-                                return v.pick_answer(&entry, qi, &label, true, cx);
+                                v.pick_answer(&entry, qi, &label, true, cx);
+                            } else {
+                                v.answer(&entry, qi, n, &label, window, cx);
                             }
-                            v.answers.entry(entry.clone()).or_default().resize(n, vec![]);
-                            v.answers.entry(entry.clone()).or_default()[qi].clear();
-                            v.pick_answer(&entry, qi, &label, false, cx);
-                            v.next_question(&entry, qi, n, window, cx);
                         })
                         .id("question.answer")
                         .detail(question.question.clone())
                         .about(o.description.clone().unwrap_or_default())
                         .on(picked.contains(&o.label));
                     }
-                    let (me, entry) = (this.downgrade(), q.id.clone());
+                    let (me, entry) = (dock.downgrade(), q.id.clone());
                     out.ask("Needs You", "Type an Answer…", question.question.clone(), "", not_empty, move |text, window, cx| {
                         me.update(cx, |v, cx| {
                             v.pick_answer(&entry, qi, text.trim(), multi, cx);
@@ -164,14 +165,11 @@ impl ChatView {
                     .detail(question.question.clone());
                     if !picked.is_empty() {
                         let entry = q.id.clone();
-                        out.on(this, "Needs You", if qi + 1 == n { "Send the Answer" } else { "Next Question" }, move |v, window, cx| v.next_question(&entry, qi, n, window, cx)).id("question.next");
+                        out.on(&dock, "Needs You", if qi + 1 == n { "Send the Answer" } else { "Next Question" }, move |v, window, cx| v.next_question(&entry, qi, n, window, cx)).id("question.next");
                     }
                     if qi > 0 {
                         let entry = q.id.clone();
-                        out.on(this, "Needs You", "Previous Question", move |v, _, cx| {
-                            v.question_step.insert(entry.clone(), qi - 1);
-                            cx.notify();
-                        });
+                        out.on(&dock, "Needs You", "Previous Question", move |v, _, cx| v.previous_question(&entry, cx));
                     }
                     let entry_id = q.id.clone();
                     out.on(this, "Needs You", "Skip the Question", move |v, window, cx| v.dispatch(SessionCommand::AnswerQuestion { entry_id: entry_id.clone(), answers: vec![] }, window, cx));
@@ -220,58 +218,40 @@ impl ChatView {
         if !v.can_write(cx) {
             return;
         }
-        let typed = !v.input.read(cx).value().trim().is_empty() || !v.attachments.is_empty() || !v.commit_refs.is_empty();
-        if typed && v.editor.is_none() {
+        let (me, c) = (&v.composer, v.composer.read(cx));
+        if c.has_draft(cx) && v.editor.is_none() {
             if busy {
                 let steer = s.meta.agent.supports_steering();
-                if steer && v.editing.is_none() {
-                    out.on(this, "Chat", "Steer the Agent With This Message", |v, window, cx| v.send(Delivery::Steer, window, cx)).keys("enter");
+                if steer && c.editing().is_none() {
+                    out.on(me, "Chat", "Steer the Agent With This Message", |v, window, cx| v.send(Delivery::Steer, window, cx)).keys("enter");
                 }
-                out.on(this, "Chat", "Queue This Message", |v, window, cx| v.send(Delivery::Normal, window, cx)).keys(if steer { "secondary-shift-enter" } else { "enter" });
-                out.on(this, "Chat", "Send This Message Now", |v, window, cx| v.send(Delivery::Interrupt, window, cx)).keys("alt-enter").detail("Stops the current turn");
+                out.on(me, "Chat", "Queue This Message", |v, window, cx| v.send(Delivery::Normal, window, cx)).keys(if steer { "secondary-shift-enter" } else { "enter" });
+                out.on(me, "Chat", "Send This Message Now", |v, window, cx| v.send(Delivery::Interrupt, window, cx)).keys("alt-enter").detail("Stops the current turn");
             } else {
-                out.on(this, "Chat", "Send Message", |v, window, cx| v.send(Delivery::Normal, window, cx)).keys("enter");
+                out.on(me, "Chat", "Send Message", |v, window, cx| v.send(Delivery::Normal, window, cx)).keys("enter");
             }
-            out.on(this, "Chat", "Clear the Message Box", |v, window, cx| {
-                v.editing = None;
-                v.attachments.clear();
-                v.commit_refs.clear();
-                v.input.update(cx, |i, cx| i.set_value("", window, cx));
-                cx.notify();
-            });
+            out.on(me, "Chat", "Clear the Message Box", |v, window, cx| v.clear(window, cx));
         }
-        if v.editing.is_some() {
-            out.on(this, "Chat", "Stop Editing the Message", |v, window, cx| v.cancel_edit(window, cx)).alias("Cancel Edit").keys("escape");
+        if c.editing().is_some() {
+            out.on(me, "Chat", "Stop Editing the Message", |v, window, cx| v.cancel_edit(window, cx)).alias("Cancel Edit").keys("escape");
         }
-        out.on(this, "Chat", "Attach Files…", |v, window, cx| v.attach(window, cx)).alias("Add Images");
-        for (i, path) in v.attachments.iter().enumerate() {
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            out.on(this, "Chat", format!("Remove Attachment {name}"), move |v, _, cx| {
-                if i < v.attachments.len() {
-                    v.attachments.remove(i);
-                    cx.notify();
-                }
-            })
-            .id("chat.unattach");
+        out.on(this, "Chat", "Attach Files…", |v, _, cx| v.pick_files(cx)).alias("Add Images");
+        for path in c.attachments() {
+            let file = path.clone();
+            out.on(me, "Chat", format!("Remove Attachment {}", folder_name(path)), move |v, _, cx| v.unattach(&file, cx)).id("chat.unattach");
         }
-        for (i, r) in v.commit_refs.iter().enumerate() {
-            out.on(this, "Chat", format!("Remove Commit {}", r.short()), move |v, _, cx| {
-                if i < v.commit_refs.len() {
-                    v.commit_refs.remove(i);
-                    cx.notify();
-                }
-            })
-            .id("chat.unref")
-            .detail(r.subject.clone());
+        for r in c.commit_refs() {
+            let commit = r.clone();
+            out.on(me, "Chat", format!("Remove Commit {}", r.short()), move |v, _, cx| v.remove_commit(&commit, cx)).id("chat.unref").detail(r.subject.clone());
         }
-        if v.editor.is_none() && v.editor_allowed {
+        if v.editor.is_none() && c.editor_allowed() {
             out.on(this, "Chat", "Write in the Full-Screen Editor", |v, window, cx| v.open_editor(window, cx)).keys("secondary-shift-e").alias("Open Prompt Editor");
         }
         let commands = if s.commands.iter().any(|c| !c.skill) { s.commands.clone() } else { store.read(cx).known_commands(s.meta.agent) };
         for c in commands {
             let cmd = c.clone();
             out.on(this, "Slash", format!("/{}", c.name), move |v, window, cx| {
-                v.pick_slash(&cmd, window, cx);
+                v.composer.update(cx, |c, cx| c.pick_slash(&cmd, window, cx));
                 v.focus(window, cx);
             })
             .detail(c.description.clone().unwrap_or_default())
@@ -284,23 +264,8 @@ impl ChatView {
         let v = this.read(cx);
         let (id, store, m) = (v.id, v.store.clone(), &s.meta);
         if !s.models.is_empty() {
-            let (efforts, contexts) = settings_for(&s.models, m.model.as_deref());
-            let run = RunSettings {
-                agents: vec![],
-                agent: Some(m.agent),
-                models: s.models.clone(),
-                model: m.model.clone(),
-                efforts,
-                effort: m.effort.clone(),
-                contexts,
-                context: m.context_limit.clone(),
-                allow_default: false,
-                compact: false,
-            };
-            let me = this.downgrade();
-            setting_commands(out, &run, move |pick, window, cx| {
-                me.update(cx, |v, cx| v.apply_pick(pick, window, cx)).ok();
-            });
+            let host = host(&store);
+            setting_commands(out, &settings_of(s, false), move |pick, window, cx| apply_pick(&host, id, pick, window, cx));
         }
         if !m.is_subagent() {
             let modes = if s.models.is_empty() { permission_modes(m.agent, &store.read(cx).known_models(m.agent, m.account.as_deref()), m.model.as_deref()) } else { s.permission_modes() };
@@ -369,7 +334,7 @@ impl ChatView {
         out.copy("Chat", if live.is_some() { "Copy Worktree Path" } else { "Copy Folder Path" }, cwd.display().to_string()).id("chat.copy-path");
         if live.is_some() {
             let store = store.clone();
-            out.add("Chat", "Remove Worktree…", move |window, cx| worktree::ask(store.clone(), id, false, window, cx));
+            out.add("Chat", "Remove Worktree…", move |window, cx| worktree::ask(host(&store), id, false, window, cx));
         }
         if !m.is_subagent() {
             let others: Vec<mothr_core::Workspace> = {
@@ -387,12 +352,13 @@ impl ChatView {
             }
         }
         out.send(&store, "Chat", "Archive Chat", AppCommand::Archive { id, archived: true });
-        out.add("Chat", "Delete Chat", move |window, cx| worktree::delete_chat(&store, id, window, cx));
+        out.add("Chat", "Delete Chat", move |window, cx| worktree::delete_chat(&host(&store), id, window, cx));
     }
 
     /// The messages: reading, copying, quoting, editing, and what the agent made.
     fn transcript(this: &Entity<Self>, s: &SessionState, out: &mut Commands, window: &mut Window, cx: &mut App) {
         let writes = !s.meta.is_subagent();
+        let (composer, shown) = (this.read(cx).composer.clone(), this.read(cx).transcript.clone());
         let editable = s.meta.agent.supports_edit() && s.meta.parent.is_none();
         // Newest first: that is the one meant most of the time.
         let mut messages: Vec<(EntryId, String, bool, bool)> = vec![];
@@ -416,22 +382,22 @@ impl ChatView {
         if !selection.is_empty() {
             out.copy("Chat", "Copy Selection", selection.clone());
             if writes {
-                out.on(this, "Chat", "Quote the Selection in Your Reply", move |v, window, cx| v.quote_in_reply(&selection, window, cx));
+                out.on(&composer, "Chat", "Quote the Selection in Your Reply", move |v, window, cx| v.quote(&selection, window, cx));
             }
         }
         if let Some((entry, text, ..)) = messages.iter().find(|m| !m.2) {
             out.copy("Chat", "Copy the Last Reply", text.clone()).alias("Copy Answer");
-            if let Some((state, _)) = this.read(cx).markdown.get(entry) {
-                out.copy("Chat", "Copy the Last Reply as Plain Text", state.read(cx).rendered_text().as_str().to_string());
+            if let Some(plain) = shown.read(cx).plain_text(entry, cx) {
+                out.copy("Chat", "Copy the Last Reply as Plain Text", plain);
             }
             if writes {
                 let text = text.clone();
-                out.on(this, "Chat", "Quote the Last Reply", move |v, window, cx| v.quote_in_reply(&text, window, cx));
+                out.on(&composer, "Chat", "Quote the Last Reply", move |v, window, cx| v.quote(&text, window, cx));
             }
         }
         if let Some((entry, text, ..)) = messages.iter().find(|m| m.3) {
             let (entry, text) = (entry.clone(), text.clone());
-            out.on(this, "Chat", "Edit and Resend Your Last Message", move |v, window, cx| v.start_edit(entry.clone(), text.clone(), window, cx));
+            out.on(&composer, "Chat", "Edit and Resend Your Last Message", move |v, window, cx| v.start_edit(entry.clone(), text.clone(), window, cx));
         }
         if !messages.is_empty() {
             let who = |user: bool| if user { "You" } else { "The agent" };
@@ -442,16 +408,16 @@ impl ChatView {
                 }
             });
             if writes {
-                let (me, list) = (this.clone(), messages.clone());
+                let (me, list) = (composer.clone(), messages.clone());
                 out.pick("Chat", "Quote a Message…", "Which message to quote in your reply", move |out, _, _| {
                     for (_, text, user, _) in &list {
                         let quoted = text.clone();
-                        out.item(&me, gist(text), move |v, window, cx| v.quote_in_reply(&quoted, window, cx)).detail(who(*user));
+                        out.item(&me, gist(text), move |v, window, cx| v.quote(&quoted, window, cx)).detail(who(*user));
                     }
                 });
             }
             if messages.iter().any(|m| m.3) {
-                let (me, list) = (this.clone(), messages.clone());
+                let (me, list) = (composer.clone(), messages.clone());
                 out.pick("Chat", "Edit and Resend a Message…", "The conversation goes on from the one you pick", move |out, _, _| {
                     for (entry, text, _, _) in list.iter().filter(|m| m.3) {
                         let (entry, text) = (entry.clone(), text.clone());
@@ -521,42 +487,14 @@ impl ChatView {
             }
         }
         // Folded steps and reasoning, all at once.
-        out.on(this, "Chat", "Expand All Steps", |v, _, cx| {
-            let Some(s) = v.store.read(cx).session(v.id) else { return };
-            let mut keys: Vec<EntryId> = s.entries.iter().filter(|e| matches!(e, Entry::Tool(_) | Entry::Thinking { .. })).map(|e| e.id().to_string()).collect();
-            keys.extend(fold_steps(&s.entries).into_iter().filter_map(|f| match f {
-                Fold::Steps(steps) => Some(steps.id),
-                Fold::Entry(_) => None,
-            }));
-            v.expanded.extend(keys);
-            cx.notify();
-        });
-        if !this.read(cx).expanded.is_empty() {
-            out.on(this, "Chat", "Collapse All Steps", |v, _, cx| {
-                v.expanded.clear();
-                cx.notify();
-            });
+        out.on(&shown, "Chat", "Expand All Steps", |v, _, cx| v.expand_all(cx));
+        if shown.read(cx).any_expanded() {
+            out.on(&shown, "Chat", "Collapse All Steps", |v, _, cx| v.collapse_all(cx));
         }
-        out.on(this, "Chat", "Scroll to the Latest Message", |v, _, cx| {
-            v.follow = true;
-            v.scroll.scroll_to_bottom();
-            cx.notify();
-        })
-        .alias("Jump to Bottom");
-        out.on(this, "Chat", "Scroll to the Top", |v, _, cx| {
-            v.follow = false;
-            v.scroll.set_offset(point(px(0.), px(0.)));
-            cx.notify();
-        });
-        let (id, earlier) = (s.meta.id, this.read(cx).store.read(cx).has_earlier(s.meta.id));
-        if earlier || s.entries.len() > this.read(cx).shown {
-            out.on(this, "Chat", "Load Earlier Messages", move |v, _, cx| {
-                if v.store.read(cx).session(id).is_some_and(|s| s.entries.len() <= v.shown) {
-                    v.store.update(cx, |s, _| s.load_earlier(id));
-                }
-                v.shown += EARLIER_STEP;
-                cx.notify();
-            });
+        out.on(&shown, "Chat", "Scroll to the Latest Message", |v, _, cx| v.scroll_to_end(cx)).alias("Jump to Bottom");
+        out.on(&shown, "Chat", "Scroll to the Top", |v, _, cx| v.scroll_to_top(cx));
+        if shown.read(cx).has_earlier(cx) {
+            out.on(&shown, "Chat", "Load Earlier Messages", |v, _, cx| v.show_earlier(cx));
         }
     }
 

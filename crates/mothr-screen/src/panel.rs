@@ -4,8 +4,8 @@
 
 use ab_glyph::{Font as _, FontRef, PxScale, ScaleFont as _, point};
 
-const REGULAR: &[u8] = include_bytes!("../../../apps/desktop/assets/fonts/Geist-400.ttf");
-const MEDIUM: &[u8] = include_bytes!("../../../apps/desktop/assets/fonts/Geist-500.ttf");
+const REGULAR: &[u8] = include_bytes!("../../mothr-ui/assets/fonts/Geist-400.ttf");
+const MEDIUM: &[u8] = include_bytes!("../../mothr-ui/assets/fonts/Geist-500.ttf");
 
 // The app's dark palette (`ui/tokens.rs`): the panel lies over any picture, so it doesn't follow
 // the theme.

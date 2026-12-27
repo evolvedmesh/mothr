@@ -40,6 +40,7 @@ use mothr_core::*;
 use mothr_client::local::HubClient;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1332,7 +1333,7 @@ impl Workspace {
                 let id = this.store.read(cx).sessions.iter().rev().find(|s| s.meta.parent.is_none()).map(|s| s.meta.id);
                 if let Some(id) = id {
                     this.open_session(id, window, cx);
-                    super::pr::dev_form(&form[3..], this.store.clone(), id, window, cx);
+                    super::pr::dev_form(&form[3..], super::host::host(&this.store), id, window, cx);
                 }
             }
             _ => {}
@@ -1356,21 +1357,21 @@ impl Workspace {
         let mut images: Vec<PathBuf> = match self.route {
             Route::Session(id) => {
                 let store = self.store.read(cx);
-                let images = store.session(id).map(|s| chat_images(&s.entries)).unwrap_or_default();
-                // The chat names them where the hub has them; the viewer shows the copies here.
-                images.iter().map(|p| crate::repo::local_path(&store.hub, p, cx)).collect()
+                store.session(id).map(|s| chat_images(&s.entries)).unwrap_or_default()
             }
             _ => vec![],
         };
-        let index = match images.iter().position(|p| *p == path) {
-            Some(i) => i,
+        let store = self.store.clone();
+        let (index, resolve): (usize, mothr_ui::lightbox::Resolve) = match images.iter().position(|p| *p == path) {
+            // The chat names them where the hub has them; the viewer shows the copies here.
+            Some(i) => (i, Rc::new(move |p, cx| super::host::picture(store.read(cx), p, cx))),
             None => {
                 // Not part of the transcript (a composer attachment): show it on its own.
                 images = vec![path];
-                0
+                (0, Rc::new(|p, _| mothr_ui::host::Picture::File(p.to_path_buf())))
             }
         };
-        let lightbox = cx.new(|cx| Lightbox::new(images, index, cx));
+        let lightbox = cx.new(|cx| Lightbox::new(images, index, resolve, cx));
         self._subs.push(cx.subscribe_in(&lightbox, window, |this, _, ev: &LightboxEvent, window, cx| match ev {
             LightboxEvent::Close => this.close_image(window, cx),
         }));
@@ -1694,16 +1695,7 @@ impl Render for Workspace {
                                 .bottom(sz(8.))
                                 .map(|d| if sidebar_right { d.right(sz(side_w + 8.)) } else { d.left(sz(side_w + 8.)) })
                                 .occlude()
-                                .child(usage::panel(
-                                    store,
-                                    current.as_ref(),
-                                    cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        this.store.update(cx, |s, cx| {
-                                            s.dispatch(AppCommand::RefreshUsage, window, cx);
-                                        });
-                                    }),
-                                    cx,
-                                )),
+                                .child(usage::panel(&super::host::host(&self.store), current.as_ref(), cx)),
                         )
                     })
                     .when_some(self.picker.clone().map(|p| p.into_any_element()).or_else(|| self.resume.clone().map(|r| r.into_any_element())).or_else(|| self.switcher.clone().map(|s| s.into_any_element())), |el, picker| {
@@ -1746,7 +1738,7 @@ fn chat_images(entries: &[Entry]) -> Vec<PathBuf> {
     let mut out = vec![];
     for e in entries {
         match e {
-            Entry::User { attachments, .. } => out.extend(attachments.iter().filter(|a| super::chat::is_image(&a.path)).map(|a| a.path.clone())),
+            Entry::User { attachments, .. } => out.extend(attachments.iter().filter(|a| mothr_ui::message::is_image(&a.path)).map(|a| a.path.clone())),
             Entry::Image { path, .. } => out.push(path.clone()),
             _ => {}
         }

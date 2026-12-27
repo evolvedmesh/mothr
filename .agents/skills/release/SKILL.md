@@ -140,7 +140,7 @@ hotfix/0.2.2 (cut from main by Prepare release, kind hotfix) ──PR──▶ m
 - Notes group the changes under Features (and anything breaking), Fixes, Performance and
   Reverts, as `- **scope**: Subject`, oldest first.
 - Never edit `version` by hand: only the release branch's bot commit sets it. The Android
-  `versionName` comes from `Cargo.toml` (`composeApp/build.gradle.kts`); the crates report it
+  `versionName` comes from `Cargo.toml` (`androidApp/build.gradle.kts`); the crates report it
   through `CARGO_PKG_VERSION` (e.g. ACP `clientInfo`). Older dev prereleases
   (`0.2.0-dev.1` … `0.2.1-dev.1`) came from semantic-release and have no files.
 
@@ -276,7 +276,7 @@ gh run view <id> --log-failed
 | Release run: "v… is already released; nothing to release" | the push to `main` didn't change `Cargo.toml`'s version (not a release pull request); expected |
 | push of the tag, a `release/*` branch or sync-dev's merge rejected | the App isn't a bypass actor on the tag/`dev` ruleset, or isn't installed on the repo |
 | sync-dev: "main doesn't merge cleanly into dev" | it opened a pull request from `sync/main-into-dev-<sha>` into `dev`. Resolve the conflicts on that branch locally (`git switch sync/…`, `git merge origin/dev -m "chore: merge dev into sync/…"`, fix, `git commit --no-edit`, push), then merge it into `dev` with a merge commit before the next release. Not GitHub's **Resolve conflicts** or **Update branch** buttons: their "Merge branch …" commits break the commit message rule. Never resolve them on `main` |
-| `cargoBuildAndroidArm64Release` fails reading `target/release/build/<crate>/<hash>/output` | Gobley 0.3.7 vs Cargo 1.100+'s new build-dir layout; the job pins `RUSTUP_TOOLCHAIN` 1.93.0. Keep it until Gobley supports the new layout |
+| `cargoBuildAndroidArm64Release` fails reading `target/release/build/<crate>/<hash>/output` | Gobley 0.3.7 vs Cargo 1.100+'s new build-dir layout; the job pins `RUSTUP_TOOLCHAIN` 1.99.1, the newest before it. Keep it until Gobley supports the new layout |
 | windows job: `Inno Setup … doesn't match its checksum` | the pinned download changed upstream; check the release on jrsoftware/issrc before updating `$InnoSha256` |
 | windows job: `Failed to find fxc.exe` | the runner image lost the Windows SDK; set `GPUI_FXC_PATH` to an `fxc.exe` |
 | `--locked` fails in the linux job | `Cargo.lock` out of date on the branch; run `cargo update -w` and commit |
@@ -293,7 +293,7 @@ Ask the user before deleting tags or releases.
 ## Before changing the workflow
 
 - Runners are pinned (`ubuntu-24.04`); bump them on purpose.
-- `NDK_VERSION` must match `ndkVersion` in `composeApp/build.gradle.kts`.
+- `NDK_VERSION` must match `ndkVersion` in `apps/mobile/shared/build.gradle.kts` and `androidApp/build.gradle.kts`.
 - The apt list in the linux job (`build.yml`) is the reference for GPUI's system libraries and
   the web view helper's (GTK 3, WebKitGTK 4.1); `ci.yml`'s `rust` job installs the same list and
   lints the helper with `--features window`, which the workspace run leaves off.

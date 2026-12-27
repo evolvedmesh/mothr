@@ -17,7 +17,7 @@ What you'd like Mothr to do.
 **Which parts does it touch?**
 - [ ] Desktop app
 - [ ] Phone app
-- [ ] Web client
+- [ ] Web app
 - [ ] A specific agent: [e.g. Claude Code, Codex, Copilot, OpenCode, Hermes]
 
 **Alternatives you've considered**

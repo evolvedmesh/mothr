@@ -20,11 +20,11 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, watch};
 
-const INDEX_HTML: &str = include_str!("../assets/index.html");
 const LOGIN_HTML: &str = include_str!("../assets/login.html");
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// Mothr's app icon (apps/desktop/macos/icon.svg, cropped to its tile): the favicon and the installed app's icon.
 const ICON_SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='18 18 72 72'><rect x='18' y='18' width='72' height='72' rx='16.2' fill='#0B0C0F'/><path d='M38,68 L38,40 L54,58 L70,40 L70,68' fill='none' stroke='#ECECF1' stroke-width='6.5' stroke-linecap='round' stroke-linejoin='round'/><circle cx='54' cy='72' r='3.5' fill='#8B7CF6'/></svg>";
+/// The pairing page's.
 const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; frame-src 'self'; connect-src 'self' ws: wss:; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
 #[derive(Clone)]
@@ -42,7 +42,7 @@ pub struct AppState {
     pub door: Option<Arc<crate::door::Door>>,
 }
 
-/// The routes: the API a phone or the web client uses, and `extra` ones (with the same
+/// The routes: the API a phone or the web app uses, and `extra` ones (with the same
 /// authentication) for whoever embeds the server.
 pub fn router(state: AppState, extra: Router<AppState>) -> Router {
     let api = Router::new()
@@ -64,6 +64,7 @@ pub fn router(state: AppState, extra: Router<AppState>) -> Router {
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
     Router::new()
         .route("/", get(index))
+        .route("/web/{tag}/{name}", get(crate::web::file))
         .route("/manifest.webmanifest", get(manifest))
         .route("/icon.svg", get(icon))
         .route("/api/hello", get(hello))
@@ -106,7 +107,7 @@ async fn security_headers(req: Request, next: Next) -> Response {
         HeaderValue::from_static("nosniff"),
     );
     h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
-    // An artifact's page sets its own (it is shown in a frame of the web client).
+    // An artifact's page sets its own (it is shown in a frame of the web app).
     h.entry("x-frame-options").or_insert(HeaderValue::from_static("DENY"));
     res
 }
@@ -162,14 +163,7 @@ async fn index(State(st): State<AppState>, headers: HeaderMap, uri: Uri) -> Resp
         return login_page("That pairing token is not valid.");
     }
     if auth::authorize(&headers, &uri, &st.token).is_some() {
-        return (
-            [
-                (header::CACHE_CONTROL, "no-cache"),
-                (header::CONTENT_SECURITY_POLICY, CSP),
-            ],
-            Html(INDEX_HTML),
-        )
-            .into_response();
+        return crate::web::page();
     }
     if !auth::presented_tokens(&headers, &uri).is_empty() {
         tokio::time::sleep(FAILURE_DELAY).await;
@@ -362,7 +356,7 @@ async fn artifact(State(st): State<AppState>, Path((id, entry)): Path<(SessionId
             let mut res = ([(header::CONTENT_TYPE, mime)], bytes).into_response();
             let h = res.headers_mut();
             // Pages and pictures of an agent run in a sandbox of their own: no scripts reach the
-            // web client, and an HTML artifact may only be framed by it.
+            // web app, and an HTML artifact may only be framed by it.
             h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox allow-scripts allow-popups allow-forms"));
             h.insert("x-frame-options", HeaderValue::from_static("SAMEORIGIN"));
             h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
@@ -381,7 +375,7 @@ async fn artifact(State(st): State<AppState>, Path((id, entry)): Path<(SessionId
 }
 
 /// A design made as Mothr design files, as one self-contained page (the same HTML export the
-/// desktop makes, without its fonts and icons): for the web client and the phone, which can't
+/// desktop makes, without its fonts and icons): for the web app and the phone, which can't
 /// reach the desktop's live Storybook. A design made in Claude Design has claude.ai pages instead.
 async fn design_page(State(st): State<AppState>, Path(id): Path<SessionId>) -> Response {
     let not_found = |why: &str| (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": why }))).into_response();

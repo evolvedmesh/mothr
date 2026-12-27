@@ -477,11 +477,6 @@ impl Store {
         merge_skill_commands(&own, &self.skills)
     }
 
-    /// The workflow runs of the repo at `project`, if Mothr watches it.
-    pub fn github_repo(&self, project: &std::path::Path) -> Option<&RepoRuns> {
-        self.github.repos.iter().find(|r| r.project == project)
-    }
-
     /// Whether `source` is being installed right now.
     pub fn installing(&self, source: &SkillSource) -> bool {
         self.skills_installing.contains(source)

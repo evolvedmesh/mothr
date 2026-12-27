@@ -10,9 +10,9 @@ use flate2::{write::ZlibEncoder, Compression};
 use std::collections::BTreeMap;
 use std::io::Write;
 
-const REGULAR: &[u8] = include_bytes!("../../../apps/desktop/assets/fonts/Geist-400.ttf");
-const BOLD: &[u8] = include_bytes!("../../../apps/desktop/assets/fonts/Geist-700.ttf");
-const MONO: &[u8] = include_bytes!("../../../apps/desktop/assets/fonts/GeistMono-400.ttf");
+const REGULAR: &[u8] = include_bytes!("../../mothr-ui/assets/fonts/Geist-400.ttf");
+const BOLD: &[u8] = include_bytes!("../../mothr-ui/assets/fonts/Geist-700.ttf");
+const MONO: &[u8] = include_bytes!("../../mothr-ui/assets/fonts/GeistMono-400.ttf");
 
 type Rgb = (f32, f32, f32);
 const TEXT: Rgb = (0.11, 0.11, 0.12);

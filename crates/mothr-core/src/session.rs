@@ -1,7 +1,7 @@
 //! Sessions, transcript entries, the events agents emit and the reducer that applies them.
 //!
-//! The same reducer ([`SessionState::apply`]) runs in the hub, in the GPUI app and (ported
-//! to JS) in the remote web client, so every view of a session converges on the same state.
+//! The same reducer ([`SessionState::apply`]) runs in the hub, on the desktop, on the phone and
+//! in the browser, so every view of a session converges on the same state.
 
 use crate::agent::{AgentKind, PermissionMode};
 use crate::usage::ContextUsage;

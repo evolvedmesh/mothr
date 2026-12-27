@@ -3,7 +3,7 @@
 A native, GPU-rendered desktop app for coding-agent chats. Mothr runs **Claude Code, GitHub
 Copilot, Codex, OpenCode and Hermes** behind one interface of its own. It talks to each agent
 over its machine protocol and never shows the agent's terminal UI. A companion Android app and a
-web client let you follow and answer your chats from your phone.
+web app let you follow and answer your chats from your phone.
 
 Built in Rust with [GPUI](https://gpui.rs) via [`gpui-kit`](https://gpui-kit.com). Mothr is
 released for Linux (x86_64, X11 and Wayland), macOS (11 Big Sur and later, Apple silicon),
@@ -195,9 +195,8 @@ background so they're ready to install.
     or, with a Chromium-family browser installed, PDF. No tool is needed for the rest: the
     files are written by Mothr (`mothr-artifacts`). Pictures aren't carried into PDF, Word and
     PowerPoint files yet, only their alt text.
-  - The web client shows the same card and panel (a full-screen sheet on narrow screens; web
-    pages run in a sandboxed frame), and the phone app opens artifacts full screen and shares
-    an export through the Android share sheet.
+  - The phone app and the web app open them full screen (web pages run in a sandboxed frame)
+    and share or save an export.
 - **Each agent's own permission modes**, under its own names, and nothing else: Claude Code
   has Manual, Accept edits, Plan, Auto and Bypass Permissions; Copilot has Agent, Plan, Assisted,
   Allow All and Autopilot; Codex has Read Only, Default and Full Access; OpenCode has Build and
@@ -221,7 +220,7 @@ background so they're ready to install.
     tool requests, answer its questions, or stop it
 - **Working with messages**:
   - **Copy:** any message, from the hover actions (its Markdown source), and every fenced code
-    block or command output, from the button in its corner. The web client and the phone app
+    block or command output, from the button in its corner. The web app and the phone app
     have the same buttons.
   - **Context menus:** right-click a message on the desktop to copy it, the selection or a link
     (or open the link), select all of it, quote it in your reply, or edit and resend it.
@@ -234,7 +233,7 @@ background so they're ready to install.
     changes back to that point (Claude's file checkpoints), rewinds the conversation with a
     truncating resume, and sends the new text.
   - **Queue:** messages sent while the agent is busy wait in a visible queue and send
-    themselves when the turn ends. Each queued item has "Send now" and remove. The web client and
+    themselves when the turn ends. Each queued item has "Send now" and remove. The web app and
     the phone app show the same queue, with Steer and Send now beside Send while the agent works.
   - **Keys:** Enter steers a running turn, Alt+Enter stops the
     turn and sends now, Ctrl+Shift+Enter queues, Shift+Enter inserts a newline.
@@ -247,8 +246,8 @@ background so they're ready to install.
     prompt full screen as Markdown, with a live preview beside it (Split) or instead of it.
     Ctrl+Enter sends, Esc goes back to the box. The composer of any chat has it too, with the
     same text and attachments: while the agent works, Ctrl+Enter steers (or queues, where the
-    agent can't steer), Ctrl+Shift+Enter queues and Alt+Enter sends now. The web client's
-    expand button and the phone's expand button open the same kind of full-screen editor.
+    agent can't steer), Ctrl+Shift+Enter queues and Alt+Enter sends now. The phone app and
+    the web app have the same full-screen editor.
   - **Steer:** Claude Code takes the message into the running turn and reads it at its next
     step. ACP agents (Copilot, Codex, OpenCode, Hermes) have no mid-turn input, so Mothr waits
     until no tool call is running, pauses the turn and sends the message in the same breath: the
@@ -294,7 +293,7 @@ background so they're ready to install.
   about uncommitted files and commits that exist nowhere else, and keeps the branch unless you
   tick *Also delete the branch*; nothing is removed without that yes. Worktrees whose folder
   vanished are pruned at startup. Settings → Repos → *Worktree for each chat* makes it the default for
-  the desktop's new-chat box (the box remembers your last pick); the web client and the phone
+  the desktop's new-chat box (the box remembers your last pick); the web app and the phone
   remember the choice per repo. Branches keep the name they were made with when a chat is
   retitled.
 - **From a chat to a merged pull request.** A chat in a git repo has a pull request button in
@@ -313,8 +312,8 @@ background so they're ready to install.
   own. *Merge…* offers squash, merge commit or rebase, only what the repo allows, and asks first;
   after a merge the panel offers to remove the worktree, or to switch the checkout back to the
   base branch. Everything needs `gh` signed in (the panel shows the sign-in help otherwise);
-  the web client and the phone have the same panel (the phone lists the files with checkboxes
-  too; the web client's commit form commits everything).
+  the web app and the phone have the same panel (the phone lists the files with checkboxes
+  too; the web app's commit form commits everything).
 - **Resume any agent's chats.** "Resume a chat" under the new-chat box (`Ctrl+Shift+R`)
   lists the conversations every installed agent keeps on its own, newest first, with search
   and an agent filter. They include ones started in the agent's CLI, another app, or a Mothr
@@ -335,7 +334,7 @@ background so they're ready to install.
   - keys go to the shell (`Ctrl+P`, `Ctrl+R` and friends included); copy and paste with
     `Ctrl+Shift+C` / `Ctrl+Shift+V`, select with the mouse, scroll back with the wheel or
     `Shift+PageUp`
-  - hiding it keeps the shell running; the hub owns it, so the web client and the phone show
+  - hiding it keeps the shell running; the hub owns it, so the web app and the phone show
     and type into the same shell
 - **General chats.** These aren't tied to any repo. They're for questions and quick tasks
   anywhere on the system, such as editing a config file. They run from your home directory.
@@ -389,7 +388,7 @@ background so they're ready to install.
   many as you like (the area scrolls sideways when they get narrow). Each pane is a full chat
   with its own composer; its X closes it, the chat stays in the sidebar. A chat's menu (or
   `Ctrl+Alt+O`) moves it to a window of its own that shows only the chat. Panes aren't
-  remembered across restarts, and the web client and phone don't have them.
+  remembered across restarts, and the web app and phone don't have them.
 - **GitHub Actions.** Through the `gh` CLI (nothing else to install or configure), a repo's
   header (in a chat and on the Repos page) gets a workflow button: the newest runs, which
   are running, and a link to each. When a run passes or fails, the chats running in that
@@ -407,7 +406,7 @@ background so they're ready to install.
 - **Saved preferences**:
   - the permission mode new chats start in, per agent (Settings → New chats); optionally,
     remember the last mode you chose for each agent and start there (modes that approve
-    everything aren't remembered). The web client and phone start in the same mode.
+    everything aren't remembered). The web app and phone start in the same mode.
   - optionally, remember the last agent and model you used and start new chats with them
     (Settings → New chats)
 - **Workspaces.** Groups of chats you switch between, like a browser's spaces. Each keeps its
@@ -423,7 +422,7 @@ background so they're ready to install.
     (`CLAUDE.md`, settings, skills, plugins, MCP servers, past chats, memory) is the one set you
     have in `~/.claude`
   - pick the account per workspace (its card on the Workspaces page), or for one chat in the
-    new-chat box; the web client and phone can pick it too
+    new-chat box; the web app and phone can pick it too
   - a running chat goes on with the other account when you switch it in its menu (Account), for
     example when one hits its limit. Mothr never switches by itself
   - to sign in where your browser holds the other account, copy the link into a private window
@@ -532,7 +531,7 @@ background so they're ready to install.
     devices on Tailscale in); any other asks, and the computer being joined shows who and from
     where, to Allow or Deny. Joining gives the same access a pairing link does.
 - **Mothr Remote.** Controls the whole app from a phone or another computer. It's a
-  token-protected web client (installable as a PWA) with live streaming, approvals, answers,
+  token-protected web app (installable as a PWA) with live streaming, approvals, answers,
   new chats and each chat's terminal (your shell on the computer, in the chat's repo). It can
   be reached on the LAN, directly over your **Tailscale** tailnet (no extra setup beyond being
   signed in), or through **Dev Tunnels**. The app shows a QR code for pairing.
@@ -554,7 +553,7 @@ background so they're ready to install.
     (the checkout against its last commit, untracked files included), which may hold your own
     work too.
   - Edits still waiting for your decision stay at the top with Accept and Reject; they aren't
-    on disk yet. The web client and the phone have a read-only Changes view (file, `+N −M`,
+    on disk yet. The web app and the phone have a read-only Changes view (file, `+N −M`,
     tap for the patch) fed by the same git data, fetched on demand.
   - When the permission mode asks before editing (Claude Code's **Manual**), the edit appears as a review card:
     nothing is written until you **Accept** it, and **Reject** tells the agent no.
@@ -649,7 +648,8 @@ workspace:
 ```
 apps/
   desktop          mothr-app: the GPUI desktop app (binary: `mothr`)
-  mobile           Kotlin Multiplatform + Compose app (Android, iOS): a native remote for Mothr
+  mobile           the phone app's shell (Android, iOS); its screens are crates/mothr-pocket
+  web              the same screens in a browser (WebAssembly), embedded in the hub
 crates/
   mothr-core       domain model: agents, sessions, transcript entries, events + reducer,
                    usage model, settings, the HubApi trait
@@ -663,11 +663,13 @@ crates/
   mothr-skills     skill library: installs from GitHub, git, links and folders; skills.sh search
   mothr-terminal   terminals beside chats: the user's shell on a pty (alacritty_terminal), shared
                    by the desktop view and remote clients
-  mothr-remote     axum server + embedded web client, tunnels, QR; the hub's own endpoint for
+  mothr-ui         the GPUI components the desktop, phone and web apps share
+  mothr-pocket     the phone's and the browser's screens, on mothr-ui and mothr-client
+  mothr-remote     axum server + the embedded web app, tunnels, QR; the hub's own endpoint for
                    the desktop app
   mothr-hubd       the background hub: `mothr-hubd` runs the hub and the remote server in a
                    process of its own (no GPU or display libraries needed)
-  mothr-client     remote-API client shared with the mobile app (UniFFI); `local` is the
+  mothr-client     remote-API client of the phone and web apps; `local` is the
                    desktop app's link to the background hub
   mothr-update     updates: newest GitHub release, checksum-verified downloads, install layouts
   mothr-artifacts  what agents make: slide format, Markdown to PDF / Word / PowerPoint / HTML
@@ -679,9 +681,9 @@ scripts/           release helpers (set-version.sh)
 ```
 
 - **One state model everywhere.** Every view of a session (hub, desktop, phone through
-  `mothr-client`, web client) applies the same `SessionEvent`s through the same reducer
-  (`SessionState::apply`). The web client runs a hand-written JS port of it, kept in step by
-  hand.
+  and browser through `mothr-client`) applies the same `SessionEvent`s through the same reducer
+  (`SessionState::apply`). What the apps show in common is one set of GPUI
+  views (`mothr-ui`).
 - **Transports**:
   - Claude Code uses `claude -p --input-format stream-json --permission-prompt-tool stdio`. That
     gives permission prompts, rate-limit events, permission-mode and model switching, and Remote
@@ -710,6 +712,16 @@ next to it, `mothr-hubd`: a debug `cargo run` builds that too before it connects
 `MOTHR_HUB_NO_BUILD=1` to skip, or `MOTHR_HUBD=<path>` to use another), and a release build
 needs `cargo build --release -p mothr-app -p mothr-hubd`. The mobile app's own build steps are in
 [apps/mobile/README.md](apps/mobile/README.md).
+
+The web app a hub serves is built apart and embedded in `mothr-hubd`; without it the page only
+says so:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --locked --version 0.2.130   # the version in Cargo.lock
+bun apps/web/build.ts                                       # wasm-opt (binaryen) makes it smaller
+cargo build -p mothr-hubd
+```
 
 Linux needs Rust (stable) and GPUI's system libraries. On Ubuntu/Debian:
 
@@ -824,7 +836,10 @@ The workflows' headers list the secrets they need; the `release` skill has the d
   history; `DRIVE_ACCOUNT=<folder>` runs Claude Code on the account in that folder.
 - `cargo run -p mothr-agents --example past -- <agent_id> [session id]`: list an agent's past
   chats as the resume picker sees them (with a Claude Code session id, print its history).
-- `cargo run -p mothr-remote --example demo`: the remote web client against a fake hub.
+- `cargo run -p mothr-remote --example demo`: a fake hub for the web and phone apps.
+- `cargo run -p mothr-pocket --example preview`: the phone app's screens in a desktop window
+  (`MOTHR_PREVIEW_LINK=<pairing link>`, `MOTHR_PREVIEW_SIZE=412x892`, `MOTHR_PREVIEW_THEME=light`).
+- `MOTHR_WEB_DIR=<dir>`: a hub serves the web app from there (`bun apps/web/build.ts --dev --out <dir>`).
 - `cargo run -p mothr-skills --example skills -- search|browse|add|local [arg]`: the skill library
   from the shell (use a throwaway `MOTHR_HOME`).
 
@@ -857,16 +872,19 @@ The workflows' headers list the secrets they need; the `release` skill has the d
   NVIDIA, AMF, Media Foundation and VideoToolbox paths are built but untested. The captured
   picture is copied to the CPU and converted there (about 3.4 ms at 4K) before the GPU encodes
   it; colors are 4:2:0, so thin colored text is a little soft. No sound yet. The phone and the
-  web client don't view screens.
-- The phone and web client open claude.ai pages in the browser (they need their own sign-in) and show
+  web app don't view screens.
+- The web app needs a browser with WebGL 2. It brings its own fonts for Latin, Greek and Cyrillic
+  and draws emoji, Chinese, Japanese and Korean with the browser's; Arabic, Hebrew, Thai and
+  Indic scripts show as boxes there.
+- The phone and web app open claude.ai pages in the browser (they need their own sign-in) and show
   a Mothr-files design as the desktop's one-page HTML export, not the live Storybook.
 
 ## License
 
 Mothr is released under the [MIT License](LICENSE). Bundled third-party assets keep their own
-licenses: the Geist and JetBrains Mono fonts (SIL OFL), the Nerd Fonts symbols (MIT), Lucide icons (ISC) and the agent logos from Lobe Icons
+licenses: the Geist, JetBrains Mono and Noto Color Emoji fonts (SIL OFL), the Nerd Fonts symbols (MIT), Lucide icons (ISC) and the agent logos from Lobe Icons
 (MIT; the marks are their owners' trademarks); see the notices next to each. PDF exports embed
-Geist (SIL OFL, `apps/desktop/assets/fonts/OFL.txt`). The Rust crates the exports use
+Geist (SIL OFL, `crates/mothr-ui/assets/fonts/OFL.txt`). The Rust crates the exports use
 (`pulldown-cmark`, `zip`, `flate2`, `ttf-parser`) and the web view (`wry`, `tao`) are MIT or
 Apache-2.0. `mothr-media` contains FFmpeg (LGPL 2.1 or later) and NVIDIA's and AMD's codec
 headers (MIT); releases carry their licenses and notice (`licenses/NOTICE-media.md`), and the
