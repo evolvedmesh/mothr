@@ -285,7 +285,8 @@ cargo clippy --workspace --all-targets        # keep it warning-free
   While working on it: `bun apps/web/build.ts --dev --out <dir>` and a server started with
   `MOTHR_WEB_DIR=<dir>`. Lint it with
   `cargo clippy -p mothr-web --target wasm32-unknown-unknown -- -D warnings` (CI does).
-- Debug builds use `opt-level = 1` (dependencies at 3); release uses thin LTO and one codegen
+- Debug builds use `opt-level = 1` (dependencies at 3) and keep only line numbers of our crates as
+  debug info (`CARGO_PROFILE_DEV_DEBUG=full` for a debugger); release uses thin LTO and one codegen
   unit, so `cargo build --release` takes several minutes. Don't use it as an edit loop.
 - Windows code paths compile only for a Windows target. From Linux, check them with
   `XWIN_ACCEPT_LICENSE=1 cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets`

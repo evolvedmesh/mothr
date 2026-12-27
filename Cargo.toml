@@ -64,8 +64,12 @@ gpui-kit = { path = "vendor/gpui-kit" }
 
 [profile.dev]
 opt-level = 1
+# File and line numbers for backtraces, without the full debug info that made `target` huge. For a
+# debugger: `CARGO_PROFILE_DEV_DEBUG=full cargo build`.
+debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 3
+debug = false
 # It takes `len() - 1` of an empty text and means the -1 (Android's indices are signed). A debug
 # build would panic at the first letter typed into an empty field.
 [profile.dev.package.accesskit_android]
