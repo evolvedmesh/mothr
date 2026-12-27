@@ -1,0 +1,36 @@
+# gpui-kit 0.10.0's facade with one change: GPUI's platform without its default `multithreaded`
+# feature, which in a browser needs a nightly compiler and SharedArrayBuffer. See README.md.
+[package]
+name = "gpui-kit"
+version = "0.10.0"
+description = "GPUI Kit: one dependency for building desktop applications with GPUI, GPUI Base, GPUI Component and default assets."
+license = "Apache-2.0"
+repository = "https://github.com/longbridge/gpui-kit"
+edition = "2024"
+publish = false
+
+[lib]
+doctest = false
+
+[features]
+default = ["component", "assets"]
+component = ["dep:gpui-component"]
+assets = ["dep:gpui-kit-assets"]
+syntect = ["component", "gpui-component/syntect"]
+
+[dependencies]
+gpui_macros = { package = "gpui-pre-macros", version = "=0.3.12" }
+gpui = { package = "gpui-pre", version = "=0.3.12" }
+gpui-base = "0.10.0"
+gpui-component = { version = "0.10.0", optional = true }
+gpui-kit-assets = { version = "0.10.0", optional = true }
+
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", default-features = false, features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+gpui_web = { package = "gpui-pre-web", version = "=0.3.12", default-features = false }
+
+[lints.rust]
+# The features this copy leaves out (GPUI Fast, the test harness) are still named in lib.rs.
+unexpected_cfgs = "allow"
