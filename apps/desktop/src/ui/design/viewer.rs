@@ -227,7 +227,7 @@ impl DesignViewer {
         let store = self.store.clone();
         let view = cx.new(|cx| ChatView::new(id, store, window, cx));
         // The chat is a panel here, with no window for the full-screen editor.
-        view.update(cx, |v, _| v.disallow_editor());
+        view.update(cx, |v, cx| v.disallow_editor(cx));
         self._subs.push(cx.subscribe(&view, |this, _, ev: &ChatEvent, cx| match ev {
             ChatEvent::Open(id) => cx.emit(ViewerEvent::OpenChat(*id)),
             // The chat moves to a window of its own; the design keeps the room.

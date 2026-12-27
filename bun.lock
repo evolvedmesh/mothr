@@ -20,6 +20,9 @@
         "@mothr/crates": "workspace:*",
       },
     },
+    "apps/web": {
+      "name": "@mothr/web",
+    },
     "crates": {
       "name": "@mothr/crates",
     },
@@ -30,6 +33,8 @@
     "@mothr/desktop": ["@mothr/desktop@workspace:apps/desktop"],
 
     "@mothr/mobile": ["@mothr/mobile@workspace:apps/mobile"],
+
+    "@mothr/web": ["@mothr/web@workspace:apps/web"],
 
     "@turbo/darwin-64": ["@turbo/darwin-64@2.11.12", "", { "os": "darwin", "cpu": "x64" }, "sha512-IF9fY2GVKpwSs+aAmby8BKb8qgGPZl0lhBER3HpPRxfY5jtA3veKXPqphiI5+jEhqXh3OXXpG73kHv990lqfWQ=="],
 

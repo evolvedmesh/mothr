@@ -1,6 +1,6 @@
 ---
 name: run-mothr
-description: Launch Mothr to see a change working - the desktop app on an isolated profile, the web client and phone app against the demo hub, or an Android build on an emulator. Use when asked to run, start, try or screenshot Mothr, or before reporting a UI or remote change as done.
+description: Launch Mothr to see a change working - the desktop app on an isolated profile, the web app and phone app against the demo hub, or an Android build on an emulator. Use when asked to run, start, try or screenshot Mothr, or before reporting a UI or remote change as done.
 ---
 
 # Run Mothr
@@ -52,7 +52,7 @@ headless gamescope, so nothing opens on the user's screen, and hands you a PNG t
 Without gamescope, run the app as above and use the platform's screenshot tool. Check light
 and dark if you touched colors.
 
-## Web client and phone, without real agents
+## Web app and phone, without real agents
 
 The demo hub is a fake `HubApi` with canned chats; no agents or desktop app needed:
 
@@ -68,9 +68,13 @@ with reasoning levels on the "default" entry, like Claude Code does.
 If the phone app is already installed from a release, `adb install -r` refuses the debug build
 (`INSTALL_FAILED_VERSION_DOWNGRADE`); add `-d`.
 
-- Web client: open `http://127.0.0.1:7979/?token=devtoken-devtoken-devtoken`. It is
-  `crates/mothr-remote/assets/index.html`, compiled into the server with `include_str!`, so
-  restart the example after editing it.
+- The phone's and browser's screens in a desktop window, the quickest loop (F1 is Back):
+  `MOTHR_PREVIEW_LINK='http://127.0.0.1:7979/?token=devtoken-devtoken-devtoken' MOTHR_PREVIEW_SIZE=412x892 cargo run -p mothr-pocket --example preview`
+  (`MOTHR_PREVIEW_THEME=light`, `MOTHR_PREVIEW_MOUSE=1` for mouse instead of touch,
+  `MOTHR_PREVIEW_STATE=<file>` for its saved state). Run it in the headless gamescope to take shots.
+- Web app: `bun apps/web/build.ts --dev --out <dir>` (about a minute), start the demo with
+  `MOTHR_WEB_DIR=<dir>`, open `http://127.0.0.1:7979/?token=devtoken-devtoken-devtoken`. It draws
+  into one canvas: take screenshots and click by coordinates. A panic is in the browser's console.
 - Make an agent stop for you: start a chat whose prompt contains "permission" or "question";
   add "later" to delay it 8 s (time to background the phone app and see the notification):
 
@@ -84,28 +88,31 @@ If the phone app is already installed from a release, `adb install -r` refuses t
 
 ```sh
 cd apps/mobile
-# Gobley 0.3.7 can't read Cargo 1.100+'s build dir; unset ANDROID_SDK_ROOT if it points
+# Gobley 0.3.7 can't read Cargo 1.100+'s build dir and GPUI needs more than 1.93; unset ANDROID_SDK_ROOT if it points
 # at a different SDK than ANDROID_HOME.
-RUSTUP_TOOLCHAIN=1.93.0 env -u ANDROID_SDK_ROOT ./gradlew :composeApp:installDebug --console=plain
+RUSTUP_TOOLCHAIN=1.99.1 env -u ANDROID_SDK_ROOT ./gradlew :androidApp:installDebug -Pmothr.abis=x86_64 --console=plain
 ```
 
 - Start an emulator first if none is running: `emulator -list-avds`, then
-  `emulator -avd <name> -no-window -no-audio -no-snapshot-save` (background), and wait with
+  `emulator -avd <name> -no-window -no-audio -no-snapshot-save -gpu host` (background), and wait with
   `adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'`.
+  Not `-gpu swiftshader_indirect`: GPUI's debug shaders crash the emulator (36.3) with it.
 - To test the R8 release build instead: `assembleRelease -Pmothr.abis=x86_64` (emulator ABI),
-  then `adb install -r composeApp/build/outputs/apk/release/composeApp-release.apk`.
+  then `adb install -r androidApp/build/outputs/apk/release/androidApp-release.apk`.
 - Launch: `adb shell am start -W -n dev.mothr.mobile/.MainActivity`.
-- Pair with the demo hub, which the emulator reaches at `10.0.2.2`. There is no deep link, so
-  drive the UI with adb:
-  1. `adb shell uiautomator dump /sdcard/ui.xml && adb shell cat /sdcard/ui.xml` lists
-     Compose nodes with `text` and `bounds`.
-  2. Tap the `EditText` under "Pairing link" (`adb shell input tap X Y`), then
-     `adb shell input text 'http://10.0.2.2:7979/?token=devtoken-devtoken-devtoken'`.
-  3. Dump again (closing the keyboard moves the layout) and tap "Connect".
-  4. The chat list ("Chats", "Needs you", …) means the Rust client is connected.
-- Crashes: `adb logcat -d | grep -E 'FATAL|AndroidRuntime|UnsatisfiedLink|NoSuchMethod|ClassNotFound'`.
+- Pair with the demo hub, which the emulator reaches at `10.0.2.2`, by a deep link (the link goes
+  in URL-encoded):
+
+  ```sh
+  adb shell "am start -W -a android.intent.action.VIEW -d 'mothr://pair?link=http%3A%2F%2F10.0.2.2%3A7979%2F%3Ftoken%3Ddevtoken-devtoken-devtoken' dev.mothr.mobile"
+  ```
+
+- GPUI draws every screen into one surface, so `uiautomator dump` shows no texts: take a
+  screenshot (`adb exec-out screencap -p > shot.png`), look, and tap by coordinates
+  (`adb shell input tap X Y`, `adb shell input text …`).
+- Crashes: `adb logcat -d | grep -E 'mothr|RustPanic|FATAL|AndroidRuntime|UnsatisfiedLink|NoSuchMethod|ClassNotFound'`.
   A missing class or method in a release build means R8 stripped it; fix
-  `composeApp/proguard-rules.pro`.
+  `androidApp/proguard-rules.pro`.
 
 ## Headless agent turn
 

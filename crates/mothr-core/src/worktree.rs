@@ -21,6 +21,9 @@ pub struct Worktree {
     pub removed: bool,
 }
 
+/// How the branches made for chats start.
+pub const BRANCH_PREFIX: &str = "mothr/";
+
 /// What to make for a new chat.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeRequest {

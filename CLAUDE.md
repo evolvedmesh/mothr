@@ -10,8 +10,7 @@ AGENTS.md and is imported here:
 - **CodeGraph first.** This repo has a `.codegraph/` index. Before grep/find/Read for code
   questions, call the `codegraph_explore` MCP tool with `projectPath` set to this repo (or run
   `codegraph explore "<query>"` in the shell). If `.codegraph/codegraph.db` is missing after a
-  fresh clone, run `codegraph init -y`. The web client (`crates/mothr-remote/assets/index.html`)
-  and Kotlin resources aren't covered well; grep those.
+  fresh clone, run `codegraph init -y`. Android resources aren't covered well; grep those.
 - **Skills.** `.claude/skills` links to `.agents/skills`: `run-mothr`, `desktop-ui` (headless
   gamescope screenshot loop), `protocol-change`, `agent-drivers`, `release`. Load the matching
   one before starting that kind of task.

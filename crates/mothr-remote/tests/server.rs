@@ -213,9 +213,11 @@ async fn http_auth_and_api() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
-    assert!(res.headers().contains_key("content-security-policy"));
-    let html = res.text().await.unwrap();
-    assert!(html.contains("<script>") && html.contains("/api/ws"));
+    let csp = res.headers()["content-security-policy"].to_str().unwrap();
+    assert!(csp.contains("script-src 'self' 'wasm-unsafe-eval';"), "{csp}");
+    // With or without the web app built in, it is a page of Mothr's.
+    assert!(res.text().await.unwrap().contains("<title>Mothr</title>"));
+    assert_eq!(http.get(format!("{base}web/other-build/mothr.js")).send().await.unwrap().status(), StatusCode::NOT_FOUND);
     let res = http
         .get(format!("{base}api/snapshot"))
         .header(COOKIE, &cookie_header)

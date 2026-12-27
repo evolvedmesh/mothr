@@ -258,20 +258,22 @@ fn a_desktop_works_with_a_hub_on_another_computer() {
     // client's own connection, with transcripts on demand.
     {
         let link = format!("http://127.0.0.1:{port}/?token={TOKEN}");
-        let phone = mothr_client::MothrClient::new(link).expect("the link is a pairing link");
+        let phone = mothr_client::Client::new(&link).expect("the link is a pairing link");
         phone.connect();
         let deadline = Instant::now() + Duration::from_secs(20);
-        let mut rev = 0;
+        let wait = |what: &str| {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(50));
+        };
         while !phone.connection().loaded {
-            assert!(Instant::now() < deadline, "the phone never got the hub's chats");
-            rev = phone.wait_for_change(rev, 500);
+            wait("the phone never got the hub's chats");
         }
-        let chats = phone.chat_groups(String::new());
-        let chat = chats.iter().flat_map(|g| g.chats.iter()).find(|c| c.title == "count").expect("the phone lists the chat");
-        let id = chat.id.clone();
-        while phone.chat(id.clone()).is_none_or(|d| d.loading) {
-            assert!(Instant::now() < deadline, "the phone never got the transcript");
-            rev = phone.wait_for_change(rev, 500);
+        let id = phone
+            .with(|s| s.sessions.values().find(|c| c.meta.title == "count").map(|c| c.meta.id))
+            .expect("the phone lists the chat");
+        phone.open_chat(id);
+        while phone.with(|s| s.transcript(id).is_none()) {
+            wait("the phone never got the transcript");
         }
         phone.disconnect();
     }

@@ -1,3 +1,5 @@
 /target
 node_modules/
 .turbo/
+# The web app `bun apps/web/build.ts` builds for mothr-remote to embed.
+/crates/mothr-remote/assets/web/

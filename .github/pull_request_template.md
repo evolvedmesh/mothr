@@ -26,7 +26,7 @@ Feature branches target `dev`.
 
 - [ ] Desktop app (`apps/desktop`)
 - [ ] Phone app (`apps/mobile`)
-- [ ] Web client (`crates/mothr-remote/assets`)
+- [ ] Web app (`apps/web`)
 - [ ] Agent drivers (`crates/mothr-agents`)
 - [ ] Hub, core or other crates
 
@@ -41,7 +41,7 @@ this branch.
 **Required: both apps compile**
 
 - [ ] Desktop app builds: `cargo build -p mothr-app`
-- [ ] Phone app builds: `cd apps/mobile && RUSTUP_TOOLCHAIN=1.93.0 ./gradlew :composeApp:assembleDebug`
+- [ ] Phone app builds: `cd apps/mobile && RUSTUP_TOOLCHAIN=1.99.1 ./gradlew :androidApp:assembleDebug`
 - [ ] Tests pass: `cargo test --workspace`
 - [ ] Lint is clean: `cargo clippy --workspace --all-targets -- -D warnings`
 
@@ -55,7 +55,7 @@ this branch.
 
 ## Checklist
 
-- [ ] Changes to `SessionEvent` / `SessionState::apply` are mirrored in the web client's JS reducer
+- [ ] What more than one app shows is one view in `mothr-ui`; `mothr-web` still compiles for wasm32
 - [ ] Protocol specifics stay in `mothr-agents`; per-agent features are gated by `AgentKind::supports_*`
 - [ ] UI sizes go through `tokens::sz()` and colors through the palette; follows DESIGN.md
 - [ ] Docs updated (README, AGENTS.md, apps/mobile/README.md) where behavior or setup changed

@@ -1,6 +1,6 @@
 //! A shell that runs in the background hub, as the terminal view sees it.
 //!
-//! The hub owns the shell (so it survives the app closing, and the phone and web client see the
+//! The hub owns the shell (so it survives the app closing, and the phone and web app see the
 //! same one) and streams the bytes it writes. This keeps a [`Mirror`], the view's own emulator,
 //! fed from that stream, so the view paints exactly as it would from a shell in this process.
 //! Keystrokes and the size the view has room for go back over the same connection. When the

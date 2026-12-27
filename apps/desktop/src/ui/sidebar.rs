@@ -1,6 +1,7 @@
 //! Session navigator with smart grouping, search, and pinned projects.
 
 use super::kit::*;
+use mothr_ui::chats::{self, Subagents};
 use super::split::DraggedChat;
 use super::tokens;
 use super::workspaces as ws;
@@ -436,115 +437,17 @@ impl Sidebar {
 
     fn render_row(&self, m: &SessionMeta, counts: (usize, usize, usize), others: &[Workspace], cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let others = others.to_vec();
-        let pal = tokens::p(cx);
-        let (sub_running, sub_total, sub_needs) = counts;
-        let orchestrator = sub_total > 0;
+        let (running, total, waiting) = counts;
         let id = m.id;
-        let active = self.active == Some(id);
         let store = self.store.clone();
         let beside = cx.entity().downgrade();
         let pinned = m.pinned;
         let accounts = self.store.read(cx).accounts_of(m);
         let (account, busy) = (m.account.clone(), m.status.is_busy());
-        let title: SharedString = m.title.clone().into();
-        let needs = m.status == SessionStatus::NeedsInput || sub_needs > 0;
-        let working = matches!(m.status, SessionStatus::Working | SessionStatus::Starting) || sub_running > 0;
-        let sub: SharedString = if sub_needs > 0 {
-            format!("{sub_needs} subagent{} waiting for you", if sub_needs == 1 { "" } else { "s" }).into()
-        } else if needs {
-            "Waiting for you".into()
-        } else if sub_running > 0 {
-            format!("Orchestrating {sub_running} subagent{}", if sub_running == 1 { "" } else { "s" }).into()
-        } else if m.worktree.as_ref().is_some_and(|w| w.creating) {
-            "Creating worktree…".into()
-        } else if working {
-            "Working…".into()
-        } else {
-            format!("{} · {}", m.projects_label(), relative_time(m.updated_at)).into()
-        };
-        // A chat in its own worktree says which branch, quietly, before where it is from.
-        let branch = super::worktree::live(m).map(|w| super::worktree::short_branch(&w.branch).to_string());
-        h_flex()
-            .id(ElementId::Name(format!("row-{id}").into()))
-            .relative()
-            .mx_2()
-            .pl(sz(10.))
-            .pr_2()
-            .py(sz(7.))
-            .gap(sz(10.))
-            .rounded(sz(tokens::radius::MD))
-            .cursor_pointer()
-            .items_center()
-            .when(active, |d| d.bg(pal.surface_hover))
-            .when(!active, |d| d.hover(|d| d.bg(pal.surface_hover.opacity(0.6))))
+        chats::row(m, Subagents { running, total, waiting }, self.active == Some(id), cx)
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(SidebarEvent::Open(id))))
             // Drop it on the main area to open it beside the chat there.
             .on_drag(DraggedChat { id, title: m.title.clone().into(), agent: m.agent }, |d, _, _, cx| cx.new(|_| d.clone()))
-            .when(active, |d| {
-                d.child(div().absolute().left(sz(0.)).top(sz(9.)).bottom(sz(9.)).w(sz(2.5)).rounded_full().bg(pal.brand))
-            })
-            .child(
-                div()
-                    .relative()
-                    .child(agent_avatar(m.agent, 26.))
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom(sz(-2.))
-                            .right(sz(-2.))
-                            .p(sz(2.))
-                            .rounded_full()
-                            .bg(pal.chrome)
-                            .child(status_dot(ElementId::Name(format!("dot-{id}").into()), &m.status, cx)),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(sz(1.))
-                    .child(
-                        div()
-                            .text_size(sz(tokens::text::BASE))
-                            .truncate()
-                            .text_color(if active || m.unread { pal.text } else { pal.text.opacity(0.88) })
-                            .when(m.unread || active, |d| d.font_weight(FontWeight::MEDIUM))
-                            .child(title),
-                    )
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .gap(sz(4.))
-                            .items_center()
-                            .text_size(sz(tokens::text::XS))
-                            .text_color(if needs { pal.warning } else if working { pal.brand } else { pal.text_faint })
-                            .when_some(branch.filter(|_| !needs && !working), |d, b| {
-                                d.child(icon("git-fork").size(sz(10.)).flex_none()).child(div().max_w(sz(96.)).flex_none().truncate().child(b)).child(div().flex_none().child("·"))
-                            })
-                            .child(div().min_w_0().truncate().child(sub)),
-                    ),
-            )
-            .when(orchestrator, |d| {
-                d.child(
-                    h_flex()
-                        .id(ElementId::Name(format!("orch-{id}").into()))
-                        .gap(sz(4.))
-                        .px(sz(6.))
-                        .h(sz(20.))
-                        .items_center()
-                        .rounded_full()
-                        .bg(if sub_running > 0 { pal.brand_soft } else { pal.surface_hover })
-                        .text_size(sz(tokens::text::XS))
-                        .text_color(if sub_running > 0 { pal.brand } else { pal.text_faint })
-                        .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(format!("Orchestrator · {sub_running} of {sub_total} subagents running")).build(window, cx)
-                        })
-                        .child(icon("network").size(sz(11.)))
-                        .child(if sub_running > 0 { format!("{sub_running}/{sub_total}") } else { sub_total.to_string() }),
-                )
-            })
-            .when(m.unread && !active, |d| d.child(div().size(sz(6.)).rounded_full().bg(pal.brand)))
-            .when(pinned, |d| d.child(icon("pin").size(sz(11.)).text_color(pal.text_faint)))
             .context_menu(move |menu, window, cx| {
                 let s1 = store.clone();
                 let s2 = store.clone();
@@ -587,7 +490,7 @@ impl Sidebar {
                 }))
                 .map(|menu| super::accounts::switch_menu(menu, store.clone(), id, &accounts, account.clone(), busy, window, cx))
                 .separator()
-                .item(PopupMenuItem::new("Delete").icon(icon("delete")).on_click(move |_, window, cx| super::worktree::delete_chat(&s3, id, window, cx)))
+                .item(PopupMenuItem::new("Delete").icon(icon("delete")).on_click(move |_, window, cx| super::worktree::delete_chat(&super::host::host(&s3), id, window, cx)))
             })
     }
 }

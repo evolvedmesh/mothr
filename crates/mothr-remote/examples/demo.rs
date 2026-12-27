@@ -1,4 +1,4 @@
-//! Run the remote server against an in-memory demo hub, to work on the web client:
+//! Run the remote server against an in-memory demo hub, to work on the web app:
 //!
 //! ```sh
 //! cargo run -p mothr-remote --example demo            # prints the pairing URL
@@ -33,7 +33,7 @@ struct DemoHub {
     tx: broadcast::Sender<HubEvent>,
     sessions: Mutex<Vec<SessionState>>,
     usage: Vec<ProviderUsage>,
-    /// Real shells, like the hub's: the web client's terminal works against the demo.
+    /// Real shells, like the hub's: the web app's terminal works against the demo.
     terminals: Arc<mothr_terminal::Terminals>,
     /// Unsent new chats, kept in memory.
     drafts: Mutex<Vec<Draft>>,

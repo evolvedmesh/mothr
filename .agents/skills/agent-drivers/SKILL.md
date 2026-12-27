@@ -78,12 +78,9 @@ Real agents cost the user's quota. Keep prompts tiny and don't loop them.
 2. `crates/mothr-agents/src/detect.rs`: binary names and install dirs, and the `Transport`
    (usually `Transport::Acp { program, args, env }`).
 3. `history.rs`, if it can list past chats.
-4. Logo: `apps/desktop/assets/logos/<id>.svg`, registered in `apps/desktop/src/assets.rs`,
+4. Logo: `crates/mothr-ui/assets/logos/<id>.svg`, registered in `crates/mothr-ui/src/assets.rs`,
    credited in `assets/logos/NOTICE.md`. Brand tint in DESIGN.md → Principles.
-5. Web client: the `AGENTS` table in `crates/mothr-remote/assets/index.html` (name, short
-   name, letter, color, modes; modes must match `supported_modes`), and `PROVIDER_AGENT` if it
-   has usage limits.
-6. Usage limits, if any: a provider in `crates/mothr-usage`.
-7. `crates/mothr-remote/examples/demo.rs` and the config tests that enumerate agents.
+5. Usage limits, if any: a provider in `crates/mothr-usage`.
+6. `crates/mothr-remote/examples/demo.rs` and the config tests that enumerate agents.
 
 Then `cargo test --workspace` and a `drive` run against the real binary.

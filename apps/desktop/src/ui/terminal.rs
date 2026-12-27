@@ -1,7 +1,7 @@
 //! A terminal beside a chat (Ctrl+` or Ctrl+~): your shell, started in the chat's primary repo.
 //!
 //! The background hub owns the shell ([`mothr_terminal`]), so it keeps running with the app
-//! closed, and the web client and the phone see the same one. This view paints the emulator its
+//! closed, and the web app and the phone see the same one. This view paints the emulator its
 //! [`RemoteTerminal`] keeps in step with the shell, and turns keystrokes into the bytes a
 //! terminal sends.
 
@@ -18,6 +18,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use mothr_ui::terminal::{CellSize, CellStyle, CursorLook, FONT_SIZE, Grid, LINE_HEIGHT, cell_size, fits, key_bytes, table_color};
 use mothr_core::{Dock, TerminalId, tildify};
 use mothr_terminal::alacritty_terminal::grid::{Dimensions as _, Scroll};
 use mothr_terminal::alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
@@ -34,8 +35,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-const FONT_SIZE: f32 = 13.0;
-const LINE_HEIGHT: f32 = 1.35;
 /// Narrower than this, a terminal docked to a side goes below the chat instead.
 const SIDE_MIN_WINDOW: f32 = 1080.0;
 
@@ -107,13 +106,7 @@ pub struct TerminalView {
 }
 
 /// The painted grid's bounds and cell size.
-type GridLayout = (Bounds<Pixels>, Size2);
-
-#[derive(Clone, Copy)]
-struct Size2 {
-    w: Pixels,
-    h: Pixels,
-}
+type GridLayout = (Bounds<Pixels>, CellSize);
 
 impl Drop for TerminalView {
     fn drop(&mut self) {
@@ -237,7 +230,7 @@ impl TerminalView {
             self.scroll(if ks.key == "pageup" { Scroll::PageUp } else { Scroll::PageDown }, cx);
             return true;
         }
-        match key_bytes(ks, self.mode()) {
+        match key_bytes(ks, self.mode().contains(TermMode::APP_CURSOR)) {
             Some(bytes) => {
                 // Whoever types sets the size: take the shell back from a phone that resized it.
                 if let Some(want) = self.size.get()
@@ -370,14 +363,10 @@ impl TerminalView {
         let layout = self.layout.clone();
         canvas(
             move |bounds, window, _cx| {
-                let font_size = sz(FONT_SIZE);
-                let ts = window.text_system();
-                let id = ts.resolve_font(&mono_font());
-                let w = ts.advance(id, font_size, 'm').map(|s| s.width).unwrap_or(font_size * 0.6);
-                let cell = Size2 { w, h: (font_size * LINE_HEIGHT).round() };
+                let cell = cell_size(sz(FONT_SIZE), window);
                 let want = Size {
-                    cols: ((bounds.size.width / cell.w).floor() as u16).max(2),
-                    rows: ((bounds.size.height / cell.h).floor() as u16).max(1),
+                    cols: fits(bounds.size, cell).0,
+                    rows: fits(bounds.size, cell).1,
                 };
                 // The view's room changed: fit the shell to it.
                 if size.get() != Some(want) {
@@ -389,7 +378,8 @@ impl TerminalView {
             },
             move |bounds, cell, window, cx| {
                 if let Some(term) = paint_term {
-                    paint_grid(&term.lock(), bounds, cell, &pal, focused, window, cx);
+                    let grid = grid_of(&term.lock(), &pal, focused);
+                    grid.paint(bounds, cell, sz(FONT_SIZE), &pal, window, cx);
                 }
             },
         )
@@ -532,17 +522,8 @@ impl Render for TerminalView {
     }
 }
 
-/// Paint the visible part of the grid: backgrounds, text, then the cursor.
-fn paint_grid(term: &Term<Listener>, bounds: Bounds<Pixels>, cell: Size2, pal: &Palette, focused: bool, window: &mut Window, cx: &mut App) {
-    struct Seg {
-        col: usize,
-        cells: usize,
-        text: String,
-        fg: Hsla,
-        flags: Flags,
-    }
-    const STYLE: Flags = Flags::BOLD.union(Flags::ITALIC).union(Flags::ALL_UNDERLINES).union(Flags::STRIKEOUT);
-    window.paint_quad(fill(bounds, pal.code_bg));
+/// The visible part of the emulator's grid, ready to paint.
+fn grid_of(term: &Term<Listener>, pal: &Palette, focused: bool) -> Grid {
     let content = term.renderable_content();
     let offset = content.display_offset as i32;
     let colors = content.colors;
@@ -552,8 +533,7 @@ fn paint_grid(term: &Term<Listener>, bounds: Bounds<Pixels>, cell: Size2, pal: &
         .then(|| ((cursor.point.line.0 + offset) as usize, cursor.point.column.0));
     let block_cursor = focused && cursor.shape == CursorShape::Block;
     let custom_bg = colors[NamedColor::Background as usize].is_some();
-    let mut segs: Vec<Vec<Seg>> = (0..rows).map(|_| vec![]).collect();
-    let mut bgs: Vec<(usize, usize, usize, Hsla)> = vec![];
+    let mut grid = Grid::new(rows);
     for item in content.display_iter {
         let row = item.point.line.0 + offset;
         if row < 0 || row as usize >= rows {
@@ -587,75 +567,28 @@ fn paint_grid(term: &Term<Listener>, bounds: Bounds<Pixels>, cell: Size2, pal: &
             fg = pal.code_bg;
             plain_bg = false;
         }
-        let wide = c.flags.contains(Flags::WIDE_CHAR);
-        let width = if wide { 2 } else { 1 };
-        if !plain_bg {
-            match bgs.last_mut() {
-                Some(last) if last.0 == row && last.2 == col && last.3 == bg => last.2 = col + width,
-                _ => bgs.push((row, col, col + width, bg)),
-            }
-        }
         let mut text = String::new();
         text.push(if c.c == '\t' || c.c == '\0' { ' ' } else { c.c });
         if let Some(zw) = c.zerowidth() {
             text.extend(zw.iter());
         }
-        let flags = c.flags & STYLE;
-        let line = &mut segs[row];
-        match line.last_mut() {
-            Some(last) if !wide && last.cells == last.text.chars().count() && last.col + last.cells == col && last.fg == fg && last.flags == flags && text.chars().count() == 1 => {
-                last.text.push_str(&text);
-                last.cells += 1;
-            }
-            _ => line.push(Seg { col, cells: width, text, fg, flags }),
-        }
-    }
-    let origin = bounds.origin;
-    let at = |row: usize, col: usize| point(origin.x + cell.w * col as f32, origin.y + cell.h * row as f32);
-    for (row, start, end, color) in bgs {
-        window.paint_quad(fill(Bounds::new(at(row, start), size(cell.w * (end - start) as f32, cell.h)), color));
-    }
-    let font_size = sz(FONT_SIZE);
-    let base = mono_font();
-    for (row, line) in segs.into_iter().enumerate() {
-        for seg in line {
-            let decorated = seg.flags.intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
-            if !decorated && seg.text.trim().is_empty() {
-                continue;
-            }
-            let mut font = base.clone();
-            if seg.flags.contains(Flags::BOLD) {
-                font.weight = FontWeight::BOLD;
-            }
-            if seg.flags.contains(Flags::ITALIC) {
-                font.style = FontStyle::Italic;
-            }
-            let run = TextRun {
-                len: seg.text.len(),
-                font,
-                color: seg.fg,
-                background_color: None,
-                underline: seg.flags.intersects(Flags::ALL_UNDERLINES).then_some(UnderlineStyle { thickness: px(1.), color: Some(seg.fg), wavy: seg.flags.contains(Flags::UNDERCURL) }),
-                strikethrough: seg.flags.contains(Flags::STRIKEOUT).then_some(StrikethroughStyle { thickness: px(1.), color: Some(seg.fg) }),
-            };
-            let per_glyph = if seg.cells > seg.text.chars().count() { cell.w * 2. } else { cell.w };
-            let shaped = window.text_system().shape_line(seg.text.into(), font_size, &[run], Some(per_glyph));
-            let _ = shaped.paint(at(row, seg.col), cell.h, TextAlign::Left, None, window, cx);
-        }
-    }
-    // The cursor, when it isn't the filled block painted with the text.
-    if let Some((row, col)) = cursor_at.filter(|(r, _)| *r < rows)
-        && !block_cursor
-    {
-        let o = at(row, col);
-        let thin = px(2.);
-        let quad = match (focused, cursor.shape) {
-            (true, CursorShape::Beam) => fill(Bounds::new(o, size(thin, cell.h)), pal.text),
-            (true, CursorShape::Underline) => fill(Bounds::new(point(o.x, o.y + cell.h - thin), size(cell.w, thin)), pal.text),
-            _ => outline(Bounds::new(o, size(cell.w, cell.h)), pal.text_muted, BorderStyle::Solid),
+        let style = CellStyle {
+            bold: c.flags.contains(Flags::BOLD),
+            italic: c.flags.contains(Flags::ITALIC),
+            underline: c.flags.intersects(Flags::ALL_UNDERLINES),
+            wavy: c.flags.contains(Flags::UNDERCURL),
+            strike: c.flags.contains(Flags::STRIKEOUT),
         };
-        window.paint_quad(quad);
+        grid.put(row, col, &text, c.flags.contains(Flags::WIDE_CHAR), fg, (!plain_bg).then_some(bg), style);
     }
+    let look = match (focused, cursor.shape) {
+        (true, CursorShape::Block) => CursorLook::Filled,
+        (true, CursorShape::Beam) => CursorLook::Beam,
+        (true, CursorShape::Underline) => CursorLook::Underline,
+        _ => CursorLook::Outline,
+    };
+    grid.cursor = cursor_at.map(|(row, col)| (row, col, look));
+    grid
 }
 
 /// Shortcuts that stay with the app while the terminal has focus.
@@ -679,83 +612,8 @@ fn is_app_key(ks: &Keystroke) -> bool {
     m.control && m.shift && !matches!(ks.key.as_str(), "c" | "v")
 }
 
-fn mono_font() -> Font {
-    font(tokens::FONT_MONO)
-}
-
-/// The bytes a terminal sends for a keystroke.
-fn key_bytes(ks: &Keystroke, mode: TermMode) -> Option<Vec<u8>> {
-    let m = &ks.modifiers;
-    // xterm's modifier parameter: 1 + shift + 2·alt + 4·ctrl.
-    let modp = 1 + m.shift as u8 + 2 * m.alt as u8 + 4 * m.control as u8;
-    let app_cursor = mode.contains(TermMode::APP_CURSOR);
-    let csi = |final_: &str| -> Vec<u8> {
-        if modp > 1 { format!("\x1b[1;{modp}{final_}").into_bytes() } else if app_cursor { format!("\x1bO{final_}").into_bytes() } else { format!("\x1b[{final_}").into_bytes() }
-    };
-    let tilde = |n: u8| -> Vec<u8> { if modp > 1 { format!("\x1b[{n};{modp}~").into_bytes() } else { format!("\x1b[{n}~").into_bytes() } };
-    let alt = |mut b: Vec<u8>| -> Vec<u8> {
-        if m.alt {
-            b.insert(0, 0x1b);
-        }
-        b
-    };
-    let bytes = match ks.key.as_str() {
-        "enter" => alt(b"\r".to_vec()),
-        "backspace" if m.control => alt(vec![0x08]),
-        "backspace" => alt(vec![0x7f]),
-        "tab" if m.shift => b"\x1b[Z".to_vec(),
-        "tab" => alt(b"\t".to_vec()),
-        "escape" => alt(vec![0x1b]),
-        "up" => csi("A"),
-        "down" => csi("B"),
-        "right" => csi("C"),
-        "left" => csi("D"),
-        "home" => csi("H"),
-        "end" => csi("F"),
-        "insert" => tilde(2),
-        "delete" => tilde(3),
-        "pageup" => tilde(5),
-        "pagedown" => tilde(6),
-        "f1" => csi("P"),
-        "f2" => csi("Q"),
-        "f3" => csi("R"),
-        "f4" => csi("S"),
-        "f5" => tilde(15),
-        "f6" => tilde(17),
-        "f7" => tilde(18),
-        "f8" => tilde(19),
-        "f9" => tilde(20),
-        "f10" => tilde(21),
-        "f11" => tilde(23),
-        "f12" => tilde(24),
-        "space" if m.control => vec![0],
-        key if m.control && !m.platform => {
-            let c = key.chars().next().filter(|_| key.chars().count() == 1)?;
-            let code = match c.to_ascii_lowercase() {
-                c @ 'a'..='z' => c as u8 - b'a' + 1,
-                '@' | '2' => 0,
-                '[' | '3' => 0x1b,
-                '\\' | '4' => 0x1c,
-                ']' | '5' => 0x1d,
-                '^' | '6' => 0x1e,
-                '_' | '-' | '7' => 0x1f,
-                '/' => 0x1f,
-                '8' => 0x7f,
-                _ => return None,
-            };
-            alt(vec![code])
-        }
-        _ if m.platform => return None,
-        _ => {
-            let text = ks.key_char.clone().or_else(|| (ks.key.chars().count() == 1).then(|| ks.key.clone()))?;
-            alt(text.into_bytes())
-        }
-    };
-    Some(bytes)
-}
-
 fn rgb_hsla(c: Rgb) -> Hsla {
-    gpui_kit::rgb(((c.r as u32) << 16) | ((c.g as u32) << 8) | c.b as u32).into()
+    mothr_ui::terminal::rgb_hsla(c.r, c.g, c.b)
 }
 
 /// A color of the 256-color table (or one of the special named slots past it).
@@ -763,19 +621,7 @@ fn resolve_index(i: usize, colors: &Colors, pal: &Palette) -> Hsla {
     if let Some(c) = colors[i] {
         return rgb_hsla(c);
     }
-    match i {
-        0..16 => pal.ansi[i],
-        16..232 => {
-            let i = i - 16;
-            let v = |n: usize| if n == 0 { 0 } else { (55 + n * 40) as u8 };
-            rgb_hsla(Rgb { r: v(i / 36), g: v((i / 6) % 6), b: v(i % 6) })
-        }
-        232..256 => {
-            let g = (8 + (i - 232) * 10) as u8;
-            rgb_hsla(Rgb { r: g, g, b: g })
-        }
-        _ => pal.text,
-    }
+    table_color(i, pal)
 }
 
 fn resolve(color: Color, colors: &Colors, pal: &Palette) -> Hsla {
@@ -807,23 +653,11 @@ fn resolve(color: Color, colors: &Colors, pal: &Palette) -> Hsla {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: GPUI's glob brings its own `test` attribute.
-    use super::{TermMode, is_app_key, key_bytes};
+    use super::is_app_key;
     use gpui_kit::Keystroke;
 
     fn ks(s: &'static str) -> Keystroke {
         Keystroke::parse(s).unwrap()
-    }
-
-    #[test]
-    fn keys_become_terminal_bytes() {
-        let none = TermMode::empty();
-        assert_eq!(key_bytes(&ks("ctrl-c"), none), Some(vec![3]));
-        assert_eq!(key_bytes(&ks("enter"), none), Some(b"\r".to_vec()));
-        assert_eq!(key_bytes(&ks("up"), none), Some(b"\x1b[A".to_vec()));
-        assert_eq!(key_bytes(&ks("up"), TermMode::APP_CURSOR), Some(b"\x1bOA".to_vec()));
-        assert_eq!(key_bytes(&ks("ctrl-left"), none), Some(b"\x1b[1;5D".to_vec()));
-        assert_eq!(key_bytes(&ks("alt-b"), none), Some(b"\x1bb".to_vec()));
-        assert_eq!(key_bytes(&ks("delete"), none), Some(b"\x1b[3~".to_vec()));
     }
 
     #[test]

@@ -4,8 +4,8 @@ Mothr's design system lives in three places that stay in step:
 
 | Where | What it's for |
 | --- | --- |
-| `apps/desktop/src/ui/tokens.rs` | The source of truth in code: palettes, type scale, radii, spacing, elevation, motion. |
-| `apps/desktop/src/ui/theme.rs` | Maps the tokens onto every gpui-kit component color and registers the fonts. |
+| `crates/mothr-ui/src/tokens.rs` | The source of truth in code: palettes, type scale, radii, spacing, elevation, motion. |
+| `crates/mothr-ui/src/theme.rs` | Maps the tokens onto every gpui-kit component color and registers the fonts. |
 | `mothr-design/` | The same system written in Mothr's own design format. Pin or open this repo in Mothr and it appears on the **Design** page. |
 
 ## Principles
@@ -70,8 +70,11 @@ The user can recolor and rearrange Mothr (Settings → Appearance; on the phone,
   swaps the surface ramp (`bg` … `border_strong`, `code_bg`); text and semantic colors stay.
 - **Layout**: the sidebar (and with it the window's controls) on the left or right.
 
-The presets live in `mothr_core::{Accent, Tone}` and are mirrored in the phone app's
-`Theme.kt`; change both together.
+The presets live in `mothr_core::{Accent, Tone}` and the phone and web apps use them too.
+
+The phone and the browser draw with the same components (`crates/mothr-ui`). On a touch screen
+what you tap is at least 38 px high, menus and segments grow with it, and there is no hover: an
+action shown on hover on the desktop is in a menu or on a long press.
 
 ## Typography
 
@@ -143,7 +146,7 @@ window's rem size, so text, buttons, menus and spacing grow together.
 | Home | A time-of-day greeting over a typed headline that cycles short phrases ("Fix a bug", "Ship it"), its caret in the accent and blinking while a phrase rests; the agent and repo under it; the composer docked at the bottom with the repo picker below. |
 | Settings | A list of sections in three groups beside the page (rows above it in a narrow window); the open one has the violet edge. A page is a title, one line on what it's about, and titled cards of rows with a hairline between them: the setting's name and what it does on the left, its control on the right. Pickers of two to five options are segments. |
 | Command palette | One box at the top middle of the window with its list under it, on `raised` with a strong hairline and the medium shadow: no backdrop, the page stays in sight. A row is "Category: Name" with the matched letters in the accent, a quiet word about it, its shortcut on the right. The box's first letter picks what is searched; a command that needs more asks in the same box. Themes and colors preview while they are selected. |
-| Agent avatar | The agent's real logo on a soft tile of its brand tint (logos in `apps/desktop/assets/logos`). |
+| Agent avatar | The agent's real logo on a soft tile of its brand tint (logos in `crates/mothr-ui/assets/logos`). |
 
 ## Voice
 

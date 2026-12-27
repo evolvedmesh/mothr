@@ -1,6 +1,6 @@
 //! Terminals beside chats: the user's own shell on a pty, started in the chat's primary repo.
 //!
-//! The hub owns every terminal, so the desktop, the web client and the phone all see the same
+//! The hub owns every terminal, so the desktop, the web app and the phone all see the same
 //! shell. `alacritty_terminal` runs the pty and keeps the screen grid. Remote clients get
 //! [`TerminalScreen`] snapshots. The desktop app, which runs in another process than the hub,
 //! attaches to the raw bytes of the shell ([`Terminal::attach`]) and paints a [`Mirror`] of its

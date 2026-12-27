@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::remote::generate_token;
-use crate::ui::home::mode_icon;
+use crate::ui::options::mode_icon;
 use crate::ui::palette::{Commands, Run, anything};
 use crate::ui::theme;
 use crate::ui::workspace::Workspace;

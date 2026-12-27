@@ -1,7 +1,7 @@
 //! Settings → New chats (what they start with) and Chats (what they show, when they alert you).
 
 use super::*;
-use crate::ui::home::mode_menu;
+use crate::ui::options::mode_menu;
 use gpui_kit::component::{Sizable as _, button::{Button, ButtonVariants as _}};
 
 impl SettingsView {

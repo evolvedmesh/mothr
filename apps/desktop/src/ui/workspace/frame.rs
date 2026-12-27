@@ -579,7 +579,7 @@ impl Workspace {
         // The card opens upwards from the footer, over the chat rather than off the window.
         let anchor = if right { Anchor::BottomRight } else { Anchor::BottomLeft };
         usage::limits_button(
-            self.store.clone(),
+            super::super::host::host(&self.store),
             current,
             self.usage_open,
             anchor,

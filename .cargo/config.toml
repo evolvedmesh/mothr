@@ -2,3 +2,8 @@
 # Redistributable installed.
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# The web client (apps/web): random numbers from the browser's crypto, and WebAssembly
+# SIMD, which every current browser has.
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg", "getrandom_backend=\"wasm_js\"", "-C", "target-feature=+simd128"]

@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::ui::palette::{Commands, Search, not_empty};
-use crate::ui::{github, workspaces};
+use crate::ui::workspaces;
 use std::rc::Rc;
 
 /// The repo a chat or page is about, for the palette's lines.
@@ -29,7 +29,7 @@ impl Workspace {
 
         // The picture over everything comes first, then the page.
         if let Some(lightbox) = lightbox {
-            Lightbox::commands(&lightbox, out, cx);
+            crate::ui::commands::lightbox::commands(&lightbox, out, cx);
         }
         match route {
             Route::Home => Home::commands(&home, out, window, cx),
@@ -48,7 +48,7 @@ impl Workspace {
         Sidebar::commands(&sidebar, out, cx);
         WorkspacesPage::commands(this, out, cx);
         SkillsPage::commands(&skills, this, out, cx);
-        github::commands(&store, project.as_deref(), out, cx);
+        crate::ui::commands::github::commands(&store, project.as_deref(), out, cx);
         SettingsView::commands(this, out, window, cx);
         Self::updates(this, out, cx);
     }
