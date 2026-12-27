@@ -154,9 +154,9 @@ new version and links its installer.
 one, **Update** appears above your chats: tap it and the app downloads the new version, checks
 it against the release's `SHA256SUMS` and hands it to Android's installer. The first update
 asks you to allow installs from Mothr and to confirm; on Android 12 and later, updates after
-that usually install without asking again. The chat list's settings menu has **Check for
-updates**, and **Download updates** (off by default) to download new versions in the
-background so they're ready to install.
+that usually install without asking again. Settings has **Check** beside the version, and
+**Download updates** (off by default) to download new versions in the background so they're
+ready to install.
 
 ## Features
 

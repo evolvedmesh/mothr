@@ -1286,42 +1286,33 @@ impl AndroidWindow {
             return Ok(renderer);
         }
 
-        match Self::try_fresh_renderer(
+        // One backend at a time (Mothr's change): Android's Vulkan loader connects to the
+        // window as soon as a surface is made for it, even with no driver that wgpu can use,
+        // and EGL then can't attach to that window ("already connected to another API").
+        let error = match Self::try_fresh_renderer(
             &gpu_context,
             &raw,
             config(),
-            wgpu::Backends::VULKAN | wgpu::Backends::GL,
+            wgpu::Backends::VULKAN,
         ) {
             Ok(renderer) => {
-                // Report what wgpu actually picked: devices without Vulkan get GL here.
-                let on_vulkan = gpu_context.borrow().as_ref().is_some_and(|ctx| {
-                    matches!(
-                        ctx.backend(),
-                        gpui_wgpu::WgpuBackend::Native(wgpu::Backend::Vulkan)
-                    )
-                });
-                host::report_gpu_outcome(if on_vulkan {
-                    host::GpuOutcome::Vulkan
-                } else {
-                    host::GpuOutcome::Gl
-                });
-                Ok(renderer)
+                host::report_gpu_outcome(host::GpuOutcome::Vulkan);
+                return Ok(renderer);
             }
-            Err(FreshRendererError {
-                backend: wgpu::Backend::Vulkan,
-                error,
-            }) => {
-                log::warn!(
-                    "AndroidWindow: Vulkan cannot build our pipelines ({error:#}) — retrying on GL"
-                );
-                let renderer =
-                    Self::try_fresh_renderer(&gpu_context, &raw, config(), wgpu::Backends::GL)?;
-                host::report_gpu_outcome(host::GpuOutcome::GlAfterVulkanFailed);
-                Ok(renderer)
-            }
-            // wgpu already chose GL (no usable Vulkan): nothing else to try.
-            Err(err) => Err(err.error),
-        }
+            Err(error) => error,
+        };
+        log::warn!(
+            "AndroidWindow: no renderer on Vulkan ({:#}) — trying GL",
+            error.error
+        );
+        let renderer = Self::try_fresh_renderer(&gpu_context, &raw, config(), wgpu::Backends::GL)?;
+        host::report_gpu_outcome(if error.backend == wgpu::Backend::Vulkan {
+            host::GpuOutcome::GlAfterVulkanFailed
+        } else {
+            // There was no Vulkan to begin with.
+            host::GpuOutcome::Gl
+        });
+        Ok(renderer)
     }
 
     /// Build a fresh shared context on `backends` and a renderer on it, counting it

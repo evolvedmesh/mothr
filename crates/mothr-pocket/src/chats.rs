@@ -36,6 +36,7 @@ impl ChatsPage {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats"));
         let subs = vec![
             cx.observe(&hub, |_, _, cx| cx.notify()),
+            cx.observe(&crate::updates::updates(cx), |_, _, cx| cx.notify()),
             cx.subscribe(&search, |_, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {
                     cx.notify();
@@ -360,6 +361,7 @@ impl Render for ChatsPage {
         v_flex()
             .size_full()
             .child(self.render_head(cx))
+            .children(crate::updates::banner(cx))
             .when(self.searching, |d| d.child(div().flex_none().px(sz(14.)).pb(sz(8.)).child(Input::new(&self.search).large().prefix(icon("search").size(sz(15.)).text_color(pal.text_faint)))))
             .map(|d| {
                 if !empty {

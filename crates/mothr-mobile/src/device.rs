@@ -5,7 +5,7 @@ use crate::{background, saved};
 use futures::channel::oneshot;
 use gpui_kit::{App, ClipboardItem};
 use mothr_pocket::platform::{File, Haptic, Kind, Platform, Reply, Update};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI8, Ordering};
 
 impl From<File> for SharedFile {
@@ -142,10 +142,16 @@ impl Platform for Shell {
         Some(wait(move || Some(check(updater).map_err(|e| format!("{e:#}")))))
     }
 
+    fn download_update(&self, update: &Update) -> Reply<Result<(), String>> {
+        let version = update.version.clone();
+        wait(move || Some(download(shell().updater.as_deref()?, &version).map(|_| ()).map_err(|e| format!("{e:#}"))))
+    }
+
     fn install_update(&self, update: &Update) -> Reply<Result<(), String>> {
         let version = update.version.clone();
         wait(move || {
             let updater = shell().updater.as_deref()?;
+            // Here already, unless the system cleared the cache since.
             match download(updater, &version).map(|apk| updater.install(apk)) {
                 Ok(InstallOutcome::Installed) => Some(Ok(())),
                 Ok(InstallOutcome::Cancelled) => None,
@@ -168,6 +174,7 @@ fn releases<T>(updater: &dyn Updater, ask: impl AsyncFnOnce(mothr_update::Client
 /// The newest stable release, if it is newer than this app and has a build for this device.
 fn check(updater: &dyn Updater) -> anyhow::Result<Option<Update>> {
     let current = device().version();
+    clear_installed(&PathBuf::from(updater.folder()), &current);
     let release = releases(updater, async |c| c.latest().await)?;
     if !release.is_newer_than(&current) {
         return Ok(None);
@@ -176,13 +183,30 @@ fn check(updater: &dyn Updater) -> anyhow::Result<Option<Update>> {
         version: release.version.to_string(),
         notes: release.url.clone(),
         size: apk.size,
+        downloaded: apk_path(updater, &release.version).is_file(),
     }))
+}
+
+fn apk_path(updater: &dyn Updater, version: &semver::Version) -> PathBuf {
+    PathBuf::from(updater.folder()).join(format!("mothr-{version}.apk"))
+}
+
+/// Delete the downloads that aren't newer than the app: they are installed.
+fn clear_installed(folder: &Path, current: &str) {
+    let Ok(current) = semver::Version::parse(current) else { return };
+    for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = file.file_name().to_string_lossy().into_owned();
+        let version = name.strip_prefix("mothr-").and_then(|n| n.strip_suffix(".apk")).and_then(|v| semver::Version::parse(v).ok());
+        if version.is_none_or(|v| v <= current) {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
 }
 
 /// The release's APK, checked against its checksums. One that is there already was checked then.
 fn download(updater: &dyn Updater, version: &str) -> anyhow::Result<String> {
     let folder = PathBuf::from(updater.folder());
-    let apk = folder.join(format!("mothr-{}.apk", semver::Version::parse(version)?));
+    let apk = apk_path(updater, &semver::Version::parse(version)?);
     if !apk.is_file() {
         // Only the newest download is worth keeping.
         let _ = std::fs::remove_dir_all(&folder);
@@ -194,4 +218,22 @@ fn download(updater: &dyn Updater, version: &str) -> anyhow::Result<String> {
         })?;
     }
     Ok(apk.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_newer_downloads_are_kept() {
+        let folder = std::env::temp_dir().join(format!("mothr-updates-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in ["mothr-0.6.0.apk", "mothr-0.7.0.apk", "mothr-0.7.0-dev.2.apk", "mothr-0.8.0.apk", "mothr-0.8.0.part"] {
+            std::fs::write(folder.join(name), "x").unwrap();
+        }
+        clear_installed(&folder, "0.7.0");
+        let left: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(left, ["mothr-0.8.0.apk"]);
+    }
 }

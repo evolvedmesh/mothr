@@ -1,12 +1,12 @@
 //! How the app looks and behaves on this device. The computer's own settings stay on the computer.
 
 use crate::hub::{Computers, Hub};
-use crate::platform::{Kind, Update, platform};
+use crate::platform::{Kind, platform};
 use crate::prefs;
 use crate::shell::{self, Route};
 use crate::ui::*;
-use gpui_kit::component::{button::{Button, ButtonVariants as _}, h_flex, switch::Switch, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
+use crate::updates;
+use gpui_kit::component::{h_flex, switch::Switch, v_flex};
 use gpui_kit::*;
 use mothr_core::ThemePreference;
 use mothr_ui::kit::*;
@@ -15,87 +15,16 @@ use mothr_ui::tokens::{self, Palette, sz};
 /// The text sizes to choose from.
 const SIZES: [(&str, f32); 4] = [("Small", 0.9), ("Normal", 1.0), ("Large", 1.12), ("Larger", 1.25)];
 
-enum News {
-    Unknown,
-    Looking,
-    Latest,
-    Found(Update),
-    Installing,
-    Failed(String),
-}
-
 pub struct SettingsPage {
     hub: Entity<Hub>,
     computers: Entity<Computers>,
-    news: News,
     _subs: Vec<Subscription>,
 }
 
 impl SettingsPage {
     pub fn new(hub: Entity<Hub>, computers: Entity<Computers>, cx: &mut Context<Self>) -> Self {
-        let subs = vec![cx.observe(&computers, |_, _, cx| cx.notify())];
-        let mut this = Self { hub, computers, news: News::Unknown, _subs: subs };
-        if prefs::prefs(cx).auto_update {
-            this.look_for_update(cx);
-        }
-        this
-    }
-
-    fn look_for_update(&mut self, cx: &mut Context<Self>) {
-        let Some(answer) = platform(cx).check_update() else { return };
-        self.news = News::Looking;
-        cx.spawn(async move |this, cx| {
-            let answer = answer.await;
-            let _ = this.update(cx, |this, cx| {
-                this.news = match answer {
-                    Ok(Ok(Some(u))) => News::Found(u),
-                    Ok(Ok(None)) => News::Latest,
-                    Ok(Err(e)) => News::Failed(e),
-                    Err(_) => News::Unknown,
-                };
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    fn install(&mut self, update: Update, cx: &mut Context<Self>) {
-        let answer = platform(cx).install_update(&update);
-        self.news = News::Installing;
-        cx.spawn(async move |this, cx| {
-            let answer = answer.await;
-            let _ = this.update(cx, |this, cx| {
-                this.news = match answer {
-                    Ok(Err(e)) => News::Failed(e),
-                    // The system's installer has it from here; closed, it can be asked for again.
-                    _ => News::Found(update),
-                };
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    fn render_update(&self, pal: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let version = platform(cx).version();
-        let (sub, button) = match &self.news {
-            News::Unknown => (String::new(), Some("Check")),
-            News::Looking => ("Checking for an update…".into(), None),
-            News::Latest => ("Up to date".into(), Some("Check")),
-            News::Found(u) => (format!("{} is out · {:.0} MB", u.version, u.size as f64 / 1_048_576.), Some("Update")),
-            News::Installing => ("Downloading…".into(), None),
-            News::Failed(e) => (e.clone(), Some("Try again")),
-        };
-        let update = if let News::Found(u) = &self.news { Some(u.clone()) } else { None };
-        row("version", Some("smartphone"), format!("Mothr {version}"), Some(sub).filter(|s| !s.is_empty()), pal).when_some(button, |d, label| {
-            let b = Button::new("update").tappable().label(label).on_click(cx.listener(move |this, _, _, cx| match update.clone() {
-                Some(u) => this.install(u, cx),
-                None => this.look_for_update(cx),
-            }));
-            d.child(if label == "Update" { b.primary() } else { b.outline() })
-        })
+        let subs = vec![cx.observe(&computers, |_, _, cx| cx.notify()), cx.observe(&updates::updates(cx), |_, _, cx| cx.notify())];
+        Self { hub, computers, _subs: subs }
     }
 }
 
@@ -177,8 +106,8 @@ impl Render for SettingsPage {
             body = body.child(group(
                 Some("App"),
                 vec![
-                    self.render_update(&pal, cx).into_any_element(),
-                    toggle("auto-update", "refresh-cw", "Look for updates", "When the app opens", p.auto_update, &pal, |on, _, cx| prefs::update(cx, |p| p.auto_update = on)),
+                    updates::version_row(&pal, cx),
+                    toggle("auto-update", "download", "Download updates", "Have new versions ready to install", p.auto_update, &pal, |on, _, cx| updates::updates(cx).update(cx, |u, cx| u.set_automatic(on, cx))),
                 ],
                 &pal,
             ));

@@ -21,6 +21,7 @@ mod shell;
 mod side;
 mod terminal;
 mod ui;
+mod updates;
 
 use gpui_kit::{App, WindowOptions};
 pub use mothr_ui::assets::Assets;
@@ -36,6 +37,7 @@ pub fn start(device: Rc<dyn Platform>, options: WindowOptions, cx: &mut App) -> 
     cx.set_global(mothr_ui::menus::Clipboard(Rc::new(move |text, cx| copy.copy(text, cx))));
     platform::install(device, cx);
     prefs::load(cx);
+    updates::start(cx);
     cx.open_window(options, shell::root)?;
     Ok(())
 }

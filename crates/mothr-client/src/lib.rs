@@ -7,8 +7,8 @@
 //! computers and `wasm32-unknown-unknown`, where the browser does the networking, and needs no
 //! async runtime of the app's: every call answers with a plain future.
 //!
-//! [`local`] and [`ssh`] are the desktop app's link to its hubs, and [`update`] is how the phone
-//! app updates itself. Neither exists in a browser.
+//! [`local`] and [`ssh`] are the desktop app's link to its hubs. Neither exists in
+//! a browser.
 
 mod attention;
 mod changes;
@@ -25,8 +25,6 @@ pub mod local;
 mod socket;
 #[cfg(not(target_family = "wasm"))]
 pub mod ssh;
-#[cfg(not(target_family = "wasm"))]
-pub mod update;
 
 pub use attention::{Attention, AttentionKind, QuickReply};
 pub use changes::{Change, SessionChange};

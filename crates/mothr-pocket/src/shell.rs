@@ -327,6 +327,7 @@ impl Shell {
             }
             DeviceEvent::Resumed => {
                 self.computers.read(cx).resume(cx);
+                crate::updates::updates(cx).update(cx, |u, cx| u.resumed(cx));
                 cx.notify();
             }
             DeviceEvent::Paused => {
