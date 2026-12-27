@@ -167,7 +167,7 @@ background so they're ready to install.
   - streaming Markdown, collapsible thinking
   - tool cards with diffs and output; in compact chats (the default) each run of finished tool
     calls folds into one line, "Ran 3 commands · Edited 2 files", that opens to show them
-    (Settings → Chat detail on the desktop, Appearance on the phone, a chat's menu on the web)
+    (Settings → Chats → Chat detail on the desktop, Appearance on the phone, a chat's menu on the web)
   - plan checklists, turn timing and cost
   - file and image attachments (picker or drag and drop)
   - model, reasoning-effort and context-window (200k, 1M) pickers, remembered for new chats
@@ -293,7 +293,7 @@ background so they're ready to install.
   the worktree's path and remove it. Deleting a chat asks whether its worktree goes too, warns
   about uncommitted files and commits that exist nowhere else, and keeps the branch unless you
   tick *Also delete the branch*; nothing is removed without that yes. Worktrees whose folder
-  vanished are pruned at startup. Settings → *Worktree for each chat* makes it the default for
+  vanished are pruned at startup. Settings → Repos → *Worktree for each chat* makes it the default for
   the desktop's new-chat box (the box remembers your last pick); the web client and the phone
   remember the choice per repo. Branches keep the name they were made with when a chat is
   retitled.
@@ -343,10 +343,10 @@ background so they're ready to install.
   `Ctrl+Shift+G`.
 - **Branch check before a chat.** Starting a chat in a repo that is on a branch other than one
   of your *base branches* asks first: switch to a base branch (or another one) and pull, start
-  there, or start where it is. Set the base branches in Settings → Base branches (comma
+  there, or start where it is. Set the base branches in Settings → Repos → Base branches (comma
   separated, in order of preference; `main, master, dev, develop` until you change them; leave
   it empty to never ask). A repo with none of them is left alone. If git won't switch (changes
-  in the way) the reason is shown and nothing is touched. Settings → "Check the branch before a
+  in the way) the reason is shown and nothing is touched. Settings → Repos → "Check the branch before a
   chat" turns it off. It looks at the primary repo of chats started from the desktop.
 - **Git graph.** A repo's history as lanes and commits, like VS Code's Git Graph. A chat's
   header has a git graph button (repos only) that opens it beside the chat, with a button to
@@ -385,7 +385,7 @@ background so they're ready to install.
   are running, and a link to each. When a run passes or fails, the chats running in that
   repo get a note and a toast says so. If `gh` isn't installed, signed in or allowed to
   read runs, the button walks you through it: Mothr shows the one-time code of
-  `gh auth login --web` / `gh auth refresh` and opens GitHub. Settings → GitHub Actions
+  `gh auth login --web` / `gh auth refresh` and opens GitHub. Settings → Repos → GitHub Actions
   turns it off.
 - **Make it yours.** Pick an accent (eight presets or any hex color) and a surface tone
   (Graphite, Slate, Warm, or pure Black), and put the sidebar on either side. The phone app has
@@ -395,11 +395,11 @@ background so they're ready to install.
   above the footer, and the footer holds your limits, Mothr Remote, light/dark and Settings. Collapsed (Ctrl+B) it's a rail of the same
   controls.
 - **Saved preferences**:
-  - the permission mode new chats start in, per agent (Settings → Defaults); optionally,
+  - the permission mode new chats start in, per agent (Settings → New chats); optionally,
     remember the last mode you chose for each agent and start there (modes that approve
     everything aren't remembered). The web client and phone start in the same mode.
   - optionally, remember the last agent and model you used and start new chats with them
-    (Settings → Defaults)
+    (Settings → New chats)
 - **Workspaces.** Groups of chats you switch between, like a browser's spaces. Each keeps its
   own chat list and remembers the chat it had open. Up to ten, shown as dots at the foot of the
   sidebar (the open one is a pill, one waiting on you turns amber):
@@ -559,7 +559,7 @@ background so they're ready to install.
     changes while you look. Sign in to Claude once in that window; it keeps you signed in. A Claude
     Code without `/design` falls back to Mothr design files, with a notice. Claude pages that
     show up in any Claude chat are cards that open the same way.
-  - **Mothr design files** (every other agent, and Claude if you choose it in Settings → Defaults →
+  - **Mothr design files** (every other agent, and Claude if you choose it in Settings → New chats →
     Design with Claude, or with the chip in the Design prompt box): the agent writes a design
     system and mockup screens as JSON in `mothr-design/`, and Mothr renders them natively and
     live. **Live** (next to Canvas) runs a Storybook generated from those files, which updates as
@@ -769,7 +769,8 @@ The workflows' headers list the secrets they need; the `release` skill has the d
 - `MOTHR_DEV_GRAPH=select|cleanup|switch:<branch>`: the git graph selects a commit and its first
   file, shows what Clean up would offer, or switches branch as a double-click does, when it opens (`MOTHR_OPEN=graph`, or `project:<path>:@graph`).
 - `MOTHR_OPEN=settings|remote|picker|resume|terminal|usage|latest|changes|designs|design|subagent|projects|workspaces|skills|agents[:<count>]|split|switcher|detach|graph|branchgate`:
-  open a view at startup (`MOTHR_OPEN_DELAY_MS` delays it). `resume:<agent id>:<session id>`
+  open a view at startup (`MOTHR_OPEN_DELAY_MS` delays it). `settings:<section>` opens one section (`appearance`, `updates`,
+  `hub`, `agents`, `new-chats`, `chats`, `repos`, `remote`, `screen`). `resume:<agent id>:<session id>`
   resumes that past chat. `changes` opens the newest chat's Changes
   panel; `design` opens the newest design. `project:<path>[:<file>[:full]]` opens a repo, a
   file in it, and full screen. `image:<path>` opens the image viewer. `skills:discover[:<owner/repo>]`

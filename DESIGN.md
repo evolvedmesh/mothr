@@ -59,7 +59,7 @@ exhausted at 100%.
 
 ### Making it yours
 
-The user can recolor and rearrange Mothr (Settings → Colors and layout; on the phone, Chats →
+The user can recolor and rearrange Mothr (Settings → Appearance; on the phone, Chats →
 ⋯ → Appearance). The principles hold whatever they pick: there is still exactly one accent.
 
 - **Accent**: Violet (default), Blue, Teal, Green, Orange, Rose, Pink, Mono, or any `#RRGGBB`.
@@ -140,6 +140,7 @@ window's rem size, so text, buttons, menus and spacing grow together.
 | Sidebar frame | There is no separate title bar; the sidebar is the window's frame. Header (drag to move, double-click to maximize, window buttons when Mothr draws them): the Mothr mark (the app icon, a dark tile with the violet-dotted "M", the same in dark and light), then find a repo, back/forward and collapse. Above the footer, while any chat works or waits on you, a live activity row (pulsing; violet working, amber needs you) that opens the first, and a new Mothr version when there is one. Footer: one hairline, then two quiet rows with no boxes. The workspace row has the open workspace's name (opens the overview) and one dot per workspace; the utility row has the limits rings, Mothr Remote while it's on, and light/dark and Settings as 30 px icon buttons, muted until hovered (Settings is tinted while its page is open). Collapsed, it becomes a 52 px rail of the same controls. |
 | Limits button | At the foot of the sidebar: one 20 px progress ring per agent account with its logo inside. Rings use the agent's tint until 75%, then amber/red. Hover shows the limits card, opening upwards; click pins it beside the sidebar. |
 | Home | A time-of-day greeting over a typed headline that cycles short phrases ("Fix a bug", "Ship it"), its caret in the accent and blinking while a phrase rests; the agent and repo under it; the composer docked at the bottom with the repo picker below. |
+| Settings | A list of sections in three groups beside the page (rows above it in a narrow window); the open one has the violet edge. A page is a title, one line on what it's about, and titled cards of rows with a hairline between them: the setting's name and what it does on the left, its control on the right. Pickers of two to five options are segments. |
 | Agent avatar | The agent's real logo on a soft tile of its brand tint (logos in `apps/desktop/assets/logos`). |
 
 ## Voice

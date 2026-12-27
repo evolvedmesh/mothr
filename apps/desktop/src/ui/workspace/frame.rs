@@ -124,7 +124,7 @@ impl Workspace {
         if can_update {
             Updater::update_now(&self.updater, cx);
         } else {
-            self.navigate(Route::Settings, window, cx);
+            self.open_settings(Some(Section::Updates), window, cx);
         }
     }
 
@@ -628,7 +628,7 @@ impl Workspace {
                 .text_color(pal.success)
                 .cursor_pointer()
                 .hover(|d| d.bg(pal.success.opacity(0.18)))
-                .on_click(cx.listener(|this, _, window, cx| this.navigate(Route::Settings, window, cx)))
+                .on_click(cx.listener(|this, _, window, cx| this.open_settings(Some(Section::Remote), window, cx)))
                 .child(icon("radio-tower").size(sz(12.)))
                 .when(!compact || remote.connected_clients > 0, |d| d.child(label))
                 .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Mothr Remote is on").build(window, cx))

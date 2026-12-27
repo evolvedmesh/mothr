@@ -21,7 +21,7 @@ similar UI first: `codegraph explore "<a view that already does this>"`.
 
 ## Rules
 
-- Sizes: `sz(n)`, never `px(n)`, so Settings → Interface size scales everything.
+- Sizes: `sz(n)`, never `px(n)`, so Settings → Appearance → Interface size scales everything.
 - Colors: `let pal = tokens::p(cx);` then `pal.surface`, `pal.text_muted`, `pal.brand`, …
   Never a hex literal in a view. A new semantic color goes into `Palette` (both appearances,
   every tone) and, for gpui-kit components, `theme.rs::tune`.
@@ -66,6 +66,7 @@ Get to the screen you're working on with Mothr's dev hooks instead of clicks:
 | Need | Pass |
 | --- | --- |
 | a page | `MOTHR_OPEN=settings\|remote\|usage\|skills\|workspaces\|projects\|designs\|resume\|picker\|terminal` |
+| a section of Settings | `MOTHR_OPEN=settings:<appearance\|updates\|hub\|agents\|new-chats\|chats\|repos\|remote\|screen>` |
 | a repo / file | `MOTHR_OPEN=project:<path>[:<file>[:full]]` |
 | a real chat | `MOTHR_DEV_PROMPT="<agent>\|<mode>\|<model>\|chat\|<prompt>"` (costs the user's agent quota; keep it tiny) |
 | text in the composer | `MOTHR_PREFILL=<text>` |
