@@ -15,6 +15,9 @@ Why it is here instead of a git dependency:
 `create_renderer` (`src/android/window.rs`) tries Vulkan and then OpenGL ES, never both at once: on
 a phone without a usable Vulkan driver, upstream can't open its window.
 
+Emoji come from the phone's own font through `crates/mothr-emoji`, instead of a 10 MB one in the APK
+(`AndroidPlatform::new`).
+
 The Java half (`dev.gpui.mobile.*`) is in `apps/mobile/androidApp/src/main/java`; its class and
 method names are looked up from here over JNI, so change both together.
 

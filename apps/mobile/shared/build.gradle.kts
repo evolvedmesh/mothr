@@ -3,6 +3,7 @@
 // every screen.
 import gobley.gradle.Variant
 import gobley.gradle.cargo.dsl.appleMobile
+import gobley.gradle.cargo.profiles.CargoProfile
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 // -Pmothr.abis=arm64-v8a narrows what is built (CI, a quick build for the emulator).
@@ -22,6 +23,8 @@ plugins {
 // generates the Kotlin bindings from it.
 cargo {
     packageDirectory = layout.projectDirectory.dir("../../../crates/mothr-mobile")
+    // Built for size (Cargo.toml).
+    release.profile = CargoProfile("phone")
     builds.appleMobile {
         variants {
             buildTaskProvider.configure {

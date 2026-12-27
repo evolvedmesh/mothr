@@ -57,15 +57,15 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
-    // Android 13+ has only a vector emoji font, which GPUI can't draw; it takes this one from
-    // the APK's assets (fonts/NotoColorEmoji.ttf).
-    sourceSets.getByName("main").assets.srcDir("../../../crates/mothr-mobile/assets")
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        // Compressed in the APK, or the download is more than twice the size: the app comes from
+        // GitHub, not from a store that compresses it on the way. Android unpacks it once.
+        jniLibs.useLegacyPackaging = true
     }
 }
 

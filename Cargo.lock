@@ -3433,6 +3433,7 @@ dependencies = [
  "jni 0.22.5",
  "libc",
  "log",
+ "mothr-emoji",
  "ndk",
  "ndk-context",
  "ndk-sys",
@@ -5182,6 +5183,17 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
+]
+
+[[package]]
+name = "mothr-emoji"
+version = "0.6.0"
+dependencies = [
+ "anyhow",
+ "gpui-pre",
+ "gpui-pre-wgpu",
+ "skrifa 0.44.0",
+ "tiny-skia",
 ]
 
 [[package]]

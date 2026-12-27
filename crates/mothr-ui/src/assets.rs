@@ -15,9 +15,9 @@ const LOGOS: &[(&str, &[u8])] = &[
 /// Mothr's own mark: the app icon (the one the macOS and Linux packages ship), served at `mothr.svg`.
 const MARK: (&str, &[u8]) = ("mothr.svg", include_bytes!("../../../apps/desktop/macos/icon.svg"));
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "android", target_os = "ios")))]
 use gpui_kit::assets::AllAssets as Icons;
-#[cfg(target_family = "wasm")]
+#[cfg(any(target_family = "wasm", target_os = "android", target_os = "ios"))]
 use super::web_icons::WebIcons as Icons;
 
 pub struct Assets;
@@ -45,7 +45,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::path::Path;
 
-    /// The icons named in the sources the web app is built from, and the components' own.
+    /// The icons named in the sources the web and phone apps are built from, and the components' own.
     fn used() -> BTreeSet<String> {
         fn scan(dir: &Path, names: &mut BTreeSet<String>) {
             for entry in std::fs::read_dir(dir).unwrap().flatten() {
@@ -68,7 +68,7 @@ mod tests {
     }
 
     #[test]
-    fn the_web_has_the_icons_it_draws() {
+    fn web_and_phone_have_the_icons_they_draw() {
         let used = used();
         if std::env::var_os("MOTHR_UPDATE_ICONS").is_some() {
             let ident = |n: &str| n.split('-').map(|w| w[..1].to_uppercase() + &w[1..]).collect::<String>();

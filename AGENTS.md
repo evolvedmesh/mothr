@@ -111,6 +111,8 @@ crates/
                     apps/mobile does for the app and tells it), device.rs (mothr-pocket's Platform over
                     it), background.rs (connections and notifications off screen), android.rs (surface,
                     touches, keys through vendor/gpui-mobile)
+  mothr-emoji       emoji on the phone from Android's own font: draws its vector glyphs (COLRv1), which
+                    GPUI's text system can't; vendor/gpui-mobile puts it around that text system
   mothr-artifacts   what agents make: slide format, Markdown → PDF / DOCX / PPTX / HTML (own PDF
                     writer, hand-written Office XML), headless-Chromium printing of web pages
   mothr-webview     one page in a window of its own (wry + tao), behind the `window` feature

@@ -882,7 +882,7 @@ The workflows' headers list the secrets they need; the `release` skill has the d
 ## License
 
 Mothr is released under the [MIT License](LICENSE). Bundled third-party assets keep their own
-licenses: the Geist, JetBrains Mono and Noto Color Emoji fonts (SIL OFL), the Nerd Fonts symbols (MIT), Lucide icons (ISC) and the agent logos from Lobe Icons
+licenses: the Geist and JetBrains Mono fonts (SIL OFL), the Nerd Fonts symbols (MIT), Lucide icons (ISC) and the agent logos from Lobe Icons
 (MIT; the marks are their owners' trademarks); see the notices next to each. PDF exports embed
 Geist (SIL OFL, `crates/mothr-ui/assets/fonts/OFL.txt`). The Rust crates the exports use
 (`pulldown-cmark`, `zip`, `flate2`, `ttf-parser`) and the web view (`wry`, `tao`) are MIT or

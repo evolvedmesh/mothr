@@ -37,6 +37,6 @@ pub mod theme;
 pub mod tokens;
 pub mod transcript;
 pub mod usage;
-#[cfg(any(test, target_family = "wasm"))]
+#[cfg(any(test, target_family = "wasm", target_os = "android", target_os = "ios"))]
 mod web_icons;
 pub mod worktree;
