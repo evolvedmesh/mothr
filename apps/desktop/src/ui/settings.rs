@@ -246,7 +246,6 @@ impl SettingsView {
             .when(active, |d| d.bg(pal.surface_hover).text_color(pal.text).font_weight(FontWeight::MEDIUM))
             .when(!active, |d| d.text_color(pal.text_muted).hover(|d| d.bg(pal.surface_hover.opacity(0.6)).text_color(pal.text)))
             .on_click(cx.listener(move |this, _, _, cx| this.show(section, cx)))
-            .when(active, |d| d.child(div().absolute().left(sz(0.)).top(sz(8.)).bottom(sz(8.)).w(sz(2.5)).rounded_full().bg(pal.brand)))
             .child(icon(section.icon()).flex_none().size(sz(14.)).text_color(if active { pal.text } else { pal.text_faint }))
             .child(section.label())
     }

@@ -93,7 +93,7 @@ impl Render for SubagentsPage {
         let mut list = scroll("subagents").py(sz(8.));
         for s in store.subagents(self.id) {
             let id = s.meta.id;
-            let row = mothr_ui::chats::row(&s.meta, crate::chats::subagents(store, id), false, cx);
+            let row = mothr_ui::chats::row(&s.meta, crate::chats::subagents(store, id), mothr_ui::chats::Backing::Own, cx);
             list = list.child(row.on_click(move |_, window, cx| shell::open(Route::Chat(id), window, cx))).child(
                 div().pl(sz(68.)).pr(sz(18.)).pb(sz(8.)).max_h(sz(42.)).overflow_hidden().text_size(sz(tokens::text::SM)).text_color(pal.text_muted).child(mothr_client::headline(s)),
             );

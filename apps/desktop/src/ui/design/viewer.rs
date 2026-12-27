@@ -305,7 +305,6 @@ impl DesignViewer {
             .when(active, |d| d.bg(pal.surface_hover).text_color(pal.text).font_weight(FontWeight::MEDIUM))
             .when(!active, |d| d.text_color(pal.text_muted).hover(|d| d.bg(pal.surface_hover.opacity(0.6)).text_color(pal.text)))
             .on_click(cx.listener(move |this, _, _, cx| this.go(page, cx)))
-            .when(active, |d| d.child(div().absolute().left(sz(0.)).top(sz(8.)).bottom(sz(8.)).w(sz(2.5)).rounded_full().bg(pal.brand)))
             .child(icon(ic).flex_none().size(sz(14.)).text_color(if active { pal.text } else { pal.text_faint }))
             .child(div().flex_1().min_w_0().truncate().child(label))
             .when_some(count, |d, n| d.child(div().text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child(n.to_string())))

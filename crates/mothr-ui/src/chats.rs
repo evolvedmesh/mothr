@@ -17,36 +17,102 @@ pub struct Subagents {
     pub waiting: usize,
 }
 
-/// What a row's second line says, and how loudly.
-fn doing(m: &SessionMeta, subs: Subagents, pal: &tokens::Palette) -> (SharedString, Hsla) {
-    let waiting = |n: usize| format!("{n} subagent{} waiting for you", if n == 1 { "" } else { "s" });
+/// What a chat is up to when that is worth saying before where it is from, and how loudly.
+fn doing(m: &SessionMeta, subs: Subagents, pal: &tokens::Palette) -> Option<(SharedString, Hsla)> {
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
     if subs.waiting > 0 {
-        (waiting(subs.waiting).into(), pal.warning)
+        Some((format!("{} subagent{} waiting for you", subs.waiting, plural(subs.waiting)).into(), pal.warning))
     } else if m.status == SessionStatus::NeedsInput {
-        ("Waiting for you".into(), pal.warning)
+        Some(("Waiting for you".into(), pal.warning))
     } else if subs.running > 0 {
-        (format!("Orchestrating {} subagent{}", subs.running, if subs.running == 1 { "" } else { "s" }).into(), pal.brand)
+        Some((format!("Orchestrating {} subagent{}", subs.running, plural(subs.running)).into(), pal.brand))
     } else if m.worktree.as_ref().is_some_and(|w| w.creating) {
-        ("Creating worktree…".into(), pal.brand)
+        Some(("Creating worktree…".into(), pal.brand))
     } else if matches!(m.status, SessionStatus::Working | SessionStatus::Starting) {
-        ("Working…".into(), pal.brand)
+        Some(("Working…".into(), pal.brand))
+    } else if matches!(m.status, SessionStatus::Error(_)) {
+        Some((m.status.label().to_string().into(), pal.danger))
     } else {
-        (format!("{} · {}", m.projects_label(), relative_time(m.updated_at)).into(), pal.text_faint)
+        None
     }
 }
 
-/// The agent's avatar with the chat's status on its corner, over a list in `ground`.
-pub fn avatar(m: &SessionMeta, size: f32, ground: Hsla, cx: &App) -> Div {
-    div().flex_none().relative().child(agent_avatar(m.agent, size)).child(
-        div()
-            .absolute()
-            .bottom(sz(-2.))
-            .right(sz(-2.))
-            .p(sz(2.))
-            .rounded_full()
-            .bg(ground)
-            .child(status_dot(ElementId::Name(format!("dot-{}", m.id).into()), &m.status, cx)),
+/// Part of a circle's outline, in degrees clockwise from the top.
+fn arc(color: Hsla, from: f32, sweep: f32, dashed: bool) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |b, _, window, _| {
+            let width = sz(1.5);
+            let r = (b.size.width.min(b.size.height) - width) / 2.;
+            let at = |deg: f32| {
+                let a = (deg - 90.).to_radians();
+                point(b.center().x + r * a.cos(), b.center().y + r * a.sin())
+            };
+            let mut path = PathBuilder::stroke(width);
+            if dashed {
+                path = path.dash_array(&[sz(2.5), sz(3.)]);
+            }
+            path.move_to(at(from));
+            // An arc from a point to itself is nothing: a circle takes two.
+            let steps = if sweep > 180. { 2 } else { 1 };
+            for i in 1..=steps {
+                path.arc_to(point(r, r), px(0.), false, true, at(from + sweep * i as f32 / steps as f32));
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        },
     )
+    .size_full()
+}
+
+/// What surrounds an agent's logo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ring {
+    None,
+    /// An arc on its way round: the agent is at work.
+    Working,
+    /// A breathing circle: it waits for the user.
+    Waiting,
+    Failed,
+    /// Dashed: nothing was sent yet.
+    Draft,
+}
+
+/// The agent's bare logo, wearing its chat's state as a ring.
+fn mark(id: String, agent: Option<AgentKind>, ring: Ring, asleep: bool, size: f32, pal: &tokens::Palette) -> Div {
+    let logo = sz(size * if ring == Ring::None { 0.66 } else { 0.5 });
+    let layer = || div().absolute().inset_0();
+    let id = ElementId::Name(format!("mark-{id}").into());
+    div()
+        .flex_none()
+        .relative()
+        .size(sz(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .map(|d| match ring {
+            Ring::None => d,
+            Ring::Working => {
+                let brand = pal.brand;
+                d.child(layer().child(arc(brand.opacity(0.18), 0., 360., false))).child(layer().with_animation(
+                    id,
+                    Animation::new(std::time::Duration::from_millis(1400)).repeat(),
+                    move |d, t| d.child(arc(brand, t * 360., 100., false)),
+                ))
+            }
+            Ring::Waiting => d.child(layer().child(arc(pal.warning, 0., 360., false)).with_animation(
+                id,
+                Animation::new(std::time::Duration::from_millis(1800)).repeat().with_easing(pulsating_between(0.35, 1.0)),
+                |d, t| d.opacity(t),
+            )),
+            Ring::Failed => d.child(layer().child(arc(pal.danger, 0., 360., false))),
+            Ring::Draft => d.child(layer().child(arc(pal.text_faint.opacity(0.7), 0., 360., true))),
+        })
+        .child(match agent {
+            Some(a) => agent_logo(a).size(logo).text_color(agent_color(a).opacity(if asleep { 0.55 } else { 1. })),
+            None => icon("square-pen").size(logo).text_color(pal.text_faint),
+        })
 }
 
 /// How many subagents run, of how many.
@@ -68,54 +134,112 @@ pub fn orchestrator_badge(id: SessionId, subs: Subagents, pal: &tokens::Palette)
         .child(if running > 0 { format!("{running}/{total}") } else { total.to_string() })
 }
 
-/// A chat's row. `active` is the chat on screen beside the list.
-pub fn row(m: &SessionMeta, subs: Subagents, active: bool, cx: &App) -> Stateful<Div> {
-    let pal = tokens::p(cx);
+/// Who draws what is behind a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backing {
+    /// The row itself: a quiet fill under the pointer.
+    Own,
+    /// The list, which has one tab for all its rows. `active`: the row is the one on screen.
+    List { active: bool },
+}
+
+/// The shape every row of a chat list shares: a mark, then a title over a quieter line.
+fn frame(id: String, backing: Backing, mark: Div, title: Div, beside_title: Option<AnyElement>, under: Div, pal: &tokens::Palette) -> Stateful<Div> {
     let touch = tokens::touch();
-    let (says, color) = doing(m, subs, &pal);
-    let quiet = color == pal.text_faint;
-    // A chat in its own worktree says which branch, quietly, before where it is from.
-    let branch = worktree::live(m).filter(|_| quiet).map(|w| worktree::short_branch(&w.branch).to_string());
+    let hover = pal.surface_hover.opacity(0.6);
     h_flex()
-        .id(ElementId::Name(format!("row-{}", m.id).into()))
+        .id(ElementId::Name(id.into()))
         .relative()
         .mx_2()
-        .pl(sz(10.))
-        .pr_2()
-        .py(sz(if touch { 9. } else { 7. }))
-        .gap(sz(if touch { 12. } else { 10. }))
-        .rounded(sz(tokens::radius::MD))
+        .pl(sz(8.))
+        .pr(sz(10.))
+        .py(sz(if touch { 9. } else { 6. }))
+        .gap(sz(if touch { 12. } else { 9. }))
+        .rounded(sz(tokens::radius::LG))
         .cursor_pointer()
         .items_center()
-        .when(active, |d| d.bg(pal.surface_hover))
-        .when(!active, |d| d.hover(|d| d.bg(pal.surface_hover.opacity(0.6))))
-        .when(active, |d| d.child(div().absolute().left(sz(0.)).top(sz(9.)).bottom(sz(9.)).w(sz(2.5)).rounded_full().bg(pal.brand)))
-        .child(avatar(m, if touch { 36. } else { 26. }, pal.chrome, cx))
+        .when(backing == Backing::Own, |d| d.hover(|d| d.bg(hover)))
+        .child(mark)
         .child(
             v_flex()
                 .flex_1()
                 .min_w_0()
                 .gap(sz(1.))
                 .child(
-                    div()
+                    h_flex()
+                        .min_w_0()
+                        .gap(sz(6.))
+                        .items_center()
+                        .line_height(sz(if touch { 21. } else { 19. }))
                         .text_size(sz(if touch { tokens::text::READ } else { tokens::text::BASE }))
-                        .truncate()
-                        .text_color(if active || m.unread { pal.text } else { pal.text.opacity(0.88) })
-                        .when(m.unread || active, |d| d.font_weight(FontWeight::MEDIUM))
-                        .child(SharedString::from(m.title.clone())),
+                        .child(title.flex_1().min_w_0().truncate())
+                        .children(beside_title),
                 )
                 .child(
-                    h_flex()
+                    under
+                        .flex()
                         .min_w_0()
                         .gap(sz(4.))
                         .items_center()
+                        .line_height(sz(if touch { 18. } else { 16. }))
                         .text_size(sz(if touch { tokens::text::SM } else { tokens::text::XS }))
-                        .text_color(color)
-                        .when_some(branch, |d, b| d.child(icon("git-fork").size(sz(10.)).flex_none()).child(div().max_w(sz(96.)).flex_none().truncate().child(b)).child(div().flex_none().child("·")))
-                        .child(div().min_w_0().truncate().child(says)),
+                        .text_color(pal.text_faint),
                 ),
         )
+}
+
+fn mark_size() -> f32 {
+    if tokens::touch() { 36. } else { 28. }
+}
+
+/// A chat's row.
+pub fn row(m: &SessionMeta, subs: Subagents, backing: Backing, cx: &App) -> Stateful<Div> {
+    let pal = tokens::p(cx);
+    let active = backing == Backing::List { active: true };
+    let says = doing(m, subs, &pal);
+    let ring = match m.status {
+        _ if subs.waiting > 0 => Ring::Waiting,
+        SessionStatus::NeedsInput => Ring::Waiting,
+        SessionStatus::Working | SessionStatus::Starting => Ring::Working,
+        _ if subs.running > 0 => Ring::Working,
+        SessionStatus::Error(_) => Ring::Failed,
+        SessionStatus::Idle | SessionStatus::Ended => Ring::None,
+    };
+    let asleep = m.status == SessionStatus::Ended && !active;
+    let unread = m.unread && !active;
+    let title = div()
+        .text_color(if active || unread { pal.text } else { pal.text.opacity(0.82) })
+        .when(active || unread, |d| d.font_weight(FontWeight::MEDIUM))
+        .child(SharedString::from(m.title.clone()));
+    let when = h_flex()
+        .flex_none()
+        .gap(sz(5.))
+        .items_center()
+        .text_size(sz(tokens::text::XS))
+        .text_color(if unread { pal.text_muted } else { pal.text_faint })
+        .when(m.pinned, |d| d.child(icon("pin").size(sz(10.)).text_color(pal.text_faint)))
+        .when(unread, |d| d.child(div().flex_none().size(sz(6.)).rounded_full().bg(pal.brand)))
+        .child(relative_time(m.updated_at));
+    // A chat in its own worktree says which branch, unless there is something louder to say.
+    let branch = worktree::live(m).filter(|_| says.is_none()).map(|w| worktree::short_branch(&w.branch).to_string());
+    let under = div()
+        .when_some(says, |d, (says, color)| d.child(div().flex_none().text_color(color).child(says)).child(div().flex_none().child("·")))
+        .child(div().min_w_0().truncate().child(m.projects_label()))
+        .when_some(branch, |d, b| {
+            d.child(div().flex_none().child("·")).child(icon("git-fork").size(sz(10.)).flex_none()).child(div().flex_1().min_w_0().truncate().child(b))
+        });
+    frame(format!("row-{}", m.id), backing, mark(m.id.to_string(), Some(m.agent), ring, asleep, mark_size(), &pal), title, Some(when.into_any_element()), under, &pal)
         .when(subs.total > 0, |d| d.child(orchestrator_badge(m.id, subs, &pal)))
-        .when(m.unread && !active, |d| d.child(div().flex_none().size(sz(if touch { 8. } else { 6. })).rounded_full().bg(pal.brand)))
-        .when(m.pinned, |d| d.child(icon("pin").size(sz(11.)).text_color(pal.text_faint)))
+}
+
+/// An unsent new chat's row.
+pub fn draft(id: DraftId, agent: Option<AgentKind>, preview: impl Into<SharedString>, place: &str, backing: Backing, cx: &App) -> Stateful<Div> {
+    let pal = tokens::p(cx);
+    let active = backing == Backing::List { active: true };
+    let title = div()
+        .text_color(if active { pal.text } else { pal.text.opacity(0.82) })
+        .when(active, |d| d.font_weight(FontWeight::MEDIUM))
+        .child(preview.into());
+    let says = if place.is_empty() { "Draft".to_string() } else { format!("Draft · {place}") };
+    frame(format!("draft-{id}"), backing, mark(format!("draft-{id}"), agent, Ring::Draft, false, mark_size(), &pal), title, None, div().child(div().min_w_0().truncate().child(says)), &pal)
 }

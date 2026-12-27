@@ -87,10 +87,10 @@
     },
     {
       "name": "Session row",
-      "description": "Sidebar chat. Agent tile with status badge, title, one quiet line of context. Active rows get a violet edge.",
+      "description": "Sidebar chat. The agent's bare logo in a ring that says its state, the title with its time, one quiet line of context. The chat on screen is a tab of the page's own color that opens into the page.",
       "variants": [
-        { "name": "Active", "node": { "type": "row", "style": { "width": 260, "gap": 10, "align": "center", "padding": [8, 10], "radius": "$md", "bg": "$surface-hover", "border": { "width": 0 } }, "children": [
-          { "type": "box", "style": { "width": 26, "height": 26, "radius": 8, "bg": "#D9775729", "align": "center", "justify": "center", "border": { "width": 1, "color": "#D9775759" } }, "children": [ { "type": "icon", "icon": "sparkle", "style": { "size": 15, "fg": "$claude" } } ] },
+        { "name": "Active", "node": { "type": "row", "style": { "width": 260, "gap": 9, "align": "center", "padding": [6, 10], "radius": "$lg", "bg": "$bg", "border": { "width": 1, "color": "$border-strong" } }, "children": [
+          { "type": "box", "style": { "width": 28, "height": 28, "radius": "$full", "align": "center", "justify": "center", "border": { "width": 1.5, "color": "$brand" } }, "children": [ { "type": "icon", "icon": "sparkle", "style": { "size": 14, "fg": "$claude" } } ] },
           { "type": "column", "style": { "gap": 1, "grow": 1 }, "children": [ { "type": "text", "text": "Refactor the auth flow", "style": { "font": "$label", "fg": "$text" } }, { "type": "text", "text": "Orchestrating 2 subagents", "style": { "font": "$caption", "fg": "$brand" } } ] },
           { "type": "ref", "ref": "Pill / Status", "variant": "Orchestrator" }
         ] } }

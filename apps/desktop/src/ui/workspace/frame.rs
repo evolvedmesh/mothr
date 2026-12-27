@@ -178,9 +178,12 @@ impl Workspace {
             .h_full()
             .w(sz(SIDEBAR_W))
             .flex_none()
-            .map(|d| if right { d.border_l_1() } else { d.border_r_1() })
-            .border_color(theme.sidebar_border)
+            .relative()
             .bg(theme.sidebar)
+            // The line to the page is no border: the tab of the page on screen opens it, so it has
+            // to be below the sidebar's rows.
+            .map(|d| if right { d.pl(px(1.)) } else { d.pr(px(1.)) })
+            .child(div().absolute().top_0().bottom_0().w(px(1.)).bg(theme.sidebar_border).map(|d| if right { d.left_0() } else { d.right_0() }))
             .child(self.render_sidebar_header(right, cx))
             .child(div().flex_1().min_h_0().child(self.sidebar.clone()))
             .when(!activity.is_empty(), |d| d.child(self.render_activity_row(&activity, cx)))
