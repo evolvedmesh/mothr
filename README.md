@@ -593,7 +593,19 @@ background so they're ready to install.
       static site you can host anywhere.
 
     Both use the same renderer, ported from the canvas, so exports match what you see in the app.
-- **Repos.** A page in the sidebar (Ctrl+Shift+P) listing every indexed repo, pinned and
+- **Command palette** (Ctrl+Shift+P or F1). Everything Mothr can do, by name, with the
+  shortcuts and matching of VS Code's: run any command, change any setting (themes and colors
+  preview as you move through them), go to a page, or act on the chat, git graph, repo or design
+  on screen. What you used last comes first. What you type first says what is searched:
+
+  | Type | To |
+  | ---- | -- |
+  | `>`  | run a command |
+  | nothing | go to a chat, on any connected computer (Ctrl+Enter opens it beside this one) |
+  | `@`  | find a setting and change it |
+  | `#`  | open a repo (Ctrl+Enter starts a chat in it) |
+  | `?`  | see this list |
+- **Repos.** A page in the sidebar (Ctrl+Shift+O) listing every indexed repo, pinned and
   recent first, with fuzzy search over names and paths. Open one to read it without leaving
   Mothr:
   - folders with their README rendered underneath; `.gitignore`d files and `.git` stay hidden
@@ -611,12 +623,14 @@ background so they're ready to install.
 
 | Shortcut (Cmd on macOS) | Action                  |
 | ----------------------- | ----------------------- |
+| `Ctrl+Shift+P` / `F1`   | Command palette         |
 | `Ctrl+N`                | New chat                |
 | `Ctrl+Shift+N`          | New design              |
 | `Ctrl+Shift+G`          | New general chat        |
 | `Ctrl+Shift+R`          | Resume an agent's chat  |
 | `` Ctrl+` `` / `Ctrl+~` | Show/hide the terminal  |
 | `Ctrl+P` / `Ctrl+K`     | Find repo               |
+| `Ctrl+Shift+O`          | Repos                   |
 | `Ctrl+B`                | Toggle sidebar          |
 | `Ctrl+L`                | Focus composer          |
 | `Ctrl+Shift+E`          | Full-screen prompt editor (new chat or chat composer) |
@@ -763,6 +777,7 @@ The workflows' headers list the secrets they need; the `release` skill has the d
 - `MOTHR_DEV_COMPUTER=<name>`: put that saved computer on screen once it connects.
   `MOTHR_OPEN=computers|add-computer|chat|chatgraph` opens the switcher, the Add computer form,
   the newest chat, or the newest chat with its git graph.
+- `MOTHR_OPEN=palette[:<text>]` opens the command palette with this in its box (`palette:@theme`).
 - `MOTHR_OPEN=screens` opens the Remote page. `MOTHR_APP=<path>` makes the hub start screen
   streams with that `mothr` instead of the one next to it; `MOTHR_SCREEN_BIND=<addr:port>` is the
   address a stream listens on (default every address, any port). `MOTHR_MEDIA=<file>` loads that

@@ -22,6 +22,9 @@ use gpui_kit::*;
 use mothr_core::*;
 use std::collections::{HashMap, HashSet};
 
+mod commands;
+pub use commands::commands;
+
 // ---------------------------------------------------------------------- what the user ticked
 
 /// The review threads ticked to send, per chat. Until the user ticks something, the open ones

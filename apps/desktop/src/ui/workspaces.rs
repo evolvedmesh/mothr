@@ -461,7 +461,7 @@ impl WorkspacesPage {
 }
 
 /// "flask-conical" → "Flask conical".
-fn icon_label(name: &str) -> String {
+pub fn icon_label(name: &str) -> String {
     let words = name.split('-').filter(|w| w.parse::<u32>().is_err()).collect::<Vec<_>>().join(" ");
     let mut c = words.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()

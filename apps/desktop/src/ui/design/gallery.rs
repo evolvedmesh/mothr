@@ -194,6 +194,11 @@ impl DesignsPage {
         cx.notify();
     }
 
+    /// What the command palette needs: the open design, the prompt box, the designs found.
+    pub(super) fn parts(&self) -> (Option<Entity<DesignViewer>>, Entity<DesignComposer>, Vec<FoundDesign>, Entity<Store>) {
+        (self.open.clone(), self.composer.clone(), self.designs.clone(), self.store.clone())
+    }
+
     /// Where the page is, for the app's back/forward history: the gallery (`None`) or a page
     /// of one design.
     pub fn place(&self, cx: &App) -> Option<(PathBuf, Page)> {

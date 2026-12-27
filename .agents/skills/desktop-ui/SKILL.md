@@ -66,6 +66,7 @@ Get to the screen you're working on with Mothr's dev hooks instead of clicks:
 | Need | Pass |
 | --- | --- |
 | a page | `MOTHR_OPEN=settings\|remote\|usage\|skills\|workspaces\|projects\|designs\|resume\|picker\|terminal` |
+| the command palette | `MOTHR_OPEN=palette[:<text>]`, e.g. `palette:@theme` (`>`: commands, nothing: chats, `#`: repos) |
 | a section of Settings | `MOTHR_OPEN=settings:<appearance\|updates\|hub\|agents\|new-chats\|chats\|repos\|remote\|screen>` |
 | a repo / file | `MOTHR_OPEN=project:<path>[:<file>[:full]]` |
 | a real chat | `MOTHR_DEV_PROMPT="<agent>\|<mode>\|<model>\|chat\|<prompt>"` (costs the user's agent quota; keep it tiny) |

@@ -15,19 +15,19 @@ pub(super) const RAIL_W: f32 = 52.;
 const FINDER_KEYS: &str = if cfg!(target_os = "macos") { "⌘P" } else { "Ctrl+P" };
 
 /// A newer Mothr, offered in the sidebar.
-struct UpdateOffer {
-    label: String,
+pub(super) struct UpdateOffer {
+    pub(super) label: String,
     tooltip: String,
     icon: &'static str,
     /// Installing: shown, not clickable.
-    busy: bool,
+    pub(super) busy: bool,
     failed: bool,
     /// Clicking installs and restarts (otherwise it opens Settings → Updates).
-    can_update: bool,
+    pub(super) can_update: bool,
 }
 
 /// Chats working, or waiting on you, right now.
-struct Activity {
+pub(super) struct Activity {
     needs: Vec<(SessionId, String)>,
     working: Vec<(SessionId, String)>,
 }
@@ -37,8 +37,13 @@ impl Activity {
         self.needs.is_empty() && self.working.is_empty()
     }
 
+    /// Each of them, with whether it waits on you.
+    pub(super) fn waiting(&self) -> impl Iterator<Item = (bool, &SessionId, &str)> {
+        self.needs.iter().map(|(id, t)| (true, id, t.as_str())).chain(self.working.iter().map(|(id, t)| (false, id, t.as_str())))
+    }
+
     /// The chat to open: the first one waiting on you, else the first one working.
-    fn first(&self) -> Option<SessionId> {
+    pub(super) fn first(&self) -> Option<SessionId> {
         self.needs.first().or(self.working.first()).map(|(id, _)| *id)
     }
 
@@ -65,7 +70,7 @@ impl Activity {
 }
 
 impl Workspace {
-    fn activity(&self, cx: &App) -> Activity {
+    pub(super) fn activity(&self, cx: &App) -> Activity {
         let store = self.store.read(cx);
         let top = || store.sessions.iter().filter(|s| s.meta.parent.is_none());
         Activity {
@@ -77,7 +82,7 @@ impl Workspace {
         }
     }
 
-    fn update_offer(&self, cx: &App) -> Option<UpdateOffer> {
+    pub(super) fn update_offer(&self, cx: &App) -> Option<UpdateOffer> {
         let u = self.updater.read(cx);
         let can = u.can_install();
         let busy_chats = self.store.read(cx).sessions.iter().filter(|s| s.meta.status.is_live()).count();
@@ -120,7 +125,7 @@ impl Workspace {
         }
     }
 
-    fn click_update(&mut self, can_update: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn click_update(&mut self, can_update: bool, window: &mut Window, cx: &mut Context<Self>) {
         if can_update {
             Updater::update_now(&self.updater, cx);
         } else {

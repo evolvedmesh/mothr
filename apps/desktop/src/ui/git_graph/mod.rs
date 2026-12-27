@@ -6,6 +6,7 @@
 //! `rows` is the table, `draw` the lines, `details` what opens below a row, `menus` the right-click
 //! menus, `dialogs` the questions before an action, `words` what is said about one.
 
+mod commands;
 mod details;
 mod dialogs;
 mod draw;
@@ -211,6 +212,21 @@ impl GitGraph {
         }
         this.reload_in(Some(window.window_handle()), cx);
         this.watch_repo(cx);
+        // What to show can also be set from the command palette, or another graph.
+        cx.observe(&this.store, |this, store, cx| {
+            let set = store.read(cx).desktop.settings().git_graph;
+            let shown = |p: &GitGraphSettings| {
+                [p.remotes, p.tags, p.stashes, p.reflogs, p.first_parent, p.show_date, p.show_author, p.show_hash, p.file_list, p.detach_without_asking]
+            };
+            if shown(&set) != shown(&this.prefs) {
+                this.set_prefs(cx, |p| {
+                    (p.remotes, p.tags, p.stashes, p.reflogs, p.first_parent) = (set.remotes, set.tags, set.stashes, set.reflogs, set.first_parent);
+                    (p.show_date, p.show_author, p.show_hash) = (set.show_date, set.show_author, set.show_hash);
+                    (p.file_list, p.detach_without_asking) = (set.file_list, set.detach_without_asking);
+                });
+            }
+        })
+        .detach();
         // Fetch when it opens, if the cooldown allows.
         this.fetch(false, cx);
         this

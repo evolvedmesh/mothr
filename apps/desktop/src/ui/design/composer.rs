@@ -1,5 +1,7 @@
 //! The prompt box that starts a design chat, on the gallery and in an idle viewer.
 
+mod commands;
+
 use crate::store::Store;
 use crate::ui::home::{agent_menu, mode_icon};
 use crate::ui::kit::*;
@@ -61,6 +63,12 @@ impl DesignComposer {
             let available = store.available_agents();
             self.agent = store.hub.settings().preferred_agent().filter(|k| available.contains(k)).or(available.first().copied());
         }
+    }
+
+    fn set_agent(&mut self, agent: AgentKind, cx: &mut Context<Self>) {
+        self.agent = Some(agent);
+        self.store.read(cx).record_selection(agent, None);
+        cx.notify();
     }
 
     /// Switch what Claude designs in (Claude Design or Mothr's files); remembered in settings.
@@ -180,11 +188,7 @@ impl Render for DesignComposer {
                     .pb(sz(8.))
                     .gap_1()
                     .items_center()
-                    .child(h_flex().flex_1().min_w_0().flex_wrap().gap_1().items_center().child(agent_menu("design-agent", agents, self.agent, weak, |c: &mut DesignComposer, k, cx| {
-                        c.agent = Some(k);
-                        c.store.read(cx).record_selection(k, None);
-                        cx.notify();
-                    }))
+                    .child(h_flex().flex_1().min_w_0().flex_wrap().gap_1().items_center().child(agent_menu("design-agent", agents, self.agent, weak, |c: &mut DesignComposer, k, cx| c.set_agent(k, cx)))
                     .when(!self.locked, |d| {
                         d.child(
                             Button::new("design-project")

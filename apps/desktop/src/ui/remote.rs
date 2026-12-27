@@ -289,7 +289,7 @@ fn join_row(computers: &Entity<Computers>, j: JoinRequest, pal: &tokens::Palette
 }
 
 /// The screen size to ask a stream for: the display this window is on, in pixels.
-fn stream_size(window: &Window, cx: &App) -> (u32, u32) {
+pub(super) fn stream_size(window: &Window, cx: &App) -> (u32, u32) {
     let scale = window.scale_factor();
     let size = window.display(cx).map(|d| d.bounds().size).unwrap_or(size(px(1920.), px(1080.)));
     let even = |v: f32| (((v * scale).round() as u32) / 2 * 2).clamp(640, 7680);

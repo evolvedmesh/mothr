@@ -16,6 +16,9 @@ use gpui_kit::*;
 use mothr_core::*;
 use std::path::PathBuf;
 
+mod commands;
+pub use commands::commands;
+
 /// The color a run state is shown in.
 fn state_color(state: RunState, pal: &tokens::Palette) -> Hsla {
     match state {

@@ -9,6 +9,8 @@ use gpui_kit::*;
 use std::path::PathBuf;
 use std::time::Duration;
 
+mod commands;
+
 /// Show `path` in the image viewer (handled by the workspace).
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = mothr, no_json)]

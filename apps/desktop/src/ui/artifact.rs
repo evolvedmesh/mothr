@@ -30,6 +30,9 @@ pub enum ArtifactEvent {
     Close,
 }
 
+mod commands;
+pub use commands::export_commands;
+
 impl EventEmitter<ArtifactEvent> for ArtifactPanel {}
 
 /// An artifact as the transcript records it.

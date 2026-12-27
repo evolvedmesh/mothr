@@ -21,6 +21,7 @@ pub mod kit;
 pub mod lightbox;
 pub mod menus;
 pub mod options;
+pub mod palette;
 pub mod picker;
 pub mod projects;
 pub mod prompt_editor;
@@ -46,4 +47,5 @@ pub fn init(cx: &mut gpui_kit::App) {
     split::init(cx);
     git_graph::init(cx);
     projects::init(cx);
+    palette::init(cx);
 }

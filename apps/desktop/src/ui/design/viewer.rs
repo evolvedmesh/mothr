@@ -1,6 +1,8 @@
 //! One design, browsed like a storybook: foundations, components and screens on the left, the
 //! selected page in the middle, the agent's chat on the right.
 
+mod commands;
+
 use super::composer::{ComposerEvent, DesignComposer};
 use super::export::ExportKind;
 use super::studio::LiveStudio;

@@ -26,6 +26,8 @@ pub struct Target {
     pub icon: &'static str,
 }
 
+mod commands;
+
 /// What the pane says about the live views behind its pages.
 #[derive(Clone, PartialEq)]
 pub enum Note {

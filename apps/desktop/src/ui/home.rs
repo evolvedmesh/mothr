@@ -24,6 +24,8 @@ use super::tokens::sz;
 use gpui_kit::prelude::FluentBuilder as _;
 use mothr_core::*;
 
+mod commands;
+
 pub enum HomeEvent {
     Started(SessionId),
     PickProject,
