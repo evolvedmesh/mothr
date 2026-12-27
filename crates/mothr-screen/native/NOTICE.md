@@ -11,9 +11,10 @@ Copyright (c) the FFmpeg developers. https://ffmpeg.org
 Licensed under the GNU Lesser General Public License, version 2.1 or later
 (`LGPL-2.1-FFmpeg.txt` beside this file). Only LGPL parts are built in (no `--enable-gpl`, no
 `--enable-nonfree`): libavcodec's H.264 decoder and parser, the GPU encoders and decoders, and
-libavutil. The source is the unmodified release tarball
+libavutil. The source is the release tarball
 https://ffmpeg.org/releases/ffmpeg-@FFMPEG_VERSION@.tar.xz (SHA-256 @FFMPEG_SHA256@); `build.sh`
-lists the exact configuration. FFmpeg is linked into this library and nothing else, and Mothr
+lists the exact configuration and the one change made to it (NVENC follows a new bitrate without
+starting over). FFmpeg is linked into this library and nothing else, and Mothr
 loads the library at run time, so it can be replaced with one built from a modified FFmpeg: keep
 the `mm_*` functions of `media.h` (`crates/mothr-screen/native`), and Mothr uses it.
 

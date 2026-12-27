@@ -38,6 +38,8 @@ struct Output {
     y: i32,
     width: i32,
     height: i32,
+    /// Pictures a second, in thousandths; 0 when the compositor doesn't say.
+    refresh: i32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -72,7 +74,7 @@ fn connect() -> anyhow::Result<(Connection, (GlobalList, EventQueue<State>), Sta
     let outputs: Vec<(u32, u32)> = globals.contents().with_list(|l| l.iter().filter(|g| g.interface == "wl_output").map(|g| (g.name, g.version)).collect());
     for (i, (name, version)) in outputs.into_iter().enumerate() {
         let output = globals.registry().bind::<wl_output::WlOutput, _, _>(name, version.min(4), &qh, i);
-        state.outputs.push(Output { output, name: format!("output-{i}"), x: 0, y: 0, width: 0, height: 0 });
+        state.outputs.push(Output { output, name: format!("output-{i}"), x: 0, y: 0, width: 0, height: 0, refresh: 0 });
     }
     queue.roundtrip(&mut state)?;
     Ok((conn, (globals, queue), state))
@@ -85,6 +87,11 @@ fn pick(outputs: &[Output], display: Option<&str>) -> anyhow::Result<Output> {
         return Ok(o.clone());
     }
     outputs.first().cloned().context("the compositor has no output")
+}
+
+/// Three bytes a pixel, no alpha: all sway offers on some NVIDIA setups.
+fn three_bytes(format: wl_shm::Format) -> bool {
+    matches!(format, wl_shm::Format::Bgr888 | wl_shm::Format::Rgb888)
 }
 
 /// Memory shared with the compositor for one picture.
@@ -149,8 +156,39 @@ pub struct Screencopy {
     asked: bool,
     /// Copies made so far (the first doesn't wait for a change).
     copies: u64,
+    pace: Pace,
+}
+
+/// When to ask for the next copy. The compositor makes one at the output's next refresh after
+/// it was asked, so asking a whole frame after the last copy means waiting for the refresh after
+/// the one wanted: 60 a second from a 60 Hz output came out as 30 to 40.
+struct Pace {
     every: Duration,
-    last: Option<Instant>,
+    /// Half a refresh of the output: how much before a copy is due to ask for it.
+    early: Duration,
+    due: Option<Instant>,
+}
+
+impl Pace {
+    fn new(fps: u32, refresh: i32) -> Self {
+        let every = Duration::from_secs_f64(1.0 / fps.clamp(1, 240) as f64);
+        let period = if refresh > 0 { Duration::from_secs_f64(1000.0 / refresh as f64) } else { every };
+        Self { every, early: period.min(every) / 2, due: None }
+    }
+
+    /// How long to wait before asking.
+    fn wait(&self, now: Instant) -> Duration {
+        self.due.map_or(Duration::ZERO, |d| d.saturating_duration_since(now + self.early))
+    }
+
+    /// A copy came. The next is due a frame after this one was, so small delays don't add up;
+    /// after a pause, a frame from now.
+    fn copied(&mut self, now: Instant) {
+        self.due = Some(match self.due {
+            Some(d) if now < d + self.every => d + self.every,
+            _ => now + self.every,
+        });
+    }
 }
 
 // The Wayland objects are used only from the capture thread that owns this.
@@ -163,8 +201,9 @@ impl Screencopy {
         let manager: CopyManager = globals.bind(&qh, 1..=3, ()).context("the compositor doesn't offer screencopy")?;
         let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ())?;
         let output = pick(&state.outputs, display)?;
-        tracing::info!("screen: copying {} ({}x{})", output.name, output.width, output.height);
-        Ok(Self { conn, queue, state, manager, shm, output, buffer: None, pending: None, asked: false, copies: 0, every: Duration::from_secs_f64(1.0 / fps.clamp(1, 240) as f64), last: None })
+        tracing::info!("screen: copying {} ({}x{} at {:.0} Hz)", output.name, output.width, output.height, output.refresh as f64 / 1000.0);
+        let pace = Pace::new(fps, output.refresh);
+        Ok(Self { conn, queue, state, manager, shm, output, buffer: None, pending: None, asked: false, copies: 0, pace })
     }
 
     /// Read and handle the compositor's events, waiting at most `timeout` for some.
@@ -193,11 +232,8 @@ impl Screencopy {
 
 impl Source for Screencopy {
     fn next(&mut self, timeout: Duration) -> anyhow::Result<Option<Frame>> {
-        if let Some(last) = self.last {
-            let since = last.elapsed();
-            if since < self.every {
-                std::thread::sleep(self.every - since);
-            }
+        if !self.asked {
+            std::thread::sleep(self.pace.wait(Instant::now()));
         }
         let deadline = Instant::now() + timeout;
         if self.pending.is_none() {
@@ -236,16 +272,22 @@ impl Source for Screencopy {
             f.destroy();
         }
         self.copies += 1;
-        self.last = Some(Instant::now());
+        self.pace.copied(Instant::now());
         let shm = self.buffer.as_ref().expect("copied into it");
         let (format, width, height, stride) = shm.info;
-        let bgra = matches!(format, wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888);
+        let bgra = matches!(format, wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888 | wl_shm::Format::Rgb888);
         let row = (width * 4) as usize;
         let mut data = vec![0u8; row * height as usize];
         let src = shm.bytes();
-        for y in 0..height as usize {
-            let from = if self.state.copy.y_invert { height as usize - 1 - y } else { y };
-            data[y * row..(y + 1) * row].copy_from_slice(&src[from * stride as usize..from * stride as usize + row]);
+        for (y, out) in data.chunks_exact_mut(row).enumerate() {
+            let from = if self.state.copy.y_invert { height as usize - 1 - y } else { y } * stride as usize;
+            if three_bytes(format) {
+                for (px, s) in out.as_chunks_mut::<4>().0.iter_mut().zip(src[from..from + width as usize * 3].as_chunks::<3>().0) {
+                    *px = [s[0], s[1], s[2], 255];
+                }
+            } else {
+                out.copy_from_slice(&src[from..from + row]);
+            }
         }
         // The alpha of an X… format is undefined: make it opaque.
         if matches!(format, wl_shm::Format::Xrgb8888 | wl_shm::Format::Xbgr8888) {
@@ -362,7 +404,7 @@ impl Dispatch<wl_output::WlOutput, usize> for State {
         let Some(o) = state.outputs.get_mut(*i) else { return };
         match event {
             wl_output::Event::Geometry { x, y, .. } => (o.x, o.y) = (x, y),
-            wl_output::Event::Mode { flags: WEnum::Value(flags), width, height, .. } if flags.contains(wl_output::Mode::Current) => (o.width, o.height) = (width, height),
+            wl_output::Event::Mode { flags: WEnum::Value(flags), width, height, refresh } if flags.contains(wl_output::Mode::Current) => (o.width, o.height, o.refresh) = (width, height, refresh),
             wl_output::Event::Name { name } => o.name = name,
             _ => {}
         }
@@ -375,7 +417,7 @@ impl Dispatch<CopyFrame, ()> for State {
         let copy = &mut state.copy;
         match event {
             Event::Buffer { format: WEnum::Value(format), width, height, stride } => {
-                let readable = matches!(format, wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888 | wl_shm::Format::Abgr8888 | wl_shm::Format::Xbgr8888);
+                let readable = three_bytes(format) || matches!(format, wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888 | wl_shm::Format::Abgr8888 | wl_shm::Format::Xbgr8888);
                 if readable && copy.info.is_none() {
                     copy.info = Some(BufferInfo { format, width, height, stride });
                 }
@@ -400,3 +442,37 @@ delegate_noop!(State: ignore wl_seat::WlSeat);
 delegate_noop!(State: CopyManager);
 delegate_noop!(State: PointerManager);
 delegate_noop!(State: VirtualPointer);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Copies a second from an output, each made at the refresh after it was asked for and
+    /// then worked on for `busy`.
+    fn rate(fps: u32, hz: u32, busy: Duration) -> f64 {
+        let start = Instant::now();
+        let refresh = Duration::from_secs(1) / hz;
+        let mut pace = Pace::new(fps, hz as i32 * 1000);
+        let (mut now, mut copies) = (start, 0);
+        while now - start < Duration::from_secs(4) {
+            now += pace.wait(now);
+            let n = (now - start).as_nanos() / refresh.as_nanos() + 1;
+            now = start + refresh * n as u32 + Duration::from_micros(300);
+            pace.copied(now);
+            copies += 1;
+            now += busy;
+        }
+        copies as f64 / 4.0
+    }
+
+    #[test]
+    fn every_refresh_that_is_wanted_is_copied() {
+        let busy = Duration::from_millis(3);
+        for (fps, hz) in [(60, 60), (120, 120), (60, 120), (60, 165), (30, 60), (90, 165), (60, 75)] {
+            let got = rate(fps, hz, busy);
+            assert!((got - fps as f64).abs() <= fps as f64 * 0.04, "{fps} fps from {hz} Hz: {got}");
+        }
+        // No more than the output has.
+        assert!((rate(120, 60, busy) - 60.0).abs() < 1.0);
+    }
+}

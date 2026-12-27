@@ -13,7 +13,8 @@
 //! - [`serve`] (`mothr --screen-serve`, feature `capture`): one stream, host side: [`capture`],
 //!   [`codec`] (on the GPU through [`media`] when it can), [`inject`], over [`net`] speaking
 //!   [`proto`].
-//! - [`view`] (`mothr --screen-view`, feature `viewer`): the viewer window.
+//! - [`view`] (`mothr --screen-view`, feature `viewer`): the viewer window: [`panel`] is its control panel, [`grab`] takes the
+//!   system's shortcuts, [`hold`] says when to give them back.
 //! - [`display`]: a virtual display at the viewer's size, where the compositor can make one.
 //!
 //! The stream runs in the desktop app's binary, not the hub's: capturing links the system's
@@ -24,7 +25,13 @@ pub mod capture;
 #[cfg(feature = "stream")]
 pub mod codec;
 pub mod display;
+#[cfg(feature = "stream")]
+pub mod flight;
 pub mod host;
+#[cfg(feature = "viewer")]
+pub mod grab;
+#[cfg(feature = "viewer")]
+pub mod hold;
 #[cfg(feature = "capture")]
 pub mod inject;
 pub mod keys;
@@ -32,6 +39,8 @@ pub mod keys;
 pub mod media;
 #[cfg(feature = "stream")]
 pub mod net;
+#[cfg(feature = "viewer")]
+pub mod panel;
 #[cfg(all(target_os = "linux", feature = "capture"))]
 pub mod portal;
 pub mod proto;
@@ -41,6 +50,8 @@ pub mod render;
 pub mod serve;
 #[cfg(feature = "viewer")]
 pub mod view;
+#[cfg(all(target_os = "linux", feature = "capture"))]
+pub mod wlkeys;
 #[cfg(target_os = "linux")]
 pub mod wlr;
 #[cfg(feature = "stream")]
