@@ -158,7 +158,7 @@ fn pairs_streams_and_sends_commands() {
 
     // Commands reach the hub as AppCommands.
     client.send(id.to_string(), "hello".into(), Delivery::Steer).unwrap();
-    let new_id = client.new_chat("copilot".into(), String::new(), "plan".into(), Some("claude-opus-5.5".into()), Some("high".into()), Some("long_context".into()), Some("hi".into()), false, None, false).unwrap();
+    let new_id = client.new_chat("copilot".into(), String::new(), "plan".into(), Some("claude-opus-5.5".into()), Some("high".into()), Some("long_context".into()), Some("hi".into()), false, None, false, None).unwrap();
     assert!(uuid::Uuid::parse_str(&new_id).is_ok());
     let hits = client.search_projects("web".into()).unwrap();
     assert_eq!(hits[0].display_path, "~/web");
@@ -180,15 +180,15 @@ fn pairs_streams_and_sends_commands() {
     assert!(matches!(client.send(id.to_string(), "  ".into(), Delivery::Normal), Err(ClientError::Invalid { .. })));
 
     // A chat can ask for a worktree of its own.
-    client.new_chat("codex".into(), "/home/u/web".into(), "ask".into(), None, None, None, Some("hi".into()), false, None, true).unwrap();
+    client.new_chat("codex".into(), "/home/u/web".into(), "ask".into(), None, None, None, Some("hi".into()), false, None, true, None).unwrap();
     assert!(matches!(hub.dispatched.lock().unwrap().last(), Some(AppCommand::NewSession { worktree: Some(_), .. })));
 
     // Drafts: written on the phone, shown at once, saved through the hub; deleting can be undone.
-    let draft_id = client.save_draft(None, "# Plan\n\nFix the upload test".into(), Some("codex".into()), Some("/home/u/web".into()), None, None, None).unwrap();
+    let draft_id = client.save_draft(None, "# Plan\n\nFix the upload test".into(), Some("codex".into()), Some("/home/u/web".into()), None, None, None, None).unwrap();
     let shown = client.draft(draft_id.clone()).unwrap();
     assert_eq!((shown.preview.as_str(), shown.place.as_str()), ("Plan", "web"));
     assert_eq!(shown.agent.map(|a| a.id), Some("codex".into()));
-    client.save_draft(Some(draft_id.clone()), "# Plan\n\nFix the upload test today".into(), None, Some(String::new()), None, None, None).unwrap();
+    client.save_draft(Some(draft_id.clone()), "# Plan\n\nFix the upload test today".into(), None, Some(String::new()), None, None, None, None).unwrap();
     let edited = client.draft(draft_id.clone()).unwrap();
     assert!(edited.general && edited.place == "General", "\"\" makes it a general chat");
     assert_eq!(edited.agent.map(|a| a.id), Some("codex".into()), "the agent is kept");

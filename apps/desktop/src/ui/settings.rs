@@ -31,6 +31,7 @@ pub struct SettingsView {
     accent_input: Entity<InputState>,
     /// The branches new chats should start from, separated by commas.
     base_input: Entity<InputState>,
+    accounts: Entity<super::accounts::Accounts>,
     _subs: Vec<Subscription>,
 }
 
@@ -64,7 +65,8 @@ impl SettingsView {
         ];
         let hub = store.read(cx).hub.clone();
         let tunnels = if hub.is_local() { detect_tunnels() } else { hub.get::<TunnelAvailability>("/api/hub/tunnels", &[]).unwrap_or_default() };
-        Self { store, remote, updater, tunnels, show_token: false, scroll: ScrollHandle::new(), accent_input, base_input, _subs: subs }
+        let accounts = cx.new(|cx| super::accounts::Accounts::new(store.clone(), cx));
+        Self { accounts, store, remote, updater, tunnels, show_token: false, scroll: ScrollHandle::new(), accent_input, base_input, _subs: subs }
     }
 
     fn render_screen(&mut self, s: &Settings, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -843,13 +845,11 @@ impl Render for SettingsView {
         for a in &agents {
             let kind = a.kind;
             let disabled = s.agents.get(&kind).is_some_and(|o| o.disabled);
+            let accounts = (a.available() && kind.supports_accounts()).then(|| self.accounts.clone());
             agent_list = agent_list.child(
-                h_flex()
+                v_flex().rounded(sz(10.)).border_1().border_color(theme.border).child(h_flex()
                     .gap_3()
                     .p_3()
-                    .rounded(sz(10.))
-                    .border_1()
-                    .border_color(theme.border)
                     .items_center()
                     .child(agent_avatar(kind, 34.))
                     .child(
@@ -886,7 +886,8 @@ impl Render for SettingsView {
                             let on = *v;
                             this.update(cx, |s| s.agents.entry(kind).or_default().disabled = !on);
                         },
-                    ))),
+                    ))))
+                    .children(accounts),
             );
         }
 

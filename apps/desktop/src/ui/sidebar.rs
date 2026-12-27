@@ -442,6 +442,8 @@ impl Sidebar {
         let store = self.store.clone();
         let beside = cx.entity().downgrade();
         let pinned = m.pinned;
+        let accounts = self.store.read(cx).accounts_of(m);
+        let (account, busy) = (m.account.clone(), m.status.is_busy());
         let title: SharedString = m.title.clone().into();
         let needs = m.status == SessionStatus::NeedsInput || sub_needs > 0;
         let working = matches!(m.status, SessionStatus::Working | SessionStatus::Starting) || sub_running > 0;
@@ -581,6 +583,7 @@ impl Sidebar {
                         s.dispatch(AppCommand::Archive { id, archived: true }, window, cx);
                     });
                 }))
+                .map(|menu| super::accounts::switch_menu(menu, store.clone(), id, &accounts, account.clone(), busy, window, cx))
                 .separator()
                 .item(PopupMenuItem::new("Delete").icon(icon("delete")).on_click(move |_, window, cx| super::worktree::delete_chat(&s3, id, window, cx)))
             })

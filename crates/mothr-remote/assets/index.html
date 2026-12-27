@@ -280,6 +280,7 @@ details.sub{border-top:1px solid var(--line)}
 .menu button,.menu a{display:flex;align-items:center;gap:12px;width:100%;padding:13px 6px;border-bottom:1px solid var(--line);text-align:left;font-size:15px;color:inherit;text-decoration:none}
 .menu button:last-child,.menu a:last-child{border-bottom:0}
 .menu button.danger{color:var(--crit)}
+.menu button:disabled{opacity:.5}
 .agents{display:flex;gap:8px;overflow-x:auto;padding-bottom:2px}
 .agent{flex:none;display:flex;align-items:center;gap:8px;padding:7px 12px 7px 7px;border-radius:13px;border:1px solid var(--line);background:var(--card);transition:all .15s}
 .agent.on{border-color:var(--c);background:color-mix(in srgb,var(--c) 15%,var(--card))}
@@ -500,7 +501,7 @@ const P = {
   task: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
   other: '<path d="M14.5 5.5a4 4 0 0 0 5 5L11 19a2.1 2.1 0 0 1-3-3z"/>',
   back: '<path d="M15 5l-7 7 7 7"/>', more: '<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>',
-  chev: '<path d="M9 6l6 6-6 6"/>', check: '<path d="M5 12l5 5L20 7"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  chev: '<path d="M9 6l6 6-6 6"/>', check: '<path d="M5 12l5 5L20 7"/>', user: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="10" r="3"/><path d="M6.5 19a6 6 0 0 1 11 0"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>',
   pin: '<path d="M9 4h6l-1 5 4 4H6l4-4zM12 13v8"/>', warn: '<path d="M12 3l10 18H2zM12 10v5M12 18v.01"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/>', down: '<path d="M12 5v14M5 12l7 7 7-7"/>',
   archive: '<path d="M3 5h18v4H3zM5 9v10h14V9M10 13h4"/>', play: '<path d="M7 5l12 7-12 7z"/>', pencil: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
@@ -552,7 +553,7 @@ function toast(text, lvl = 'info') {
 
 /* ======================= state ======================= */
 const S = {
-  sessions: new Map(), agents: [], newChatModes: {}, usage: [], pinned: [], recent: [],
+  sessions: new Map(), agents: [], newChatModes: {}, usage: [], accounts: [], wsAccount: null, pinned: [], recent: [],
   current: null, showArchived: false, pendingOpen: null, navFromList: false,
   open: new Map(),      // "<entryId>:<part>" -> bool  (details expanded state)
   qs: new Map(),        // question entryId -> { sel: Set[], other: string[], otherOn: bool[] }
@@ -805,6 +806,7 @@ function loadSnapshot(snap, onDemand) {
   S.paging.clear();
   const now = kept && S.sessions.get(S.current);
   if (onDemand && now) { S.sessions.set(S.current, { ...kept, meta: now.meta }); S.shown.set(S.current, above); }
+  S.accounts = snap.accounts || []; S.wsAccount = workspaceAccount(snap.workspaces, snap.active_workspace);
   S.agents = snap.agents || []; S.usage = snap.usage || []; S.newChatModes = snap.new_chat_modes || {};
   S.pinned = snap.pinned_projects || []; S.recent = snap.recent_projects || [];
   S.terms = new Map((snap.terminals || []).map((t) => [t.id, t]));
@@ -855,11 +857,17 @@ function onHubEvent(ev) {
       mark({ list: true });
       break;
     case 'usage': {
-      const i = S.usage.findIndex((u) => u.provider === ev.usage.provider);
+      const i = S.usage.findIndex((u) => u.provider === ev.usage.provider && (u.account || null) === (ev.usage.account || null));
       if (i >= 0) S.usage[i] = ev.usage; else S.usage.push(ev.usage);
       mark({ usage: true });
       break;
     }
+    case 'accounts':
+      S.accounts = ev.accounts;
+      S.usage = S.usage.filter((u) => !u.account || findAccount(PROVIDER_AGENT[u.provider], u.account));
+      mark({ usage: true, chrome: true });
+      break;
+    case 'workspaces': S.wsAccount = workspaceAccount(ev.workspaces, ev.active); break;
     case 'agents': S.agents = ev.agents; break;
     case 'new_chat_modes': S.newChatModes = ev.modes; break;
     case 'projects': S.pinned = ev.pinned; S.recent = ev.recent; break;
@@ -912,13 +920,39 @@ function flush() {
 }
 setInterval(() => mark({ list: true }), 30000);
 
+/* ======================= accounts ======================= */
+/* Several logins of one agent (mirrors account.rs: label, detail, account_choices, account_label). The main one is null on chats. */
+const MAIN_ACCOUNT = 'main';
+const findAccount = (agent, key) => S.accounts.find((a) => a.agent === agent && a.id === (key || MAIN_ACCOUNT));
+const accountChoices = (agent) => { const all = S.accounts.filter((a) => a.agent === agent); return all.length > 1 ? all : []; };
+const accountName = (a) => (a.name || '').trim() || a.email || (a.id === MAIN_ACCOUNT ? 'Default' : 'New account');
+const accountDetail = (a) => a.signed_in === false ? 'Not signed in' : [a.email !== accountName(a) ? a.email : null, a.plan].filter(Boolean).join(' · ');
+/** What to call the account `key` names: '' while the agent has only one. */
+function accountLabel(agent, key) {
+  const a = findAccount(agent, key);
+  if (a) return accountChoices(agent).length ? accountName(a) : '';
+  return key ? 'Removed account' : '';
+}
+function workspaceAccount(list, active) { const w = (list || []).find((x) => x.id === active) || (list || [])[0]; return (w && w.account) || null; }
+/** A chat's accounts to move between: nothing while its own is the only one. */
+const chatAccounts = (m) => !m.parent && accountLabel(m.agent, m.account) ? S.accounts.filter((a) => a.agent === m.agent) : [];
+const usageName = (u) => { const agent = PROVIDER_AGENT[u.provider], l = accountLabel(agent, u.account); return agentOf(agent).short + (l ? ' · ' + l : ''); };
+function accountSheet(id) {
+  const s = S.sessions.get(id);
+  if (!s) return;
+  const m = s.meta, busy = isBusy(m);
+  openSheet(`<h2>Account</h2><p style="color:var(--mut);margin:0 0 6px">${busy ? 'Switch once this turn is done.' : 'The chat goes on with the account you pick.'}</p>
+    <div class="menu">${chatAccounts(m).map((a) => { const on = a.id === (m.account || MAIN_ACCOUNT), d = accountDetail(a);
+      return `<button data-act="m-account-set" data-sid="${id}" data-account="${esc(a.id)}"${busy || a.signed_in === false ? ' disabled' : ''}>${on ? ic('check') : '<span style="width:20px"></span>'}<span>${esc(accountName(a))}${d ? `<br><small style="color:var(--dim)">${esc(d)}</small>` : ''}</span></button>`; }).join('')}</div>`);
+}
+
 /* ======================= usage ======================= */
 function worstWindow(u) { return (u.windows || []).reduce((w, x) => (!w || x.used_fraction > w.used_fraction ? x : w), null); }
 function renderUsage() {
   $('#pills').innerHTML = S.usage.map((u) => {
     const w = worstWindow(u), a = agentOf(PROVIDER_AGENT[u.provider]);
     if (!w) return '';
-    return `<button class="pill ${level(w.used_fraction)}" data-act="usage" title="${esc(a.short)} ${esc(w.label)}"><span class="dot" style="background:${a.color}"></span><span class="nm">${esc(a.short)} </span><b>${pct(w.used_fraction)}%</b></button>`;
+    return `<button class="pill ${level(w.used_fraction)}" data-act="usage" title="${esc(usageName(u))} ${esc(w.label)}"><span class="dot" style="background:${a.color}"></span><span class="nm">${esc(accountLabel(PROVIDER_AGENT[u.provider], u.account) || a.short)} </span><b>${pct(w.used_fraction)}%</b></button>`;
   }).join('');
 }
 /** Like mothr_core::format_credits: "6.2 AIC", "0.04 AIC", "212 AIC". */
@@ -941,13 +975,12 @@ function showUsage() {
   const own = s ? s.meta.agent : null;
   const list = S.usage.slice().sort((x, y) => (PROVIDER_AGENT[y.provider] === own) - (PROVIDER_AGENT[x.provider] === own));
   const body = mine + list.map((u) => {
-    const a = agentOf(PROVIDER_AGENT[u.provider]);
     const wins = (u.windows || []).map((w) => {
       const abs = w.used != null && w.limit != null ? ` · ${Math.round(w.used)} / ${Math.round(w.limit)}` : '';
       const reset = w.resets_at ? `resets ${fmtReset(w.resets_at)}` : '';
       return `<div class="uwin"><span>${esc(w.label)}</span><b>${pct(w.used_fraction)}%</b><div class="meter ${level(w.used_fraction)}"><i style="width:${Math.min(100, pct(w.used_fraction))}%"></i></div><small>${esc([reset, w.detail].filter(Boolean).join(' · '))}${esc(abs)}</small></div>`;
     }).join('');
-    return `<div class="uprov"><div class="rowx">${badge(PROVIDER_AGENT[u.provider], 's')}<div><b>${esc(a.short)}</b> <span style="color:var(--dim)">${esc(u.plan || '')}</span></div></div>
+    return `<div class="uprov"><div class="rowx">${badge(PROVIDER_AGENT[u.provider], 's')}<div><b>${esc(usageName(u))}</b> <span style="color:var(--dim)">${esc(u.plan || '')}</span></div></div>
       ${u.error ? `<div class="notice warning" style="margin-top:8px">${esc(u.error)}</div>` : ''}${wins || (u.error ? '' : '<div style="color:var(--dim);font-size:13px;margin-top:6px">No limits reported</div>')}</div>`;
   }).join('') || '<p style="color:var(--mut)">No usage data yet.</p>';
   openSheet(`<h2>Usage &amp; limits</h2>${body}<div class="opts" style="padding:14px 0 0"><button class="btn" data-act="refresh-usage">${ic('refresh', 'sm')} Refresh</button></div>`);
@@ -1029,6 +1062,7 @@ function sessionMenu(id) {
       ${m.kind === 'design' && m.design_engine !== 'claude_design' && !m.parent ? `<a href="/api/sessions/${esc(id)}/design" target="_blank" rel="noopener noreferrer">${ic('fetch')} Open the design as a page</a>` : ''}
       <button data-act="m-detail">${ic('list')} ${S.compact ? 'Show every tool call' : 'Fold finished tool calls'}</button>
       ${wtLive(m) && !m.parent ? `<button data-act="m-wt-copy" data-sid="${id}">${ic('branch')} Copy worktree path</button><button data-act="m-wt-remove" data-sid="${id}">${ic('x')} Remove worktree…</button>` : ''}
+      ${chatAccounts(m).length ? `<button data-act="m-account" data-sid="${id}">${ic('user')} Account · ${esc(accountLabel(m.agent, m.account))}</button>` : ''}
       <button data-act="m-archive" data-sid="${id}">${ic('archive')} ${m.archived ? 'Unarchive' : 'Archive'}</button>
       <button class="danger" data-act="m-delete" data-sid="${id}">${ic('delete')} Delete</button>
     </div>`);
@@ -1117,7 +1151,7 @@ function renderChrome() {
   const m = s.meta, st = m.status.state, a = agentOf(m.agent);
   const statusTxt = st === 'error' ? `Error${m.status.message ? ': ' + m.status.message : ''}` : statusOf(m);
   $('#shead').innerHTML = `<button class="iconbtn back" data-act="back" aria-label="Back">${ic('back')}</button>${badge(m.agent, 's', st)}
-    <div class="t" data-act="m-rename" data-sid="${m.id}"><div class="t1">${esc(m.title)}</div><div class="t2">${esc(projectName(m.project))}${prChip(m)}${wtOf(m) ? ` · <span class="wt${wtOf(m).removed ? ' gone' : ''}" title="${esc(wtOf(m).path)}">${ic('branch', 'sm')}${esc(wtOf(m).removed ? 'worktree removed' : wtOf(m).branch)}</span>` : ''}${m.model ? ' · ' + esc(modelName(s.models, m.model)) : ''} · <span class="st-label ${st}">${esc(statusTxt)}</span></div></div>
+    <div class="t" data-act="m-rename" data-sid="${m.id}"><div class="t1">${esc(m.title)}</div><div class="t2">${esc(projectName(m.project))}${prChip(m)}${wtOf(m) ? ` · <span class="wt${wtOf(m).removed ? ' gone' : ''}" title="${esc(wtOf(m).path)}">${ic('branch', 'sm')}${esc(wtOf(m).removed ? 'worktree removed' : wtOf(m).branch)}</span>` : ''}${m.model ? ' · ' + esc(modelName(s.models, m.model)) : ''}${accountLabel(m.agent, m.account) ? ' · ' + esc(accountLabel(m.agent, m.account)) : ''} · <span class="st-label ${st}">${esc(statusTxt)}</span></div></div>
     ${changesButton(m)}${termButton(m.id)}<button class="iconbtn" data-act="menu" data-sid="${m.id}" aria-label="Actions">${ic('more')}</button>`;
   const sel = $('#mode'), offered = chatModes(s), modes = offered.includes(m.permission_mode) ? offered : offered.concat([m.permission_mode]);
   const opts = modes.map((x) => `<option value="${x}"${x === m.permission_mode ? ' selected' : ''}>${esc(modeLabel(m.agent, x))}</option>`).join('');
@@ -1511,7 +1545,7 @@ function inl(s) {
 }
 
 /* ======================= new chat sheet ======================= */
-const NC = { agent: null, project: null, mode: null, kind: 'chat', q: '', hits: null, seq: 0, timer: 0 };
+const NC = { agent: null, account: null, project: null, mode: null, kind: 'chat', q: '', hits: null, seq: 0, timer: 0 };
 /* Whether a repo's chats run in a worktree of their own is remembered per repo, on this device. */
 const WT_KEY = 'mothr.worktree';
 const wtChoices = () => { try { return JSON.parse(localStorage.getItem(WT_KEY) || '{}'); } catch (e) { return {}; } };
@@ -1525,11 +1559,11 @@ function openNewChat() {
   if (!avail.some((a) => a.kind === NC.agent)) NC.agent = avail.length ? avail[0].kind : null;
   if (!NC.agent) { toast('No agents are available on this machine', 'warning'); return; }
   // Design is chosen per chat: a sheet opens as a plain chat.
-  NC.q = ''; NC.hits = null; NC.mode = null; NC.kind = 'chat';
+  NC.q = ''; NC.hits = null; NC.mode = null; NC.kind = 'chat'; NC.account = null;
   if (!NC.project && S.current) { const s = cur(); if (s) NC.project = { path: s.meta.project, name: projectName(s.meta.project) }; }
   NC.worktree = NC.project ? wtWanted(NC.project.path) : false;
   openSheet(`<h2>New chat</h2>
-    <div class="lbl">Agent</div><div class="agents" id="nc-agents"></div>
+    <div class="lbl">Agent</div><div class="agents" id="nc-agents"></div><div id="nc-account-box"></div>
     <div class="lbl">Repo</div><div id="nc-proj"></div><div id="nc-wt"></div>
     <div class="lbl">Permission mode</div><div class="rowx"><select class="sel" id="nc-mode" style="padding:8px 28px 8px 11px;font-size:14px"></select>
       <label class="switch${NC.kind === 'design' ? ' on' : ''}" id="nc-kind" data-act="nc-kind" style="margin-left:auto"><i></i>Design</label></div>
@@ -1542,7 +1576,14 @@ function renderNC() {
   const modes = agentOf(NC.agent).modes;
   if (!modes.some((x) => x.id === NC.mode)) NC.mode = startMode(NC.agent);
   $('#nc-mode').innerHTML = modes.map((x) => `<option value="${x.id}"${x.id === NC.mode ? ' selected' : ''} title="${esc(x.desc)}">${esc(x.label)}</option>`).join('');
+  renderNCAccount();
   renderNCProject();
+}
+/** Which of the agent's accounts to run on: the workspace's unless another is picked. */
+function renderNCAccount() {
+  const list = accountChoices(NC.agent), on = findAccount(NC.agent, NC.account || S.wsAccount) || list[0];
+  $('#nc-account-box').innerHTML = list.length ? `<div class="lbl">Account</div><select class="sel" id="nc-account" style="padding:8px 28px 8px 11px;font-size:14px;max-width:100%">${list.map((a) => { const d = accountDetail(a);
+    return `<option value="${esc(a.id)}"${a === on ? ' selected' : ''}${a.signed_in === false ? ' disabled' : ''}>${esc(accountName(a))}${d ? ' (' + esc(d) + ')' : ''}</option>`; }).join('')}</select>` : '';
 }
 /** "New worktree" under the repo: its own branch and folder, so other chats on the repo don't share files. */
 function renderNCWorktree() {
@@ -1600,7 +1641,7 @@ async function startNewChat() {
   const btn = $('[data-act="nc-start"]');
   btn.disabled = true;
   const worktree = ncGit() && NC.worktree ? {} : null;
-  const r = await send({ type: 'new_session', agent: NC.agent, kind: NC.kind, project: NC.project ? NC.project.path : '', mode: NC.mode, model: null, prompt: prompt || null, worktree });
+  const r = await send({ type: 'new_session', agent: NC.agent, kind: NC.kind, project: NC.project ? NC.project.path : '', mode: NC.mode, model: null, prompt: prompt || null, worktree, account: NC.account });
   btn.disabled = false;
   if (!r.ok) return;
   closeSheet();
@@ -2263,6 +2304,8 @@ const ACTIONS = {
   },
   'm-read': (d) => { send({ type: 'mark_read', id: d.sid }); closeSheet(); },
   'm-resume': (d) => { send({ type: 'resume', id: d.sid }); closeSheet(); },
+  'm-account': (d) => accountSheet(d.sid),
+  'm-account-set': (d) => { send({ type: 'set_account', id: d.sid, account: d.account }); closeSheet(); },
   'm-archive': (d) => { const s = S.sessions.get(d.sid); if (s) send({ type: 'archive', id: d.sid, archived: !s.meta.archived }); closeSheet(); },
   'm-delete': async (d) => {
     const s = S.sessions.get(d.sid);
@@ -2274,7 +2317,7 @@ const ACTIONS = {
   },
   'm-wt-copy': (d) => { const s = S.sessions.get(d.sid); closeSheet(); if (s && wtOf(s.meta)) copyText(wtOf(s.meta).path); },
   'm-wt-remove': async (d) => { const s = S.sessions.get(d.sid); closeSheet(); if (s) await askRemoveWorktree(s, false); },
-  'nc-agent': (d) => { NC.agent = d.agent; NC.mode = null; renderNC(); },
+  'nc-agent': (d) => { NC.agent = d.agent; NC.mode = null; NC.account = null; renderNC(); },
   'nc-kind': () => { NC.kind = NC.kind === 'design' ? 'chat' : 'design'; $('#nc-kind').classList.toggle('on', NC.kind === 'design'); renderNCWorktree(); },
   'nc-wt': () => { NC.worktree = !NC.worktree; if (NC.project) wtRemember(NC.project.path, NC.worktree); renderNCWorktree(); },
   'nc-pick': (d) => {
@@ -2382,7 +2425,7 @@ document.addEventListener('input', (e) => {
     if (q) { qState(q).other[+t.dataset.q] = t.value; const b = $('#qnext'); if (b) b.disabled = !dockReady(q); }
   }
 });
-document.addEventListener('change', (e) => { if (e.target.id === 'nc-mode') NC.mode = e.target.value; });
+document.addEventListener('change', (e) => { if (e.target.id === 'nc-mode') NC.mode = e.target.value; if (e.target.id === 'nc-account') NC.account = e.target.value; });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.id === 'nc-q' && NC.rows && NC.rows.length) { e.preventDefault(); ACTIONS['nc-pick']({ i: 0 }); }
 });

@@ -993,6 +993,11 @@ impl ChatView {
             _ => None,
         };
         let needs = m.status == SessionStatus::NeedsInput;
+        // With several accounts of the agent, whose this one is.
+        let agent_name = match self.store.read(cx).account_label(m) {
+            Some(account) => format!("{} · {account}", m.agent.display_name()),
+            None => m.agent.display_name().to_string(),
+        };
         let tools = self.render_tools(m, cx);
         // What the toolbar needs beside the title, against the room the header had when last
         // painted (unknown before the first frame: assume it fits).
@@ -1050,7 +1055,7 @@ impl ChatView {
                             .text_size(sz(tokens::text::XS))
                             // Short on room, the avatar alone names the agent.
                             .when(!self.compact(m.kind) && !narrow, |d| {
-                                d.child(div().flex_none().text_color(pal.text_muted).child(m.agent.display_name()))
+                                d.child(div().flex_none().text_color(pal.text_muted).child(agent_name))
                                     .child(div().flex_none().text_color(pal.text_faint).child("·"))
                             })
                             .child(div().min_w_0().truncate().text_color(pal.text_faint).child(tildify(&m.project)))
@@ -1179,10 +1184,12 @@ impl ChatView {
                     .into_any_element(),
             );
         }
+        let accounts = self.store.read(cx).accounts_of(m);
+        let (account, busy) = (m.account.clone(), m.status.is_busy());
         let more = tool("more")
             .icon(icon("ellipsis"))
             .tooltip("Chat options")
-            .dropdown_menu(move |menu, _, _| {
+            .dropdown_menu(move |menu, window, cx| {
                 let on_disk = local_hub;
                 let (s1, s2, s3, s4) = (store.clone(), store.clone(), store.clone(), store.clone());
                 let project = project.clone();
@@ -1215,6 +1222,7 @@ impl ChatView {
                             super::worktree::ask(s4.clone(), id, false, window, cx);
                         }))
                 })
+                .map(|menu| super::accounts::switch_menu(menu, store.clone(), id, &accounts, account.clone(), busy, window, cx))
                 .separator()
                 .item(PopupMenuItem::new("Archive").icon(icon("archive")).on_click(move |_, w, cx| {
                     s2.update(cx, |s, cx| {
@@ -2260,7 +2268,7 @@ impl ChatView {
         let mode = s.meta.permission_mode;
         // Only what the chat's model can run (Claude's auto mode needs a model with it).
         let modes = if s.models.is_empty() {
-            permission_modes(agent, &self.store.read(cx).known_models(agent), s.meta.model.as_deref())
+            permission_modes(agent, &self.store.read(cx).known_models(agent, s.meta.account.as_deref()), s.meta.model.as_deref())
         } else {
             s.permission_modes()
         };

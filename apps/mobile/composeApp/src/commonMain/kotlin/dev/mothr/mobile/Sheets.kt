@@ -35,6 +35,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.mothr.client.AccountView
 import dev.mothr.client.AgentView
 import dev.mothr.client.ChoiceOption
 import dev.mothr.client.ModeOption
@@ -191,6 +192,24 @@ fun AgentPickerSheet(agents: List<AgentView>, selected: String?, onDismiss: () -
         PickerBody("Agent") {
             agents.forEach { a ->
                 PickRow(a.agent.name, a.version, a.agent.id == selected, onClick = { onPick(a.agent.id) }) { AgentAvatar(a.agent, 34.dp) }
+            }
+        }
+    }
+}
+
+/** Which of an agent's accounts to use. One that isn't signed in has to be signed in on the computer first. */
+@Composable
+fun AccountPickerSheet(accounts: List<AccountView>, selected: String?, onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    Sheet(onDismiss) {
+        PickerBody("Account") {
+            accounts.forEach { a ->
+                PickRow(
+                    a.label,
+                    a.detail.ifEmpty { null },
+                    a.id == selected,
+                    titleColor = if (a.signedIn) pal.text else pal.textFaint,
+                    onClick = { if (a.signedIn) onPick(a.id) },
+                )
             }
         }
     }

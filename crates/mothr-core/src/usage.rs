@@ -70,6 +70,9 @@ impl UsageLevel {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderUsage {
     pub provider: Provider,
+    /// Which of the agent's accounts these are the limits of; None = its main one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<crate::AccountId>,
     /// Plan name if known ("Max 20x", "Pro", "Copilot Business").
     pub plan: Option<String>,
     pub windows: Vec<LimitWindow>,
@@ -84,12 +87,18 @@ impl ProviderUsage {
     pub fn new(provider: Provider, source: impl Into<String>) -> Self {
         Self {
             provider,
+            account: None,
             plan: None,
             windows: Vec::new(),
             updated_at: Utc::now(),
             error: None,
             source: source.into(),
         }
+    }
+
+    /// The limits of `other` are the same account's.
+    pub fn same_account(&self, other: &ProviderUsage) -> bool {
+        self.provider == other.provider && self.account == other.account
     }
 
     pub fn worst_level(&self) -> UsageLevel {

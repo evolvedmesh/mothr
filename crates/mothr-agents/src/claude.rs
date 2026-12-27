@@ -158,14 +158,29 @@ pub async fn run(program: PathBuf, spec: SessionSpec, mut commands: mpsc::Unboun
     if !system_prompt.is_empty() {
         cmd.args(["--append-system-prompt", &system_prompt]);
     }
+    let mut mcp_configs: Vec<std::ffi::OsString> = vec![];
+    if let Some(account) = &spec.account {
+        match crate::accounts::start_on(cmd.as_std_mut(), account, &spec.cwd) {
+            Ok(servers) => mcp_configs.extend(servers.map(Into::into)),
+            Err(e) => {
+                em.emit(SessionEvent::Status { status: SessionStatus::Error(format!("Couldn't set up the account: {e}")) });
+                em.exited(Some(e.to_string()));
+                return;
+            }
+        }
+    }
     // Mothr's own tool for showing what the agent makes (Claude Code has its own questions).
     let mut present_rx = None;
     if spec.artifacts
         && let Some(srv) = crate::ask_mcp::start(std::time::Duration::from_secs(30), crate::ask_mcp::Tools { ask: false, present: Some((spec.id, spec.cwd.clone())) }).await
     {
         let config = json!({"mcpServers": {"mothr": {"type": "http", "url": srv.config["url"]}}});
-        cmd.args(["--mcp-config", &config.to_string(), "--allowedTools", &format!("mcp__mothr__{}", crate::ask_mcp::PRESENT)]);
+        cmd.args(["--allowedTools", &format!("mcp__mothr__{}", crate::ask_mcp::PRESENT)]);
+        mcp_configs.push(config.to_string().into());
         present_rx = Some(srv.requests);
+    }
+    if !mcp_configs.is_empty() {
+        cmd.arg("--mcp-config").args(mcp_configs);
     }
     // The chat's other projects: Claude Code may read and edit files in them too.
     for dir in &spec.extra_dirs {
@@ -557,7 +572,8 @@ impl Driver {
             "user" => self.on_user(&v),
             "result" => self.on_result(&v),
             "rate_limit_event" => {
-                if let Some(u) = mothr_usage::claude_rate_limit_event(&v) {
+                if let Some(mut u) = mothr_usage::claude_rate_limit_event(&v) {
+                    u.account = self.spec.account.as_ref().map(|a| a.id.clone());
                     self.em.usage(u);
                 }
             }

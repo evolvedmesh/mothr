@@ -55,6 +55,10 @@ pub struct ChatSummary {
     pub worktree: Option<WorktreeView>,
     /// The pull request the chat opened, if it has one.
     pub pr: Option<PrChipView>,
+    /// The account the chat runs on, where the user has several.
+    pub account: Option<String>,
+    /// Its id in [`AgentView::accounts`].
+    pub account_id: String,
 }
 
 /// A chat's own git worktree.
@@ -311,6 +315,21 @@ pub struct AgentView {
     pub default_mode: String,
     /// Models new chats can start with, as last reported by the desktop.
     pub models: Vec<ModelOption>,
+    /// The logins a chat can run on; empty when there is only one.
+    pub accounts: Vec<AccountView>,
+    /// The id in `accounts` a new chat runs on unless told otherwise (the open workspace's).
+    pub default_account: String,
+}
+
+/// One of several logins of an agent (a work and a personal subscription).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct AccountView {
+    pub id: String,
+    pub label: String,
+    /// "me@work.com · Team", or that it isn't signed in.
+    pub detail: String,
+    pub signed_in: bool,
+    pub models: Vec<ModelOption>,
 }
 
 /// An unsent new chat, shared with the desktop: written on either, kept until sent or deleted.
@@ -325,6 +344,8 @@ pub struct DraftView {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub context: Option<String>,
+    /// The account chosen for it ([`AccountView::id`]); None: the workspace's.
+    pub account: Option<String>,
     /// None: no repo chosen yet. "" with `general`: a general chat.
     pub project_path: Option<String>,
     /// The repo's name, "General", or "".
@@ -418,6 +439,7 @@ pub struct WindowView {
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct UsageView {
     pub agent: AgentRef,
+    /// "Claude", or with several accounts "Claude · Work".
     pub provider_name: String,
     pub plan: Option<String>,
     pub error: Option<String>,

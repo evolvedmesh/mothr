@@ -61,6 +61,10 @@ pub struct Store {
     pub recent_projects: Vec<ProjectRef>,
     /// Models each agent offers, so a new chat can pick one before any session exists.
     pub agent_models: std::collections::BTreeMap<AgentKind, Vec<ModelInfo>>,
+    /// The accounts of the agents that can have several.
+    pub accounts: Vec<mothr_core::AgentAccount>,
+    /// The account the workspace open on the desktop uses (None: the main one).
+    pub workspace_account: Option<mothr_core::AccountId>,
     /// The permission mode a new chat starts in, per agent.
     pub new_chat_modes: std::collections::BTreeMap<AgentKind, PermissionMode>,
     pub toasts: Vec<Toast>,
@@ -89,6 +93,8 @@ impl Store {
         self.pinned_projects = snap.pinned_projects;
         self.recent_projects = snap.recent_projects;
         self.agent_models = snap.agent_models;
+        self.accounts = snap.accounts;
+        self.workspace_account = active_account(&snap.workspaces, snap.active_workspace);
         self.new_chat_modes = snap.new_chat_modes;
         self.terminals = snap.terminals.into_iter().map(|t| (t.id, t)).collect();
         self.drafts = snap.drafts;
@@ -169,7 +175,7 @@ impl Store {
                 Some(id)
             }
             HubEvent::Usage { usage } => {
-                match self.usage.iter_mut().find(|u| u.provider == usage.provider) {
+                match self.usage.iter_mut().find(|u| u.same_account(&usage)) {
                     Some(u) => *u = usage,
                     None => self.usage.push(usage),
                 }
@@ -184,13 +190,21 @@ impl Store {
                 self.recent_projects = recent;
                 None
             }
+            HubEvent::Accounts { accounts } => {
+                self.usage.retain(|u| u.account.is_none() || mothr_core::find_account(&accounts, u.provider.agent(), u.account.as_deref()).is_some());
+                self.accounts = accounts;
+                None
+            }
+            HubEvent::Workspaces { workspaces, active } => {
+                self.workspace_account = active_account(&workspaces, active);
+                None
+            }
             HubEvent::AgentCommands { .. } => None,
             HubEvent::AgentModels { agent, models } => {
                 self.agent_models.insert(agent, models);
                 None
             }
             HubEvent::ProjectsIndexed { .. }
-            | HubEvent::Workspaces { .. }
             | HubEvent::Skills { .. }
             | HubEvent::GithubStatus { .. }
             | HubEvent::Github { .. }
@@ -317,6 +331,8 @@ impl Store {
                 creating: w.creating,
                 removed: w.removed,
             }),
+            account: mothr_core::account_label(&self.accounts, m.agent, m.account.as_deref()),
+            account_id: m.account.clone().unwrap_or_else(|| mothr_core::MAIN_ACCOUNT.into()),
         }
     }
 
@@ -507,9 +523,16 @@ impl Store {
         })
     }
 
-    /// What a new chat with `agent` on `model` (None: its default) can set beside the model.
-    pub fn model_settings(&self, agent: AgentKind, model: Option<&str>) -> ModelSettings {
-        settings_view(self.agent_models.get(&agent).map(Vec::as_slice).unwrap_or_default(), model)
+    /// What a new chat with `agent` on `model` (None: its default) can set beside the model, on
+    /// `account` (None: the workspace's).
+    pub fn model_settings(&self, agent: AgentKind, model: Option<&str>, account: Option<&str>) -> ModelSettings {
+        settings_view(self.models_on(agent, account.or(self.workspace_account.as_deref())), model)
+    }
+
+    /// The models `agent` offers on an account: its own list, else the agent's.
+    fn models_on(&self, agent: AgentKind, account: Option<&str>) -> &[ModelInfo] {
+        let own = mothr_core::find_account(&self.accounts, agent, account).map(|a| a.models.as_slice()).filter(|m| !m.is_empty());
+        own.or_else(|| self.agent_models.get(&agent).map(Vec::as_slice)).unwrap_or_default()
     }
 
     pub fn agents(&self) -> Vec<AgentView> {
@@ -525,6 +548,21 @@ impl Store {
                     modes: k.supported_modes().into_iter().map(|p| mode_option(k, p)).collect(),
                     default_mode: self.new_chat_modes.get(&k).copied().unwrap_or_default().for_agent(k).id().to_string(),
                     models: self.agent_models.get(&k).map(|m| model_options(m)).unwrap_or_default(),
+                    accounts: mothr_core::account_choices(&self.accounts, k)
+                        .into_iter()
+                        .map(|a| AccountView {
+                            id: a.id.clone(),
+                            label: a.label(),
+                            detail: a.detail(),
+                            signed_in: a.signed_in != Some(false),
+                            models: model_options(self.models_on(k, Some(&a.id))),
+                        })
+                        .collect(),
+                    default_account: self
+                        .workspace_account
+                        .clone()
+                        .filter(|id| mothr_core::find_account(&self.accounts, k, Some(id)).is_some())
+                        .unwrap_or_else(|| mothr_core::MAIN_ACCOUNT.into()),
                 }
             })
             .collect();
@@ -587,7 +625,10 @@ impl Store {
                     .collect();
                 UsageView {
                     agent: agent_ref(u.provider.agent()),
-                    provider_name: u.provider.display_name().into(),
+                    provider_name: match mothr_core::account_label(&self.accounts, u.provider.agent(), u.account.as_deref()) {
+                        Some(account) => format!("{} · {account}", u.provider.display_name()),
+                        None => u.provider.display_name().into(),
+                    },
                     plan: u.plan.clone(),
                     error: u.error.clone(),
                     worst_fraction: u.windows.iter().map(|w| w.used_fraction).fold(0.0, f32::max),
@@ -597,7 +638,7 @@ impl Store {
                 }
             })
             .collect();
-        out.sort_by(|a, b| a.agent.id.cmp(&b.agent.id));
+        out.sort_by(|a, b| (&a.agent.id, &a.provider_name).cmp(&(&b.agent.id, &b.provider_name)));
         out
     }
 }
@@ -613,6 +654,11 @@ pub fn agent_ref(k: AgentKind) -> AgentRef {
         color: k.accent(),
         monogram: k.monogram().into(),
     }
+}
+
+/// The account the open workspace (the first until one is chosen) uses.
+fn active_account(workspaces: &[mothr_core::Workspace], active: Option<mothr_core::WorkspaceId>) -> Option<mothr_core::AccountId> {
+    workspaces.iter().find(|w| Some(w.id) == active).or(workspaces.first())?.account.clone()
 }
 
 fn draft_view(d: &mothr_core::Draft, now: DateTime<Utc>) -> DraftView {
@@ -636,6 +682,7 @@ fn draft_view(d: &mothr_core::Draft, now: DateTime<Utc>) -> DraftView {
         model: d.model.clone(),
         effort: d.effort.clone(),
         context: d.context.clone(),
+        account: d.account.clone(),
         project_path: if d.general { Some(String::new()) } else { d.project.as_ref().map(|p| p.path.display().to_string()) },
         place,
         general: d.general,
@@ -1108,6 +1155,45 @@ mod tests {
         assert_eq!(modes(&st, AgentKind::OpenCode).1, "ask");
         let danger: Vec<_> = st.agents().into_iter().flat_map(|a| a.modes).filter(|m| m.dangerous).map(|m| m.label).collect();
         assert!(danger.contains(&"Bypass Permissions".to_string()) && danger.contains(&"Autopilot".to_string()));
+    }
+
+    #[test]
+    fn two_accounts_keep_their_own_limits_and_models() {
+        use mothr_core::{AgentAccount, MAIN_ACCOUNT, Provider, ProviderUsage, Workspace};
+        const CLAUDE: AgentKind = AgentKind::ClaudeCode;
+        let model = |id: &str| ModelInfo { id: id.into(), name: id.into(), ..Default::default() };
+        let main = AgentAccount { email: Some("me@home.org".into()), ..AgentAccount::new(MAIN_ACCOUNT, CLAUDE, "") };
+        let work = AgentAccount { models: vec![model("work-model")], signed_in: Some(true), ..AgentAccount::new("a1", CLAUDE, "Work") };
+        let usage = |account: Option<&str>| ProviderUsage { account: account.map(Into::into), ..ProviderUsage::new(Provider::Anthropic, "test") };
+        let mut chat = session("Ship it", SessionStatus::Idle);
+        chat.meta.account = Some("a1".into());
+        let mut st = Store::default();
+        st.load(HubSnapshot {
+            sessions: vec![chat],
+            accounts: vec![main.clone()],
+            agent_models: [(CLAUDE, vec![model("main-model")])].into(),
+            usage: vec![usage(None)],
+            workspaces: vec![Workspace { account: Some("a1".into()), ..Workspace::new("Work") }],
+            ..Default::default()
+        });
+        let claude = |st: &Store| st.agents().into_iter().find(|a| a.agent.id == CLAUDE.id()).unwrap();
+        let names = |st: &Store| st.usage().into_iter().map(|u| u.provider_name).collect::<Vec<_>>();
+        // With one there is nothing to choose, and nothing says which it is.
+        assert!(claude(&st).accounts.is_empty());
+        assert_eq!((names(&st), claude(&st).default_account.as_str()), (vec!["Claude".to_string()], MAIN_ACCOUNT));
+
+        st.apply_event(HubEvent::Accounts { accounts: vec![main.clone(), work] });
+        st.apply_event(HubEvent::Usage { usage: usage(Some("a1")) });
+        assert_eq!(names(&st), ["Claude · Work", "Claude · me@home.org"]);
+        let view = claude(&st);
+        assert_eq!(view.default_account, "a1");
+        assert_eq!(view.accounts.iter().map(|a| (a.label.as_str(), a.models[0].id.as_str())).collect::<Vec<_>>(), [("me@home.org", "main-model"), ("Work", "work-model")]);
+
+        // Removed: its limits go with it, and its chat says so.
+        st.apply_event(HubEvent::Accounts { accounts: vec![main] });
+        assert_eq!(names(&st), ["Claude"]);
+        let label = st.groups("").into_iter().flat_map(|g| g.chats).map(|c| c.account).collect::<Vec<_>>();
+        assert_eq!(label, [Some("Removed account".to_string())]);
     }
 
     fn session(title: &str, status: SessionStatus) -> SessionState {

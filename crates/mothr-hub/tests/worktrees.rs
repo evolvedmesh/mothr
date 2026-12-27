@@ -51,6 +51,7 @@ fn new_chat(project: &Path, prompt: &str, worktree: Option<WorktreeRequest>) -> 
         workspace: None,
         extra_projects: vec![],
         worktree,
+        account: None,
     }
 }
 

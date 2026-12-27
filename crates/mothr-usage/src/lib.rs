@@ -18,11 +18,13 @@ mod local;
 mod pace;
 mod util;
 
-pub use claude::claude_rate_limit_event;
+pub use claude::{claude_rate_limit_event, plan_name as claude_plan_name};
 pub use codex::codex_rate_limits;
 pub use pace::Pace;
 pub use mothr_core::{LimitWindow, Provider, ProviderUsage, WindowKind};
 
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -42,6 +44,8 @@ pub const ALL_PROVIDERS: [Provider; 5] = [
 pub struct UsageFetcher {
     client: reqwest::Client,
     claude: Arc<Mutex<Pace>>,
+    /// The same for each further Claude account, by id: the API counts requests per account.
+    accounts: Arc<Mutex<BTreeMap<String, Arc<Mutex<Pace>>>>>,
 }
 
 impl Default for UsageFetcher {
@@ -66,7 +70,7 @@ impl UsageFetcher {
 
     /// Use a caller-provided HTTP client (shared pool, proxies …).
     pub fn with_client(client: reqwest::Client) -> Self {
-        Self { client, claude: Arc::default() }
+        Self { client, claude: Arc::default(), accounts: Arc::default() }
     }
 
     /// When Claude's usage API was asked and may be asked again, to keep for the next run.
@@ -78,12 +82,33 @@ impl UsageFetcher {
         *self.claude.lock().unwrap_or_else(|e| e.into_inner()) = pace;
     }
 
+    fn account(&self, id: &str) -> Arc<Mutex<Pace>> {
+        self.accounts.lock().unwrap_or_else(|e| e.into_inner()).entry(id.to_string()).or_default().clone()
+    }
+
+    /// [`Self::claude_pace`] of a further Claude account.
+    pub fn account_pace(&self, id: &str) -> Pace {
+        self.account(id).lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn set_account_pace(&self, id: &str, pace: Pace) {
+        *self.account(id).lock().unwrap_or_else(|e| e.into_inner()) = pace;
+    }
+
+    /// Current usage of the Claude account `id` whose login is in `dir`; None as in [`Self::fetch`].
+    pub async fn fetch_claude_account(&self, id: &str, dir: &Path, min_age: Duration) -> Option<ProviderUsage> {
+        let pace = self.account(id);
+        let mut usage = claude::fetch(&self.client, &pace, min_age, Some(dir)).await?;
+        usage.account = Some(id.to_string());
+        Some(usage)
+    }
+
     /// Current usage for one provider. `None` means the provider isn't
     /// configured on this machine, or that Claude's API was asked less than `min_age` ago or
     /// is refusing requests; failures come back as `Some` with `error` set.
     pub async fn fetch(&self, provider: Provider, min_age: Duration) -> Option<ProviderUsage> {
         let res = match provider {
-            Provider::Anthropic => claude::fetch(&self.client, &self.claude, min_age).await,
+            Provider::Anthropic => claude::fetch(&self.client, &self.claude, min_age, None).await,
             Provider::OpenAi => codex::fetch().await,
             Provider::GitHubCopilot => copilot::fetch(&self.client).await,
             Provider::OpenCode => local::fetch_opencode().await,

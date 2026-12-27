@@ -71,6 +71,7 @@ fn a_worktree_chat_shows_what_a_script_changed() {
             workspace: None,
             extra_projects: vec![],
             worktree,
+            account: None,
         })
         .unwrap()
         .unwrap()

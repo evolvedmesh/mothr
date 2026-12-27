@@ -64,7 +64,7 @@ crates/
   mothr-core        domain model: agents (AgentKind, capabilities), sessions (Entry,
                     SessionEvent, SessionCommand, SessionState::apply), AppCommand/HubEvent/
                     HubApi (hub.rs), settings (config.rs), skills, workspaces, terminals
-  mothr-agents      detection (detect.rs), drivers (claude.rs: stream-json; acp.rs: ACP
+  mothr-agents      detection (detect.rs), further logins of an agent (accounts.rs), drivers (claude.rs: stream-json; acp.rs: ACP
                     JSON-RPC), past chats (history.rs), ask_mcp.rs, policy.rs, edits.rs
   mothr-hub         orchestrator implementing HubApi: sessions, persistence, queue, edit &
                     resend, subagents, usage polling, skills
@@ -175,8 +175,16 @@ scripts/            set-version.sh (sets the version), changes.sh (next version 
 - **Updates must not trip over a running hub.** The hub outlives the app, so every install
   layout ships `mothr-hubd` next to `mothr` and `mothr-update` swaps it like the app (Windows
   renames both aside). The app replaces an idle hub of another version when it starts.
+- **An agent's main account is `None`.** With several accounts (`mothr-core/src/account.rs`,
+  only for `AgentKind::supports_accounts`), chats, drafts, workspaces and usage name the account
+  they are on, and nothing at all for the login the CLI has anyway, so old files and single-account
+  users see no difference. An added account is a `CLAUDE_CONFIG_DIR` in `<data>/accounts/` whose
+  entries link to `~/.claude`, except the login and the CLI's own state
+  (`mothr-agents/src/accounts.rs`); never copy a login between folders, refreshing one would
+  break the other. Limits are keyed by provider **and** account, and views show accounts only
+  when `account_choices` has any. Moving a chat to another account is always the user's doing.
 - **Capabilities are explicit.** Per-agent features are gated by `AgentKind::supports_*`
-  (`supports_edit`, `supports_steering`, `supports_remote_control`) and `AgentKind::modes`: each
+  (`supports_edit`, `supports_steering`, `supports_remote_control`, `supports_accounts`) and `AgentKind::modes`: each
   agent offers exactly its own permission modes under its own names (`ModeSpec` labels), never
   another agent's. The hub refuses a mode the chat's agent lacks, and `PermissionMode::for_agent`
   maps stored ones to the nearest. Don't hard-code mode names in a view.

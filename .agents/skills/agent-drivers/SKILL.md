@@ -17,6 +17,7 @@ never see the protocol.
 | `ask_mcp.rs` | a loopback MCP server registered with ACP agents in `session/new`, giving them a question tool (ACP has none) |
 | `policy.rs` | Mothr's permission policy on top of what each agent supports (per `PermissionMode`) |
 | `edits.rs` | turns Claude Code's edit tool calls into `FileDiff`s for the Changes panel |
+| `accounts.rs` | further logins of Claude Code: a `CLAUDE_CONFIG_DIR` folder per account that links everything but the login to `~/.claude`; signing in (`claude auth login`), asking who is signed in, removing |
 | `history.rs` | past chats: Claude Code's JSONL under `~/.claude/projects/<dir>/`; ACP `session/list` / `session/load` |
 
 ## See the raw protocol
@@ -45,6 +46,7 @@ It prints the detected install and every `SessionEvent`. Knobs:
   requests the new mode allows. Ask for a command the agent asks about (`touch x.txt`).
 - `DRIVE_ANSWER_DELAY=<secs>`: answer late, to exercise timeouts.
 - `DRIVE_RESUME=<agent session id>`: resume a conversation and show its history.
+- `DRIVE_ACCOUNT=<folder>`: run Claude Code on the account in that folder (made by `accounts::prepare`).
 - `DRIVE_ATTACH=<image>`, `DRIVE_EFFORT=…`, `DRIVE_CONTEXT=…`.
 
 Past chats as the resume picker sees them:

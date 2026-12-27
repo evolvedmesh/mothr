@@ -123,6 +123,7 @@ import dev.mothr.mobile.resources.ic_gauge
 import dev.mothr.mobile.resources.ic_bot
 import dev.mothr.mobile.resources.ic_brain
 import dev.mothr.mobile.resources.ic_check
+import dev.mothr.mobile.resources.ic_circle_user
 import dev.mothr.mobile.resources.ic_chevron_down
 import dev.mothr.mobile.resources.ic_chevron_right
 import dev.mothr.mobile.resources.ic_list_tree
@@ -244,6 +245,7 @@ private fun StatusLine(model: AppModel, chat: ChatDetail) {
                         s.projectName,
                         s.pr?.let { "#${it.number} ${it.state.name.lowercase()}" },
                         chat.modelName ?: s.agent.shortName,
+                        s.account,
                     ).joinToString(" · "),
                     style = type.caption.copy(color = pal.textFaint),
                     maxLines = 1,
@@ -1270,6 +1272,7 @@ private fun Composer(model: AppModel, chat: ChatDetail) {
                 Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                     ModeMenu(model, chat)
                     ChatSettings(model, chat)
+                    AccountChip(model, chat)
                 }
                 if (busy && hasText) {
                     if (chat.canSteer) {
@@ -1401,6 +1404,23 @@ private fun ChatSettings(model: AppModel, chat: ChatDetail) {
             // The desktop restarts the agent for this and refuses mid-turn; act() shows why.
             onContext = { c -> if (c != null && c != chat.contextLimit) model.act { setContext(id, c) } },
         )
+    }
+}
+
+/** Whose subscription the chat runs on, where there are several, and moving it to another. */
+@Composable
+private fun AccountChip(model: AppModel, chat: ChatDetail) {
+    val s = chat.summary
+    val accounts = model.agents.firstOrNull { it.agent.id == s.agent.id }?.accounts.orEmpty()
+    if (s.parentId != null || accounts.isEmpty()) return
+    var open by remember { mutableStateOf(false) }
+    SettingChip(Res.drawable.ic_circle_user, s.account.orEmpty()) { open = true }
+    if (open) {
+        AccountPickerSheet(accounts, s.accountId, onDismiss = { open = false }) { id ->
+            open = false
+            // The desktop restarts the agent for this and refuses mid-turn; act() shows why.
+            if (id != s.accountId) model.act { setAccount(s.id, id) }
+        }
     }
 }
 
