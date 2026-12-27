@@ -68,9 +68,8 @@ impl Grab {
     /// when the pointer leaves.
     pub fn follows_pointer(&self) -> bool {
         #[cfg(target_os = "linux")]
-        if matches!(self.way, Way::X11(_)) {
-            return true;
-        }
+        return matches!(self.way, Way::X11(_));
+        #[cfg(not(target_os = "linux"))]
         false
     }
 
