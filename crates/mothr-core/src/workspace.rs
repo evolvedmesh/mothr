@@ -21,11 +21,15 @@ pub struct Workspace {
     /// One of [`WORKSPACE_ICONS`]; None draws a plain dot.
     #[serde(default)]
     pub icon: Option<String>,
+    /// The Claude account new chats here run on; None = the main one. Set with
+    /// [`crate::AppCommand::SetWorkspaceAccount`] only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<crate::AccountId>,
 }
 
 impl Workspace {
     pub fn new(name: impl Into<String>) -> Self {
-        Self { id: Uuid::new_v4(), name: name.into(), icon: None }
+        Self { id: Uuid::new_v4(), name: name.into(), icon: None, account: None }
     }
 
     /// The icon to draw, if it's one Mothr offers.

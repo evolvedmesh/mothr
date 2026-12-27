@@ -5,7 +5,7 @@ use crate::util::{boolean, field, home, num, one_line, parse_time, sane_fraction
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use mothr_core::{LimitWindow, Provider, ProviderUsage, WindowKind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -14,6 +14,9 @@ pub(crate) const SOURCE_API: &str = "oauth api";
 pub(crate) const SOURCE_STREAM: &str = "session stream";
 const LIMITED: &str = "Claude is limiting how often usage can be checked. Mothr will try again later.";
 const EXPIRED: &str = "Claude login expired — run `claude` to refresh";
+
+/// An access token lasts hours; Claude Code gets a new one when it runs on the account.
+const EXPIRED_ACCOUNT: &str = "Limits update with the next chat on this account";
 
 /// The parts of Claude Code's OAuth credentials we care about.
 #[derive(Debug, Clone, Default)]
@@ -56,8 +59,10 @@ fn credential_paths() -> Vec<PathBuf> {
     v
 }
 
-async fn load_creds() -> Option<ClaudeCreds> {
-    for path in credential_paths() {
+/// The login in `account`'s folder, or the user's own.
+async fn load_creds(account: Option<&Path>) -> Option<ClaudeCreds> {
+    let paths = account.map_or_else(credential_paths, |dir| vec![dir.join(".credentials.json")]);
+    for path in paths {
         let Ok(text) = tokio::fs::read_to_string(&path).await else {
             continue;
         };
@@ -70,14 +75,24 @@ async fn load_creds() -> Option<ClaudeCreds> {
             Err(e) => tracing::warn!("unreadable {}: {e}", path.display()),
         }
     }
-    keychain_creds().await
+    keychain_creds(account).await
 }
 
 #[cfg(target_os = "macos")]
-async fn keychain_creds() -> Option<ClaudeCreds> {
+async fn keychain_creds(account: Option<&Path>) -> Option<ClaudeCreds> {
+    // Claude Code tells the logins of other config folders apart by a hash of the folder.
+    let service = match account {
+        Some(dir) => {
+            use sha2::Digest as _;
+            let hash = sha2::Sha256::digest(dir.to_string_lossy().as_bytes());
+            let short: String = hash.iter().take(4).map(|b| format!("{b:02x}")).collect();
+            format!("Claude Code-credentials-{short}")
+        }
+        None => "Claude Code-credentials".into(),
+    };
     let out = crate::util::run_command(
         "/usr/bin/security",
-        &["find-generic-password", "-s", "Claude Code-credentials", "-w"],
+        &["find-generic-password", "-s", &service, "-w"],
         std::time::Duration::from_secs(5),
     )
     .await?;
@@ -89,12 +104,12 @@ async fn keychain_creds() -> Option<ClaudeCreds> {
 }
 
 #[cfg(not(target_os = "macos"))]
-async fn keychain_creds() -> Option<ClaudeCreds> {
+async fn keychain_creds(_account: Option<&Path>) -> Option<ClaudeCreds> {
     None
 }
 
 /// "max" + "default_claude_max_20x" → "Max 20x"; "pro" → "Pro".
-pub(crate) fn plan_name(subscription: Option<&str>, tier: Option<&str>) -> Option<String> {
+pub fn plan_name(subscription: Option<&str>, tier: Option<&str>) -> Option<String> {
     let base = subscription.map(|s| match s.to_ascii_lowercase().as_str() {
         "max" => "Max".to_owned(),
         "pro" => "Pro".to_owned(),
@@ -257,12 +272,12 @@ pub(crate) fn parse_oauth_usage(v: &Value) -> Vec<LimitWindow> {
 }
 
 /// `None` also when it's too soon to ask again (see [`Pace`]): what is known stays as it is.
-pub(crate) async fn fetch(client: &reqwest::Client, pace: &Mutex<Pace>, min_age: Duration) -> Option<ProviderUsage> {
-    let creds = load_creds().await?;
+pub(crate) async fn fetch(client: &reqwest::Client, pace: &Mutex<Pace>, min_age: Duration, account: Option<&Path>) -> Option<ProviderUsage> {
+    let creds = load_creds(account).await?;
     let mut usage = ProviderUsage::new(Provider::Anthropic, SOURCE_API);
     usage.plan = creds.plan();
     if creds.expired(Utc::now()) {
-        usage.error = Some(EXPIRED.into());
+        usage.error = Some(if account.is_some() { EXPIRED_ACCOUNT } else { EXPIRED }.into());
         return Some(usage);
     }
     let token = creds.token.as_deref()?;

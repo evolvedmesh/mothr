@@ -262,10 +262,11 @@ impl MothrClient {
     }
 
     /// The reasoning levels and context sizes a new chat with `agent_id` on `model` (None: the
-    /// agent's default) can pick. A running chat has them on [`ChatDetail`].
-    pub fn model_settings(&self, agent_id: String, model: Option<String>) -> ModelSettings {
+    /// agent's default) can pick, on `account` ([`AccountView::id`]; None: the workspace's). A
+    /// running chat has them on [`ChatDetail`].
+    pub fn model_settings(&self, agent_id: String, model: Option<String>, account: Option<String>) -> ModelSettings {
         let Some(agent) = AgentKind::from_id(&agent_id) else { return ModelSettings { efforts: vec![], contexts: vec![] } };
-        self.shared.store.lock().model_settings(agent, model.as_deref())
+        self.shared.store.lock().model_settings(agent, model.as_deref(), account.as_deref())
     }
 
     /// Pinned then recent projects.
@@ -437,6 +438,7 @@ impl MothrClient {
         model: Option<String>,
         effort: Option<String>,
         context: Option<String>,
+        account: Option<String>,
     ) -> Result<String, ClientError> {
         let id = match id {
             Some(id) => mothr_core::DraftId::parse_str(&id).map_err(|_| invalid(format!("Unknown draft “{id}”")))?,
@@ -450,6 +452,7 @@ impl MothrClient {
             d.model = model.filter(|m| !m.is_empty());
             d.effort = effort.filter(|e| !e.is_empty());
             d.context = context.filter(|c| !c.is_empty());
+            d.account = account.filter(|a| !a.is_empty());
             match project_path.as_deref() {
                 Some("") => d.general = true,
                 Some(path) => {
@@ -517,6 +520,7 @@ impl MothrClient {
         design: bool,
         draft_id: Option<String>,
         worktree: bool,
+        account: Option<String>,
     ) -> Result<String, ClientError> {
         let agent = AgentKind::from_id(&agent_id).ok_or_else(|| invalid(format!("Unknown agent “{agent_id}”")))?;
         let mode = PermissionMode::from_id(&mode_id).ok_or_else(|| invalid(format!("Unknown mode “{mode_id}”")))?;
@@ -532,6 +536,7 @@ impl MothrClient {
             workspace: None,
             extra_projects: vec![],
             worktree: worktree.then(mothr_core::WorktreeRequest::default),
+            account: account.filter(|a| !a.is_empty()),
         })?;
         let chat = reply.map(|id| id.to_string()).ok_or_else(|| ClientError::Rejected { reason: "Mothr didn't return the new chat".into() })?;
         if let Some(id) = draft_id.and_then(|d| mothr_core::DraftId::parse_str(&d).ok()) {
@@ -588,6 +593,13 @@ impl MothrClient {
     /// so this is refused while a turn is running.
     pub fn set_context(&self, chat_id: String, context: String) -> Result<(), ClientError> {
         self.session(&chat_id, SessionCommand::SetContext { context })
+    }
+
+    /// Move the chat to another account of its agent ([`AccountView::id`]). The desktop restarts
+    /// the agent for it, so this is refused while a turn is running.
+    pub fn set_account(&self, chat_id: String, account_id: String) -> Result<(), ClientError> {
+        let id = parse_id(&chat_id)?;
+        self.command(&AppCommand::SetAccount { id, account: Some(account_id) }).map(|_| ())
     }
 
     /// Remove a queued message.

@@ -1010,6 +1010,7 @@ impl Workspace {
                     workspace: None,
                     extra_projects: vec![],
                     worktree: (kind == "worktree").then(WorktreeRequest::default),
+                    account: None,
                 };
                 if let Some(id) = this.store.update(cx, |s, cx| s.dispatch(cmd, window, cx)) {
                     this.open_session(id, window, cx);

@@ -53,6 +53,9 @@ pub struct Draft {
     /// Run the chat in a git worktree of its own; None = what the settings say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<bool>,
+    /// The agent's account to run on; None = what the workspace uses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<crate::AccountId>,
     /// It was being written in the full-screen prompt editor.
     #[serde(default)]
     pub editor_open: bool,
@@ -78,6 +81,7 @@ impl Draft {
             extra_projects: vec![],
             general: false,
             worktree: None,
+            account: None,
             editor_open: false,
             created_at: now,
             updated_at: now,

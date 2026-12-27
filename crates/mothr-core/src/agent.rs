@@ -171,6 +171,12 @@ impl AgentKind {
         matches!(self, AgentKind::ClaudeCode)
     }
 
+    /// The user can have several logins of the agent and choose one per chat (see
+    /// [`crate::AgentAccount`]).
+    pub fn supports_accounts(self) -> bool {
+        matches!(self, AgentKind::ClaudeCode)
+    }
+
     /// The agent can make designs in Claude Design (Claude Code's `/design`), besides Mothr's
     /// design files that every agent can write.
     pub fn supports_claude_design(self) -> bool {

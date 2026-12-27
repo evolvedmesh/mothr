@@ -144,6 +144,7 @@ fn a_chat_keeps_working_while_the_desktop_is_away_and_everything_stops_when_aske
             workspace: None,
             extra_projects: vec![],
             worktree: None,
+            account: None,
         })
         .expect("the chat starts")
         .expect("with an id");

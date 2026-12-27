@@ -44,6 +44,7 @@ fn new_session(kind: SessionKind, project: &Path, prompt: Option<&str>) -> AppCo
         workspace: None,
         extra_projects: vec![],
         worktree: None,
+        account: None,
     }
 }
 

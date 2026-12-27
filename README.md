@@ -407,6 +407,17 @@ background so they're ready to install.
   - the **Workspaces** page (`Ctrl+Shift+W`) shows every workspace and its chats; make, rename,
     give an icon, reorder and delete them there (a deleted workspace's chats move to the first)
   - right-click a chat to move it to another workspace; new chats start in the open one
+- **Several Claude accounts.** Use a work and a personal subscription side by side. Add the second
+  in Settings → Agents → Claude Code:
+  - each account has its own login, limits, models and claude.ai connectors. Everything else
+    (`CLAUDE.md`, settings, skills, plugins, MCP servers, past chats, memory) is the one set you
+    have in `~/.claude`
+  - pick the account per workspace (its card on the Workspaces page), or for one chat in the
+    new-chat box; the web client and phone can pick it too
+  - a running chat goes on with the other account when you switch it in its menu (Account), for
+    example when one hits its limit. Mothr never switches by itself
+  - to sign in where your browser holds the other account, copy the link into a private window
+    or another profile and enter the code it shows
 - **Smart grouping.** Chats are grouped as Pinned → Needs you → Working → your own groups → by
   recency. You can also group by repo, agent or date. Unread dots, and toasts when a
   background chat needs you.
@@ -420,6 +431,7 @@ background so they're ready to install.
   - Copilot AI credits (AIC), also per chat
   - Hermes, via `hermes usage --json`
   - context-window usage and cost per chat
+  - each Claude account's limits apart, when you have several
   - warnings at a threshold you configure
   - all of it lives behind one button at the foot of the sidebar: a progress ring per agent
     account (with the agent's logo, turning amber/red near a limit). Hover it for a card with
@@ -775,7 +787,7 @@ The workflows' headers list the secrets they need; the `release` skill has the d
   export a repo's design without opening the app.
 - `cargo run -p mothr-agents --example drive -- <agent_id> <cwd> "<prompt>" [model]`: headless
   driver smoke test. `DRIVE_RESUME=<agent session id>` resumes that conversation, showing its
-  history.
+  history; `DRIVE_ACCOUNT=<folder>` runs Claude Code on the account in that folder.
 - `cargo run -p mothr-agents --example past -- <agent_id> [session id]`: list an agent's past
   chats as the resume picker sees them (with a Claude Code session id, print its history).
 - `cargo run -p mothr-remote --example demo`: the remote web client against a fake hub.

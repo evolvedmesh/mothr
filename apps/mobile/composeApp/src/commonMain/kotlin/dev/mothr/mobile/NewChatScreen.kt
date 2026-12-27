@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import dev.mothr.client.ProjectView
 import dev.mothr.mobile.resources.Res
 import dev.mothr.mobile.resources.ic_arrow_up
+import dev.mothr.mobile.resources.ic_circle_user
 import dev.mothr.mobile.resources.ic_folder
 import dev.mothr.mobile.resources.ic_git_branch
 import dev.mothr.mobile.resources.ic_globe
@@ -62,7 +63,7 @@ import dev.mothr.mobile.resources.ic_x
 import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.DrawableResource
 
-private enum class Picker { Agent, Project, Mode, Model }
+private enum class Picker { Agent, Account, Project, Mode, Model }
 
 /** A project choice; a null [project] means General, not tied to any project. */
 private data class ProjectPick(val project: ProjectView?)
@@ -107,10 +108,15 @@ fun NewChatScreen(model: AppModel) {
     var effortChoice by remember { mutableStateOf(fromDraft?.let { Choice(it.effort) }) }
     var contextChoice by remember { mutableStateOf(fromDraft?.let { Choice(it.context) }) }
     val agentKey = agent?.agent?.id
-    val modelOption = agent?.models?.firstOrNull { it.id == (modelChoice ?: Choice(agentKey?.let(model::lastModel))).id }
+    // Which of the agent's accounts it runs on: the one picked here, else the workspace's.
+    var accountChoice by remember { mutableStateOf(fromDraft?.account) }
+    val account = agent?.accounts?.let { list -> list.firstOrNull { it.id == accountChoice } ?: list.firstOrNull { it.id == agent.defaultAccount } }
+    val pickedAccount = accountChoice?.takeIf { it == account?.id }
+    val models = account?.models ?: agent?.models
+    val modelOption = models?.firstOrNull { it.id == (modelChoice ?: Choice(agentKey?.let(model::lastModel))).id }
     // What the model takes beside it; Default uses the agent's own default entry.
-    val settings = remember(agentKey, modelOption?.id, agent?.models) {
-        agentKey?.let { model.modelSettings(it, modelOption?.id) }
+    val settings = remember(agentKey, modelOption?.id, models) {
+        agentKey?.let { model.modelSettings(it, modelOption?.id, account?.id) }
     }
     val effort = settings?.efforts?.firstOrNull { it.id == (effortChoice ?: Choice(agentKey?.let(model::lastEffort))).id }
     val context = settings?.contexts?.firstOrNull { it.id == (contextChoice ?: Choice(agentKey?.let(model::lastContext))).id }
@@ -118,7 +124,7 @@ fun NewChatScreen(model: AppModel) {
     // The mode list is the agent's own and depends on the model (Default: the agent's "default" entry);
     // fall back to its closest supported mode.
     var modeId by remember(agentKey) { mutableStateOf<String?>(null) }
-    val unsupported = (modelOption ?: agent?.models?.firstOrNull { it.id == "default" })?.unsupportedModes.orEmpty()
+    val unsupported = (modelOption ?: models?.firstOrNull { it.id == "default" })?.unsupportedModes.orEmpty()
     val modes = agent?.modes.orEmpty().filter { it.id !in unsupported }
     val wantedMode = modeId ?: agent?.defaultMode
     val mode = modes.firstOrNull { it.id == wantedMode } ?: modes.firstOrNull { it.id == "ask" } ?: modes.firstOrNull()
@@ -146,7 +152,7 @@ fun NewChatScreen(model: AppModel) {
     }
 
     // Every change is saved as a draft (debounced in the model); opening the screen isn't one.
-    val fields = DraftFields(field.text, agent?.agent?.id, project?.path.orEmpty(), modelOption?.id, effort?.id, context?.id)
+    val fields = DraftFields(field.text, agent?.agent?.id, project?.path.orEmpty(), modelOption?.id, effort?.id, context?.id, pickedAccount)
     var first by remember { mutableStateOf(true) }
     LaunchedEffect(fields) {
         if (first) first = false else model.editDraft(fields)
@@ -180,7 +186,7 @@ fun NewChatScreen(model: AppModel) {
     val canSend = agent != null && mode != null && field.text.isNotBlank() && !model.creatingChat
     val send = {
         if (canSend) {
-            model.newChat(agent.agent.id, project?.path.orEmpty(), mode.id, modelOption?.id, effort?.id, context?.id, field.text.trim(), design, useWorktree)
+            model.newChat(agent.agent.id, project?.path.orEmpty(), mode.id, modelOption?.id, effort?.id, context?.id, field.text.trim(), design, useWorktree, pickedAccount)
         }
     }
 
@@ -309,6 +315,11 @@ fun NewChatScreen(model: AppModel) {
                     agent?.let { a ->
                         Chip(a.agent.shortName, onClick = { open(Picker.Agent) }) { AgentAvatar(a.agent, 20.dp) }
                     }
+                    account?.let { a ->
+                        Chip(a.label, color = if (a.signedIn) pal.text else pal.warning, onClick = { open(Picker.Account) }) {
+                            ChipIcon(Res.drawable.ic_circle_user, pal.textMuted)
+                        }
+                    }
                     Chip(project?.name ?: "General", onClick = { open(Picker.Project) }) {
                         ChipIcon(if (project == null) Res.drawable.ic_globe else Res.drawable.ic_folder, pal.textMuted)
                     }
@@ -358,8 +369,13 @@ fun NewChatScreen(model: AppModel) {
                 modelChoice = null
                 effortChoice = null
                 contextChoice = null
+                accountChoice = null
             }
             agentId = it
+            picker = null
+        }
+        Picker.Account -> AccountPickerSheet(agent?.accounts.orEmpty(), account?.id, onDismiss = { picker = null }) {
+            accountChoice = it
             picker = null
         }
         Picker.Project -> ProjectPickerSheet(model, project, onDismiss = { picker = null }) {
@@ -371,7 +387,7 @@ fun NewChatScreen(model: AppModel) {
             picker = null
         }
         Picker.Model -> RunSettingsSheet(
-            models = agent?.models.orEmpty(),
+            models = models.orEmpty(),
             model = modelOption?.id,
             efforts = settings?.efforts.orEmpty(),
             effort = effort?.id,

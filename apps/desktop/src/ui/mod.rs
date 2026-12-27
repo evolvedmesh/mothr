@@ -1,5 +1,6 @@
 //! Mothr's GPUI interface.
 
+pub mod accounts;
 pub mod agent_map;
 pub mod artifact;
 pub mod changes;

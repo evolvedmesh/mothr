@@ -151,6 +151,7 @@ fn a_desktop_works_with_a_hub_on_another_computer() {
                 workspace: None,
                 extra_projects: vec![],
                 worktree: None,
+                account: None,
             })
         })
         .await

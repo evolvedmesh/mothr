@@ -21,7 +21,10 @@ pub struct Store {
     pub sessions: Vec<SessionState>,
     pub agents: Vec<AgentInstall>,
     pub agents_scanned: bool,
-    pub usage: BTreeMap<Provider, ProviderUsage>,
+    /// Per agent and account (None: its main one).
+    pub usage: BTreeMap<(Provider, Option<AccountId>), ProviderUsage>,
+    /// The accounts of the agents that can have several, each agent's main one first.
+    pub accounts: Vec<AgentAccount>,
     pub pinned: Vec<ProjectRef>,
     pub recent: Vec<ProjectRef>,
     pub project_count: Option<usize>,
@@ -43,8 +46,8 @@ pub struct Store {
     pub drafts: Vec<Draft>,
     /// What the hub knows of each chat's checkout and pull request (for the chats it was asked about).
     pub pull_requests: BTreeMap<SessionId, PrStatus>,
-    /// Limit windows we already warned about (provider, label, level).
-    warned: HashSet<(Provider, String, UsageLevel)>,
+    /// Limit windows we already warned about (provider, account, label, level).
+    warned: HashSet<(Provider, Option<AccountId>, String, UsageLevel)>,
     _task: Task<()>,
 }
 
@@ -104,6 +107,7 @@ impl Store {
             agents: vec![],
             agents_scanned: false,
             usage: BTreeMap::new(),
+            accounts: vec![],
             pinned: vec![],
             recent: vec![],
             project_count: None,
@@ -134,7 +138,8 @@ impl Store {
             self.agents = snap.agents;
             self.agents_scanned = true;
         }
-        self.usage = snap.usage.into_iter().map(|u| (u.provider, u)).collect();
+        self.usage = snap.usage.into_iter().map(|u| ((u.provider, u.account.clone()), u)).collect();
+        self.accounts = snap.accounts;
         self.pinned = snap.pinned_projects;
         self.recent = snap.recent_projects;
         self.agent_models = snap.agent_models;
@@ -224,13 +229,13 @@ impl Store {
                 let warn_at = self.hub.settings().warn_threshold;
                 for w in &usage.windows {
                     let level = w.level();
-                    if w.used_fraction >= warn_at && self.warned.insert((usage.provider, w.label.clone(), level)) {
+                    if w.used_fraction >= warn_at && self.warned.insert((usage.provider, usage.account.clone(), w.label.clone(), level)) {
                         let reset = w.resets_at.map(|r| format!(" — resets {}", format_reset(r))).unwrap_or_default();
                         cx.emit(StoreEvent::Toast(
                             if level >= UsageLevel::Critical { NoticeLevel::Error } else { NoticeLevel::Warning },
                             format!(
                                 "{} {} limit at {:.0}%{}",
-                                usage.provider.display_name(),
+                                self.usage_name(&usage),
                                 w.label,
                                 w.used_fraction * 100.0,
                                 reset
@@ -238,7 +243,12 @@ impl Store {
                         ));
                     }
                 }
-                self.usage.insert(usage.provider, usage);
+                self.usage.insert((usage.provider, usage.account.clone()), usage);
+            }
+            HubEvent::Accounts { accounts } => {
+                self.usage.retain(|(p, account), _| account.is_none() || find_account(&accounts, p.agent(), account.as_deref()).is_some());
+                self.accounts = accounts;
+                cx.emit(StoreEvent::Changed);
             }
             HubEvent::Agents { agents } => {
                 self.agents = agents;
@@ -412,16 +422,44 @@ impl Store {
         (running, kids.len(), needs)
     }
 
-    /// Models an agent offers: from its most recent chat that listed any, else the hub's
-    /// cache (startup probe / earlier runs), so the picker works before the first chat.
-    pub fn known_models(&self, agent: AgentKind) -> Vec<ModelInfo> {
-        self.sessions
-            .iter()
-            .rev()
-            .find(|s| s.meta.agent == agent && !s.models.is_empty())
-            .map(|s| s.models.clone())
+    /// Models an agent offers on `account` (None: its main one): the account's own list, else
+    /// its most recent chat that listed any, else the hub's cache (startup probe / earlier
+    /// runs), so the picker works before the first chat.
+    pub fn known_models(&self, agent: AgentKind, account: Option<&str>) -> Vec<ModelInfo> {
+        find_account(&self.accounts, agent, account)
+            .map(|a| a.models.clone())
+            .filter(|m| !m.is_empty())
+            .or_else(|| self.sessions.iter().rev().find(|s| s.meta.agent == agent && s.meta.account.as_deref() == account && !s.models.is_empty()).map(|s| s.models.clone()))
             .or_else(|| self.agent_models.get(&agent).cloned())
             .unwrap_or_default()
+    }
+
+    /// The account a new chat of `agent` runs on: the one picked for it, else the workspace's
+    /// (None: the main one).
+    pub fn account_for_new(&self, agent: AgentKind, picked: Option<&AccountId>) -> Option<AccountId> {
+        let known = |id: &AccountId| find_account(&self.accounts, agent, Some(id));
+        picked.and_then(known).or_else(|| known(self.active_workspace()?.account.as_ref()?))?.key()
+    }
+
+    /// What to call the account a chat runs on; None while the agent has only one.
+    pub fn account_label(&self, meta: &SessionMeta) -> Option<String> {
+        account_label(&self.accounts, meta.agent, meta.account.as_deref())
+    }
+
+    /// The accounts a chat can be on, when there is another than its own.
+    pub fn accounts_of(&self, meta: &SessionMeta) -> Vec<AgentAccount> {
+        if meta.parent.is_some() || self.account_label(meta).is_none() {
+            return vec![];
+        }
+        self.accounts.iter().filter(|a| a.agent == meta.agent).cloned().collect()
+    }
+
+    /// Whose limits these are: "Claude", or "Claude · Work" with several accounts.
+    pub fn usage_name(&self, u: &ProviderUsage) -> String {
+        match account_label(&self.accounts, u.provider.agent(), u.account.as_deref()) {
+            Some(account) => format!("{} · {account}", u.provider.display_name()),
+            None => u.provider.display_name().into(),
+        }
     }
 
     /// Slash commands of an agent, with the skill library's: from its most recent chat that

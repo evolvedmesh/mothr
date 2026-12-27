@@ -35,6 +35,7 @@ pub fn limits_button(
     let mut any = false;
     let mut rings = h_flex().gap(sz(4.)).items_center();
     for u in s.usage.values() {
+        let several = account_label(&s.accounts, u.provider.agent(), u.account.as_deref());
         let Some(w) = u.windows.iter().max_by(|a, b| a.used_fraction.total_cmp(&b.used_fraction)) else { continue };
         any = true;
         let agent = u.provider.agent();
@@ -42,11 +43,15 @@ pub fn limits_button(
         worst = worst.max(level);
         let color = if level >= UsageLevel::Warn { level_color(level, cx) } else { agent_color(agent) };
         rings = rings.child(
-            ProgressCircle::new(SharedString::from(format!("ring-{}", agent.id())))
+            ProgressCircle::new(SharedString::from(format!("ring-{}-{}", agent.id(), u.account.as_deref().unwrap_or(MAIN_ACCOUNT))))
                 .value(w.used_fraction * 100.0)
                 .color(color)
                 .size(sz(20.))
-                .child(agent_logo(agent).size(sz(9.)).text_color(color)),
+                .child(match several.as_deref().and_then(|l| l.chars().next()) {
+                    // Two rings with one logo would say nothing: the account's initial tells them apart.
+                    Some(initial) => div().text_size(sz(9.)).font_weight(FontWeight::SEMIBOLD).text_color(color).child(initial.to_uppercase().to_string()).into_any_element(),
+                    None => agent_logo(agent).size(sz(9.)).text_color(color).into_any_element(),
+                }),
         );
     }
     let alert = worst >= UsageLevel::Warn;
@@ -136,7 +141,7 @@ pub fn panel(store: &Store, current: Option<&SessionMeta>, on_refresh: impl Fn(&
                 .gap_2()
                 .items_center()
                 .child(agent_avatar(u.provider.agent(), 20.))
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(u.provider.display_name()))
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(store.usage_name(u)))
                 .when_some(u.plan.clone(), |d, plan| {
                     d.child(
                         div()

@@ -106,6 +106,12 @@ impl DesignComposer {
         git.design_workspace(&format!("{}-{}", slug, chrono::Local::now().format("%m%d-%H%M%S")))
     }
 
+    /// The models of the workspace's account, which the design will run on.
+    fn known_models(&self, agent: AgentKind, cx: &App) -> Vec<ModelInfo> {
+        let store = self.store.read(cx);
+        store.known_models(agent, store.account_for_new(agent, None).as_deref())
+    }
+
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().trim().to_string();
         let Some(agent) = self.agent else {
@@ -125,7 +131,7 @@ impl DesignComposer {
         let settings = self.store.read(cx).hub.settings();
         let model = settings.preferred_model(agent);
         // Remembered reasoning / context only if the model offers them.
-        let (efforts, contexts) = crate::ui::options::settings_for(&self.store.read(cx).known_models(agent), model.as_deref());
+        let (efforts, contexts) = crate::ui::options::settings_for(&self.known_models(agent, cx), model.as_deref());
         let effort = settings.preferred_effort(agent).filter(|e| efforts.contains(e));
         let context = settings.preferred_context(agent).filter(|c| contexts.iter().any(|x| &x.id == c));
         let cmd = AppCommand::NewSession {
@@ -140,6 +146,7 @@ impl DesignComposer {
             workspace: None,
             extra_projects: vec![],
             worktree: None,
+            account: None,
         };
         if let Some(session) = self.store.update(cx, |s, cx| s.dispatch(cmd, window, cx)) {
             self.input.update(cx, |i, cx| i.set_value("", window, cx));

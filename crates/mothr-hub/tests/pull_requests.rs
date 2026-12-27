@@ -156,6 +156,7 @@ fn a_chat_goes_from_edits_to_a_merged_pull_request() {
             workspace: None,
             extra_projects: vec![],
             worktree: Some(WorktreeRequest::default()),
+            account: None,
         })
         .unwrap()
         .unwrap();

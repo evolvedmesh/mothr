@@ -91,6 +91,7 @@ data class DraftFields(
     val model: String?,
     val effort: String?,
     val context: String?,
+    val account: String?,
 )
 
 /** Where saving the open draft stands. */
@@ -1022,8 +1023,8 @@ class AppModel(private val scope: CoroutineScope) {
     }
 
     /** Reasoning levels and context sizes a new chat with [agentId] on [modelId] can pick. */
-    fun modelSettings(agentId: String, modelId: String?): ModelSettings =
-        client?.modelSettings(agentId, modelId) ?: ModelSettings(emptyList(), emptyList())
+    fun modelSettings(agentId: String, modelId: String?, accountId: String?): ModelSettings =
+        client?.modelSettings(agentId, modelId, accountId) ?: ModelSettings(emptyList(), emptyList())
 
     suspend fun searchProjects(q: String): List<ProjectView> {
         val c = client ?: return emptyList()
@@ -1140,7 +1141,7 @@ class AppModel(private val scope: CoroutineScope) {
             val c = computer.client
             try {
                 withContext(Dispatchers.IO) {
-                    c.saveDraft(id, fields.text, fields.agentId, fields.projectPath, fields.model, fields.effort, fields.context)
+                    c.saveDraft(id, fields.text, fields.agentId, fields.projectPath, fields.model, fields.effort, fields.context, fields.account)
                 }
                 // A newer edit may have been stored since; that one is still on its way.
                 if (readPending(computer, id) == fields) clearPending(computer, id)
@@ -1221,7 +1222,7 @@ class AppModel(private val scope: CoroutineScope) {
     private fun storePending(computer: Computer, id: String, f: DraftFields) {
         val base = pendingKey(computer.id, id)
         prefs.putString("$base.text", f.text)
-        listOf("agent" to f.agentId, "project" to f.projectPath, "model" to f.model, "effort" to f.effort, "context" to f.context)
+        listOf("agent" to f.agentId, "project" to f.projectPath, "model" to f.model, "effort" to f.effort, "context" to f.context, "account" to f.account)
             .forEach { (k, v) -> if (v != null) prefs.putString("$base.$k", v) else prefs.remove("$base.$k") }
         val ids = pendingIds(computer)
         if (id !in ids) prefs.putString(pendingKey(computer.id), (ids + id).joinToString(","))
@@ -1237,12 +1238,13 @@ class AppModel(private val scope: CoroutineScope) {
             prefs.getStringOrNull("$base.model"),
             prefs.getStringOrNull("$base.effort"),
             prefs.getStringOrNull("$base.context"),
+            prefs.getStringOrNull("$base.account"),
         )
     }
 
     private fun clearPending(computer: Computer, id: String) {
         val base = pendingKey(computer.id, id)
-        listOf("text", "agent", "project", "model", "effort", "context").forEach { prefs.remove("$base.$it") }
+        listOf("text", "agent", "project", "model", "effort", "context", "account").forEach { prefs.remove("$base.$it") }
         val ids = pendingIds(computer)
         if (id in ids) prefs.putString(pendingKey(computer.id), (ids - id).joinToString(","))
     }
@@ -1279,6 +1281,7 @@ class AppModel(private val scope: CoroutineScope) {
         prompt: String,
         design: Boolean,
         worktree: Boolean,
+        accountId: String?,
     ) {
         val computer = current ?: return
         if (creatingChat) return
@@ -1291,7 +1294,7 @@ class AppModel(private val scope: CoroutineScope) {
             try {
                 val id = try {
                     draftLock.withLock {
-                        withContext(Dispatchers.IO) { c.newChat(agentId, projectPath, modeId, modelId, effort, context, prompt, design, draft, worktree) }
+                        withContext(Dispatchers.IO) { c.newChat(agentId, projectPath, modeId, modelId, effort, context, prompt, design, draft, worktree, accountId) }
                     }
                 } finally {
                     creatingChat = false
