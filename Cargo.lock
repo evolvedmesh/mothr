@@ -5016,6 +5016,7 @@ dependencies = [
  "mothr-update",
  "notify",
  "parking_lot",
+ "regex",
  "semver",
  "serde",
  "serde_json",

@@ -204,7 +204,7 @@ fn a_desktop_works_with_a_hub_on_another_computer() {
     assert_eq!(snapshot.branch.as_deref(), Some("main"));
     assert_eq!(snapshot.commits.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["first"]);
     let message: String = hub
-        .post("/api/git", &serde_json::to_value(Call::Perform { repo: repo.clone(), action: mothr_git::Action::CreateBranch { name: "topic".into(), at: "HEAD".into(), checkout: false } }).unwrap())
+        .post("/api/git", &serde_json::to_value(Call::Perform { repo: repo.clone(), action: mothr_git::Action::CreateBranch { name: "topic".into(), at: "HEAD".into(), checkout: false, replace: false } }).unwrap())
         .expect("the action runs");
     let _ = message;
     let branches: Vec<String> = hub.post("/api/git", &serde_json::to_value(Call::LocalBranches { repo: repo.clone() }).unwrap()).unwrap();

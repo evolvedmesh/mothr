@@ -58,7 +58,7 @@ apps/desktop        mothr-app: GPUI desktop app, binary `mothr`
   src/repo.rs         reads repos and files by path on the hub's computer (direct when local)
   src/update.rs       in-app updates (Settings → Updates)
   src/ui/             views: workspace (shell), chat, sidebar, home, settings, changes, diff,
-                      terminal, skills, projects/, design/, tokens.rs + theme.rs (design system)
+                      terminal, skills, projects/, git_graph/, design/, tokens.rs + theme.rs (design system)
 apps/mobile         Kotlin Multiplatform + Compose phone app over mothr-client (see its README)
 crates/
   mothr-core        domain model: agents (AgentKind, capabilities), sessions (Entry,
@@ -74,7 +74,9 @@ crates/
                     (`start`, `status`, `pair`, `--listen`, `--service`), pair.rs (link + QR)
   mothr-projects    project discovery, fuzzy search (nucleo), pins/recents, repo browsing
   mothr-usage       account limits: Claude OAuth usage, Codex logs, Copilot quotas, Hermes
-  mothr-git         the git graph's git: history + lane layout, commit details and diffs, actions, a repo watcher;
+  mothr-git         the git graph's git: history, lane layout (lanes.rs, checked against recordings of
+                    VS Code's Git Graph in lanes_fixtures/), commit details and diffs, actions
+                    (actions.rs), a repo watcher;
                     a chat's checkout changes (changes.rs: what differs from the branch's base, patches clipped
                     to limits) and its working-tree watcher; committing (ship.rs);
                     worktree.rs: a git worktree per chat (create, `.worktreeinclude`, status, remove);

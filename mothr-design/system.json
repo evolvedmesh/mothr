@@ -26,7 +26,19 @@
       "codex": "#10A37F",
       "copilot": "#8B5CF6",
       "opencode": "#3B82F6",
-      "hermes": "#F59E0B"
+      "hermes": "#F59E0B",
+      "lane-1": "#4C9DFF",
+      "lane-2": "#F06BB8",
+      "lane-3": "#3DD68C",
+      "lane-4": "#F5A742",
+      "lane-5": "#A78BFA",
+      "lane-6": "#F2666B",
+      "lane-7": "#35CFE0",
+      "lane-8": "#D97BF0",
+      "lane-9": "#A6DB4F",
+      "lane-10": "#F0824A",
+      "lane-11": "#7387F8",
+      "lane-12": "#F2CF4A"
     },
     "typography": {
       "display": { "size": 34, "weight": 600, "line_height": 1.15, "family": "Geist" },

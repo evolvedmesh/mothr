@@ -339,6 +339,55 @@ impl Dock {
     }
 }
 
+/// What the git graph shows, and how. All of it is changed in the graph itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GitGraphSettings {
+    pub remotes: bool,
+    pub tags: bool,
+    pub stashes: bool,
+    /// Commits that only the reflog still knows.
+    pub reflogs: bool,
+    /// Leave out what merges brought in.
+    pub first_parent: bool,
+    pub show_date: bool,
+    pub show_author: bool,
+    pub show_hash: bool,
+    /// Column widths, once dragged.
+    pub graph_width: Option<f32>,
+    pub date_width: Option<f32>,
+    pub author_width: Option<f32>,
+    pub hash_width: Option<f32>,
+    /// Height of a commit's details.
+    pub details_height: f32,
+    /// Changed files as a flat list instead of a tree.
+    pub file_list: bool,
+    /// Check out a commit (a detached HEAD) without asking.
+    pub detach_without_asking: bool,
+}
+
+impl Default for GitGraphSettings {
+    fn default() -> Self {
+        Self {
+            remotes: true,
+            tags: true,
+            stashes: true,
+            reflogs: false,
+            first_parent: false,
+            show_date: true,
+            show_author: true,
+            show_hash: true,
+            graph_width: None,
+            date_width: None,
+            author_width: None,
+            hash_width: None,
+            details_height: 250.,
+            file_list: false,
+            detach_without_asking: false,
+        }
+    }
+}
+
 /// How Mothr looks and where things sit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -459,6 +508,8 @@ pub struct Settings {
     pub computers: Vec<crate::computers::SavedComputer>,
     /// Sharing this screen with your other computers, and viewing theirs.
     pub screen: crate::screen::ScreenSettings,
+    /// What the git graph shows, and how.
+    pub git_graph: GitGraphSettings,
 }
 
 impl Default for Settings {
@@ -507,6 +558,7 @@ impl Default for Settings {
             keep_chats_running: true,
             computers: vec![],
             screen: Default::default(),
+            git_graph: GitGraphSettings::default(),
         }
     }
 }

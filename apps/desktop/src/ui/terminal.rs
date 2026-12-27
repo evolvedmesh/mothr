@@ -189,6 +189,11 @@ impl TerminalView {
         window.focus(&self.focus, cx);
     }
 
+    /// Send `text` as if it was typed.
+    pub fn type_in(&self, text: String) {
+        self.terminal.write(text);
+    }
+
     fn term(&self) -> Option<SharedTerm> {
         self.terminal.term()
     }

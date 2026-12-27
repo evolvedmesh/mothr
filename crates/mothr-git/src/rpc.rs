@@ -35,6 +35,9 @@ pub enum Call {
     Snapshot { repo: PathBuf, filter: Filter },
     Fetch { repo: PathBuf },
     Details { repo: PathBuf, hash: String },
+    Tag { repo: PathBuf, name: String },
+    /// A text file as it was in a commit.
+    FileAt { repo: PathBuf, hash: String, path: String },
     Compare { repo: PathBuf, from: String, to: String },
     Uncommitted { repo: PathBuf },
     FilePatch { repo: PathBuf, of: PatchSpec, change: FileChange },
@@ -53,9 +56,15 @@ impl Call {
     pub fn run(self) -> anyhow::Result<serde_json::Value> {
         use serde_json::to_value as json;
         Ok(match self {
-            Call::Snapshot { repo, filter } => json(crate::snapshot(&repo, &filter)?)?,
+            Call::Snapshot { repo, filter } => {
+                let mut snap = crate::snapshot(&repo, &filter)?;
+                snap.rows = crate::rows::layout(&snap.commits);
+                json(snap)?
+            }
             Call::Fetch { repo } => json(crate::fetch(&repo)?)?,
             Call::Details { repo, hash } => json(crate::details(&repo, &hash)?)?,
+            Call::Tag { repo, name } => json(crate::tag_details(&repo, &name)?)?,
+            Call::FileAt { repo, hash, path } => json(crate::file_at(&repo, &hash, &path)?)?,
             Call::Compare { repo, from, to } => json(crate::compare(&repo, &from, &to)?)?,
             Call::Uncommitted { repo } => json(crate::uncommitted_files(&repo)?)?,
             Call::FilePatch { repo, of, change } => json(crate::file_patch(&repo, of.of(), &change)?)?,
@@ -80,7 +89,7 @@ mod tests {
 
     #[test]
     fn a_call_round_trips_as_json() {
-        let call = Call::Perform { repo: "/work/repo".into(), action: Action::CreateBranch { name: "x".into(), at: "abc123".into(), checkout: true } };
+        let call = Call::Perform { repo: "/work/repo".into(), action: Action::CreateBranch { name: "x".into(), at: "abc123".into(), checkout: true, replace: false } };
         let json = serde_json::to_string(&call).unwrap();
         assert!(json.contains(r#""op":"perform""#));
         assert_eq!(serde_json::from_str::<Call>(&json).unwrap(), call);

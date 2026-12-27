@@ -1,3 +1,4 @@
+use crate::rows::layout;
 use super::*;
 use std::process::Command;
 
@@ -107,8 +108,8 @@ fn a_real_repo_reads_back_with_its_graph() {
     assert!(snap.commits[0].refs.iter().any(|r| r.kind == RefKind::Tag && r.name == "v1"));
     assert!(snap.commits[0].refs.iter().any(|r| r.kind == RefKind::Head && r.name == "main"));
     assert!(snap.branches.contains(&"feature".to_string()));
-    assert_eq!(snap.rows.len(), 5);
-    assert!(snap.rows.iter().any(|r| r.cols >= 2), "the merge needs a second lane");
+    let ids: Vec<(&str, Vec<&str>)> = snap.commits.iter().map(|c| (c.hash.as_str(), c.parents.iter().map(String::as_str).collect())).collect();
+    assert_eq!(lanes::lanes(&ids).cols, 2, "the merge needs a second lane");
     assert_eq!(snap.uncommitted.files, 0);
     // One branch only.
     let only = snapshot(t.path(), &Filter { branch: Some("feature".into()), ..Default::default() }).unwrap();
@@ -155,12 +156,12 @@ fn uncommitted_changes_show_up() {
 fn actions_change_the_repo_and_refuse_bad_names() {
     let t = repo();
     let d = t.path();
-    perform(d, &Action::CreateBranch { name: "topic".into(), at: "feature".into(), checkout: true }).unwrap();
+    perform(d, &Action::CreateBranch { name: "topic".into(), at: "feature".into(), checkout: true, replace: false }).unwrap();
     assert_eq!(snapshot(d, &Filter::default()).unwrap().branch.as_deref(), Some("topic"));
     perform(d, &Action::Checkout("main".into())).unwrap();
     perform(d, &Action::RenameBranch { from: "topic".into(), to: "topic2".into() }).unwrap();
     perform(d, &Action::DeleteBranch { name: "topic2".into(), force: false, remote: None }).unwrap();
-    perform(d, &Action::CreateTag { name: "v2".into(), at: "main".into(), push: false }).unwrap();
+    perform(d, &Action::CreateTag { name: "v2".into(), at: "main".into(), push: false, message: None, replace: false }).unwrap();
     assert!(snapshot(d, &Filter::default()).unwrap().commits[0].refs.iter().any(|r| r.name == "v2"));
     perform(d, &Action::DeleteTag("v2".into())).unwrap();
     // Reset moves the branch; a hard reset is flagged as destructive.
@@ -173,7 +174,7 @@ fn actions_change_the_repo_and_refuse_bad_names() {
     for bad in ["--force", "-D", "a..b", "x y", "", "a^", "a:b"] {
         assert!(perform(d, &Action::Checkout(bad.into())).is_err(), "{bad}");
     }
-    assert!(perform(d, &Action::CherryPick { hash: "not-hex".into(), record_origin: false, mainline: None }).is_err());
+    assert!(perform(d, &Action::CherryPick { hash: "not-hex".into(), record_origin: false, mainline: None, no_commit: false }).is_err());
 }
 
 #[test]
@@ -244,13 +245,13 @@ fn merges_cherry_picks_and_archives() {
     commit(d, "x.txt", "x\n", "side work");
     let side = snapshot(d, &Filter { branch: Some("side".into()), ..Default::default() }).unwrap().commits[0].hash.clone();
     git_in(d, &["checkout", "main"]);
-    perform(d, &Action::CherryPick { hash: side.clone(), record_origin: true, mainline: None }).unwrap();
+    perform(d, &Action::CherryPick { hash: side.clone(), record_origin: true, mainline: None, no_commit: false }).unwrap();
     let head = details(d, &snapshot(d, &Filter::default()).unwrap().head.unwrap()).unwrap();
     assert!(head.message.contains("cherry picked from commit"), "{}", head.message);
     // The merge commit on main reverts against its first parent.
     let merge = snapshot(d, &Filter::default()).unwrap().commits.iter().find(|c| c.parents.len() == 2).unwrap().hash.clone();
     perform(d, &Action::Revert { hash: merge, mainline: Some(1) }).unwrap();
-    perform(d, &Action::Merge { target: "side".into(), no_ff: true }).unwrap();
+    perform(d, &Action::Merge { target: "side".into(), no_ff: true, squash: false, no_commit: false }).unwrap();
     assert_eq!(snapshot(d, &Filter::default()).unwrap().commits[0].parents.len(), 2);
     let zip = d.join("out.zip");
     perform(d, &Action::Archive { what: "main".into(), path: zip.clone() }).unwrap();
@@ -274,4 +275,152 @@ fn tracking_says_how_far_behind_a_branch_is() {
     assert_eq!(tracking(c, "main").unwrap().behind, 0);
     git_in(c, &["checkout", "-b", "local"]);
     assert_eq!(tracking(c, "local"), None);
+}
+
+#[test]
+fn stashes_hang_off_the_commit_they_were_made_on() {
+    let t = repo();
+    let d = t.path();
+    let head = snapshot(d, &Filter::default()).unwrap().head.unwrap();
+    std::fs::write(d.join("a.txt"), "one\nstashed\n").unwrap();
+    std::fs::write(d.join("new.txt"), "brand new\n").unwrap();
+    let act = |a: Action| {
+        // Committing (and stashing) needs someone to be.
+        git_in(d, &["config", "user.name", "Tester"]);
+        git_in(d, &["config", "user.email", "t@example.com"]);
+        perform(d, &a)
+    };
+    act(Action::StashPush { message: "later".into(), untracked: true }).unwrap();
+    let snap = snapshot(d, &Filter::default()).unwrap();
+    assert_eq!(snap.uncommitted.files, 0);
+    assert_eq!(snap.stashes.len(), 1);
+    let stash = snap.stashes[0].clone();
+    assert_eq!((stash.name.as_str(), &stash.base), ("stash@{0}", &head));
+    // One commit above its base, with that as its only parent.
+    assert_eq!((snap.commits[0].hash.as_str(), &snap.commits[0].parents), (stash.hash.as_str(), &vec![head.clone()]));
+    assert_eq!(snap.commits[0].subject, "On main: later");
+    assert_eq!(snap.commits.len(), 6);
+    // Its untracked files are among its changes.
+    let files = details(d, &stash.hash).unwrap().files;
+    assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["a.txt", "new.txt"]);
+    assert!(file_patch(d, PatchOf::Commit(&stash.hash), &files[1]).unwrap().contains("+brand new"));
+    // Not asked for (an older desktop, or switched off): not there.
+    assert_eq!(snapshot(d, &Filter { stashes: false, ..Default::default() }).unwrap().commits.len(), 5);
+    // A stash that isn't the one meant is left alone.
+    assert!(act(Action::StashDrop { name: "stash@{0}".into(), hash: head.clone() }).is_err());
+    act(Action::StashApply { name: stash.name.clone(), hash: stash.hash.clone(), index: false }).unwrap();
+    assert_eq!(snapshot(d, &Filter::default()).unwrap().uncommitted.files, 2);
+    act(Action::Reset { to: "HEAD".into(), mode: ResetMode::Hard }).unwrap();
+    act(Action::Clean { folders: true }).unwrap();
+    act(Action::StashPop { name: stash.name, hash: stash.hash, index: false }).unwrap();
+    let snap = snapshot(d, &Filter::default()).unwrap();
+    assert!(snap.stashes.is_empty() && snap.uncommitted.files == 2);
+    // What the working tree has against an older commit.
+    let root = snap.commits.last().unwrap().hash.clone();
+    assert!(compare(d, &root, WORKING_TREE).unwrap().iter().any(|f| f.path == "new.txt"));
+}
+
+#[test]
+fn a_merge_that_stops_can_be_given_up() {
+    let t = repo();
+    let d = t.path();
+    git_in(d, &["checkout", "-b", "other", "main"]);
+    commit(d, "a.txt", "other\n", "other");
+    git_in(d, &["checkout", "main"]);
+    commit(d, "a.txt", "mine\n", "mine");
+    let merge = |squash| Action::Merge { target: "other".into(), no_ff: true, squash, no_commit: false };
+    let said = perform(d, &merge(false)).unwrap_err().to_string();
+    assert!(said.contains("CONFLICT") && said.contains("a.txt"), "{said}");
+    assert_eq!(operation(d), Some(Operation { kind: OperationKind::Merge, conflicts: 1 }));
+    perform(d, &Action::Abort(OperationKind::Merge)).unwrap();
+    assert_eq!(operation(d), None);
+}
+
+#[test]
+fn changes_come_along_to_a_branch_that_would_overwrite_them() {
+    let t = repo();
+    let d = t.path();
+    git_in(d, &["config", "user.name", "Tester"]);
+    git_in(d, &["config", "user.email", "t@example.com"]);
+    git_in(d, &["checkout", "-b", "other", "main"]);
+    commit(d, "a.txt", "zero\none\n", "a line on top");
+    commit(d, "a.txt", "zero\none\ntwo\n\n\n\n\nend\n", "and more");
+    git_in(d, &["checkout", "main"]);
+    std::fs::write(d.join("b.txt"), "two\nmine\n").unwrap();
+    std::fs::write(d.join("new.txt"), "mine\n").unwrap();
+    perform(d, &Action::Carrying(Box::new(Action::Checkout("other".into())))).unwrap();
+    let snap = snapshot(d, &Filter::default()).unwrap();
+    assert_eq!((snap.branch.as_deref(), snap.uncommitted.files, snap.stashes.len()), (Some("other"), 2, 0));
+    // When the action fails, they are back too.
+    assert!(perform(d, &Action::Carrying(Box::new(Action::Checkout("nowhere".into())))).is_err());
+    let snap = snapshot(d, &Filter::default()).unwrap();
+    assert_eq!((snap.uncommitted.files, snap.stashes.len()), (2, 0));
+    assert_eq!(file_at(d, &snap.head.unwrap(), "b.txt").unwrap(), "two\n");
+}
+
+#[test]
+fn squashing_dropping_and_replacing() {
+    let t = repo();
+    let d = t.path();
+    git_in(d, &["config", "user.name", "Tester"]);
+    git_in(d, &["config", "user.email", "t@example.com"]);
+    git_in(d, &["checkout", "-b", "side", "main"]);
+    commit(d, "x.txt", "x\n", "side one");
+    commit(d, "y.txt", "y\n", "side two");
+    git_in(d, &["checkout", "main"]);
+    perform(d, &Action::Merge { target: "side".into(), no_ff: true, squash: true, no_commit: false }).unwrap();
+    let snap = snapshot(d, &Filter::default()).unwrap();
+    let head = snap.head.clone().unwrap();
+    let top = snap.commits.iter().find(|c| c.hash == head).unwrap();
+    assert_eq!((top.subject.as_str(), top.parents.len()), ("Merge branch 'side'", 1));
+    // Drop one from the middle; the one after it stays.
+    commit(d, "z.txt", "z\n", "after");
+    perform(d, &Action::Drop(head)).unwrap();
+    assert!(d.join("z.txt").exists() && !d.join("x.txt").exists());
+    // A branch that is there is only moved when asked.
+    let make = |replace| Action::CreateBranch { name: "side".into(), at: "main".into(), checkout: false, replace };
+    assert!(perform(d, &make(false)).is_err());
+    perform(d, &make(true)).unwrap();
+    // An annotated tag has details of its own.
+    perform(d, &Action::CreateTag { name: "v3".into(), at: "main".into(), push: false, message: Some("Third\n\nWith notes.".into()), replace: false }).unwrap();
+    let snap = snapshot(d, &Filter::default()).unwrap();
+    assert_eq!(snap.annotated, ["v3"]);
+    let tag = tag_details(d, "v3").unwrap();
+    assert_eq!((tag.message.as_str(), tag.tagger.as_str(), Some(&tag.commit)), ("Third\n\nWith notes.", "Tester", snap.head.as_ref()));
+}
+
+#[test]
+fn branches_say_where_they_stand_and_catch_up_without_a_checkout() {
+    let origin = repo();
+    let t = tempfile::tempdir().unwrap();
+    let clone = t.path().join("clone");
+    git_in(t.path(), &["clone", origin.path().to_str().unwrap(), clone.to_str().unwrap()]);
+    let c = clone.as_path();
+    commit(origin.path(), "n.txt", "n\n", "new on origin");
+    git_in(c, &["checkout", "-b", "work"]);
+    perform(c, &Action::Fetch).unwrap();
+    let main = snapshot(c, &Filter::default()).unwrap().local("main").cloned().unwrap();
+    assert_eq!((main.upstream.as_deref(), main.behind, main.ahead, main.gone), (Some("origin/main"), 1, 0, false));
+    perform(c, &Action::FetchInto { remote: "origin".into(), branch: "main".into(), local: "main".into(), force: false }).unwrap();
+    assert_eq!(snapshot(c, &Filter::default()).unwrap().local("main").unwrap().behind, 0);
+    // A remote branch as a local one with another name, tracking it.
+    perform(c, &Action::CheckoutRemote { name: "mine".into(), from: "origin/feature".into() }).unwrap();
+    let snap = snapshot(c, &Filter::default()).unwrap();
+    assert_eq!((snap.branch.as_deref(), snap.local("mine").and_then(|b| b.upstream.as_deref())), (Some("mine"), Some("origin/feature")));
+    // Without remote branches, their labels are gone too.
+    let local = snapshot(c, &Filter { remotes: false, ..Default::default() }).unwrap();
+    assert!(!local.commits.iter().any(|c| c.refs.iter().any(|r| r.kind == RefKind::Remote)));
+    assert_eq!(snap.remote_urls.len(), 1);
+}
+
+#[test]
+fn an_older_desktop_and_hub_still_understand_each_other() {
+    let old: Action = serde_json::from_str(r#"{"Merge":{"target":"side","no_ff":true}}"#).unwrap();
+    assert_eq!(old, Action::Merge { target: "side".into(), no_ff: true, squash: false, no_commit: false });
+    let old: Action = serde_json::from_str(r#"{"PushBranch":{"branch":"b","remote":"origin","force":false}}"#).unwrap();
+    assert_eq!(old, Action::PushBranch { branch: "b".into(), remote: "origin".into(), force: false, overwrite: false, set_upstream: true });
+    let old: Filter = serde_json::from_str(r#"{"branch":null,"remotes":true,"tags":true,"limit":300}"#).unwrap();
+    assert!(!old.stashes && old.branches.is_empty());
+    let snap: Snapshot = serde_json::from_str(r#"{"branch":"main","head":null,"commits":[],"rows":[],"branches":[],"remotes":[],"uncommitted":{"files":0},"more":false}"#).unwrap();
+    assert!(snap.locals.is_empty() && snap.operation.is_none());
 }

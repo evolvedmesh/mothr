@@ -462,6 +462,10 @@ impl ProjectBrowser {
             let (store, path) = (self.store.clone(), self.project.path.clone());
             self.graph = Some(cx.new(|cx| crate::ui::git_graph::GitGraph::new(store, path, false, window, cx)));
         }
+        match self.graph.as_ref().filter(|_| self.graph_open) {
+            Some(g) => g.update(cx, |g, cx| g.take_focus(window, cx)),
+            None => window.focus(&self.focus, cx),
+        }
         cx.notify();
     }
 

@@ -526,6 +526,19 @@ impl ChatView {
                     g.update(cx, |g, cx| g.set_full(full, cx));
                     cx.notify();
                 }
+                GitGraphEvent::OpenChanges => {
+                    this.set_changes_open(true, cx);
+                    // Whoever made them: that is what the graph's row counts.
+                    if let Some(c) = &this.changes {
+                        c.update(cx, |c, cx| c.set_all(true, cx));
+                    }
+                }
+                GitGraphEvent::RunInTerminal(command) => {
+                    this.set_terminal_open(true, window, cx);
+                    if let Some(t) = &this.terminal {
+                        t.update(cx, |t, _| t.type_in(format!("{command}\r")));
+                    }
+                }
             }));
             self.graph = Some(graph);
         }
