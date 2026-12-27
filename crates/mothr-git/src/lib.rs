@@ -6,15 +6,18 @@
 //! run with `--no-optional-locks`, so looking at a repo doesn't touch its index (and wake the
 //! watcher).
 
+mod actions;
 pub mod changes;
-mod graph;
+pub mod lanes;
 pub mod rpc;
+mod rows;
 mod run;
 pub mod ship;
 mod watch;
 pub mod worktree;
 
-pub use graph::{GraphRow, Lane, layout};
+pub use actions::{Action, Operation, OperationKind, ResetMode, operation, perform};
+pub use rows::GraphRow;
 pub use watch::{watch, watch_tree};
 
 use anyhow::{Context as _, Result, bail};
@@ -61,17 +64,28 @@ impl Commit {
 /// What to show.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Filter {
-    /// One branch, tag or remote branch; None = every branch.
+    /// One branch, tag or remote branch; None = every branch (or `branches`).
     pub branch: Option<String>,
+    /// These branches only; empty = every branch (or `branch`).
+    #[serde(default)]
+    pub branches: Vec<String>,
     pub remotes: bool,
     pub tags: bool,
+    #[serde(default)]
+    pub stashes: bool,
+    /// Commits that only the reflog still knows (after a reset or a deleted branch).
+    #[serde(default)]
+    pub reflogs: bool,
+    /// Leave out what merges brought in.
+    #[serde(default)]
+    pub first_parent: bool,
     /// At most this many commits.
     pub limit: usize,
 }
 
 impl Default for Filter {
     fn default() -> Self {
-        Self { branch: None, remotes: true, tags: true, limit: 300 }
+        Self { branch: None, branches: vec![], remotes: true, tags: true, stashes: true, reflogs: false, first_parent: false, limit: 300 }
     }
 }
 
@@ -86,7 +100,11 @@ pub struct Snapshot {
     /// The checked-out branch, None when detached.
     pub branch: Option<String>,
     pub head: Option<String>,
+    /// Newest first; stashes are in it too, right above what they were made from or older.
     pub commits: Vec<Commit>,
+    /// Lanes as desktops up to 0.6 draw them, filled in for a desktop on another computer only
+    /// ([`rpc`]). Newer ones lay out `commits` themselves, with [`lanes`].
+    #[serde(default)]
     pub rows: Vec<GraphRow>,
     /// Local and remote branches, for the branch filter.
     pub branches: Vec<String>,
@@ -94,6 +112,55 @@ pub struct Snapshot {
     pub uncommitted: Uncommitted,
     /// There are older commits than the ones loaded.
     pub more: bool,
+    #[serde(default)]
+    pub stashes: Vec<Stash>,
+    /// Every local branch, with where it stands against its upstream.
+    #[serde(default)]
+    pub locals: Vec<LocalBranch>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// The tags with a message and a tagger of their own.
+    #[serde(default)]
+    pub annotated: Vec<String>,
+    /// The remotes' addresses, by name.
+    #[serde(default)]
+    pub remote_urls: Vec<(String, String)>,
+    /// A merge, rebase or the like that stopped halfway.
+    #[serde(default)]
+    pub operation: Option<Operation>,
+}
+
+/// A stash, which is a commit in [`Snapshot::commits`] as well.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Stash {
+    /// `stash@{0}`.
+    pub name: String,
+    pub hash: String,
+    /// The commit it was made on.
+    pub base: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct LocalBranch {
+    pub name: String,
+    pub upstream: Option<String>,
+    /// Commits the upstream has that this branch doesn't, and the other way round.
+    pub behind: usize,
+    pub ahead: usize,
+    /// The upstream was deleted on the remote.
+    pub gone: bool,
+    /// The folder of another worktree that has it checked out.
+    pub worktree: Option<String>,
+}
+
+impl Snapshot {
+    pub fn local(&self, name: &str) -> Option<&LocalBranch> {
+        self.locals.iter().find(|b| b.name == name)
+    }
+
+    pub fn stash_of(&self, hash: &str) -> Option<&Stash> {
+        self.stashes.iter().find(|s| s.hash == hash)
+    }
 }
 
 /// Read the repo at `repo`.
@@ -104,37 +171,129 @@ pub fn snapshot(repo: &Path, filter: &Filter) -> Result<Snapshot> {
     let mut args: Vec<String> = ["log", "--date-order", "--decorate=full"].map(String::from).to_vec();
     args.push(format!("--format={}", ["%H", "%P", "%an", "%ae", "%at", "%D", "%s"].join("%x1f") + "%x1e"));
     args.push(format!("-n{}", filter.limit + 1));
-    match &filter.branch {
-        Some(b) => {
-            check_ref(b)?;
-            args.push(b.clone());
+    if filter.first_parent {
+        args.push("--first-parent".into());
+    }
+    let only: Vec<&String> = filter.branches.iter().chain(filter.branch.iter()).collect();
+    let mut stashes = if filter.stashes { stash_commits(repo) } else { vec![] };
+    if only.is_empty() {
+        args.push("--branches".into());
+        if filter.remotes {
+            args.push("--remotes".into());
         }
-        None => {
-            args.push("--branches".into());
-            if filter.remotes {
-                args.push("--remotes".into());
-            }
-            if filter.tags {
-                args.push("--tags".into());
-            }
-            if head.is_some() {
-                args.push("HEAD".into());
-            }
+        if filter.tags {
+            args.push("--tags".into());
+        }
+        if filter.reflogs {
+            args.push("--reflog".into());
+        }
+        if head.is_some() {
+            args.push("HEAD".into());
+        }
+        // A stash hangs off the commit it was made on, which may be on no branch any more.
+        args.extend(stashes.iter().map(|(s, _)| s.base.clone()));
+    } else {
+        for b in &only {
+            check_ref(b)?;
+            args.push(b.to_string());
         }
     }
+    args.push("--".into());
     // A repo with no commits has nothing to log.
-    let out = if head.is_none() && filter.branch.is_none() { String::new() } else { git(repo, &args.iter().map(String::as_str).collect::<Vec<_>>())? };
+    let out = if head.is_none() && only.is_empty() { String::new() } else { git(repo, &args.iter().map(String::as_str).collect::<Vec<_>>())? };
     let mut commits = parse_log(&out);
     let more = commits.len() > filter.limit;
     commits.truncate(filter.limit);
-    let rows = layout(&commits);
-    let branches: Vec<String> = git(repo, &["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes"])
-        .unwrap_or_default()
-        .lines()
-        .filter(|b| !b.ends_with("/HEAD") && !b.is_empty())
-        .map(str::to_string)
-        .collect();
-    Ok(Snapshot { branch, head, commits, rows, branches, remotes, uncommitted: uncommitted(repo), more })
+    for c in &mut commits {
+        c.refs.retain(|r| match r.kind {
+            RefKind::Remote => filter.remotes,
+            RefKind::Tag => filter.tags,
+            _ => true,
+        });
+    }
+    stashes.retain(|(s, _)| commits.iter().any(|c| c.hash == s.base));
+    insert_stashes(&mut commits, &stashes);
+    let refs = git(repo, &["for-each-ref", "--format=%(refname)%09%(objecttype)%09%(upstream:short)%09%(upstream:track)%09%(worktreepath)", "refs/heads", "refs/remotes", "refs/tags"]).unwrap_or_default();
+    let (mut branches, mut locals, mut tags, mut annotated) = (vec![], vec![], vec![], vec![]);
+    let here = git(repo, &["rev-parse", "--show-toplevel"]).unwrap_or_default().trim().to_string();
+    for line in refs.lines() {
+        let mut f = line.split('\t');
+        let (name, kind, upstream, track, tree) = (f.next().unwrap_or(""), f.next().unwrap_or(""), f.next().unwrap_or(""), f.next().unwrap_or(""), f.next().unwrap_or(""));
+        if let Some(b) = name.strip_prefix("refs/heads/") {
+            branches.push(b.to_string());
+            locals.push(LocalBranch {
+                name: b.to_string(),
+                upstream: Some(upstream.to_string()).filter(|u| !u.is_empty()),
+                behind: track_count(track, "behind "),
+                ahead: track_count(track, "ahead "),
+                gone: track == "[gone]",
+                worktree: Some(tree.to_string()).filter(|t| !t.is_empty() && *t != here),
+            });
+        } else if let Some(r) = name.strip_prefix("refs/remotes/").filter(|r| !r.ends_with("/HEAD")) {
+            branches.push(r.to_string());
+        } else if let Some(t) = name.strip_prefix("refs/tags/") {
+            tags.push(t.to_string());
+            if kind == "tag" {
+                annotated.push(t.to_string());
+            }
+        }
+    }
+    let remote_urls = remotes.iter().filter_map(|r| git(repo, &["remote", "get-url", r]).ok().map(|u| (r.clone(), u.trim().to_string()))).collect();
+    Ok(Snapshot {
+        branch,
+        head,
+        commits,
+        rows: vec![],
+        branches,
+        remotes,
+        uncommitted: uncommitted(repo),
+        more,
+        stashes: stashes.into_iter().map(|(s, _)| s).collect(),
+        locals,
+        tags,
+        annotated,
+        remote_urls,
+        operation: operation(repo),
+    })
+}
+
+/// The number after `what` in `[ahead 1, behind 2]`.
+fn track_count(track: &str, what: &str) -> usize {
+    track.split_once(what).map(|(_, n)| n.chars().take_while(char::is_ascii_digit).collect::<String>()).and_then(|n| n.parse().ok()).unwrap_or(0)
+}
+
+/// The stashes, newest first, each with the commit to show for it.
+fn stash_commits(repo: &Path) -> Vec<(Stash, Commit)> {
+    let format = format!("--format={}%x1e", ["%H", "%P", "%an", "%ae", "%at", "%gd", "%gs"].join("%x1f"));
+    let out = git(repo, &["stash", "list", &format]).unwrap_or_default();
+    out.split(RS)
+        .filter_map(|rec| {
+            let f: Vec<&str> = rec.trim_start_matches('\n').split(FS).collect();
+            let [hash, parents, author, email, time, name, subject] = f[..] else { return None };
+            // Its other parents are git's own: the index and the untracked files.
+            let base = parents.split_whitespace().next()?.to_string();
+            let commit = Commit {
+                hash: hash.into(),
+                parents: vec![base.clone()],
+                author: author.into(),
+                email: email.into(),
+                time: time.parse().unwrap_or(0),
+                refs: vec![],
+                subject: subject.trim_end().into(),
+            };
+            Some((Stash { name: name.into(), hash: hash.into(), base }, commit))
+        })
+        .collect()
+}
+
+/// Put each stash among the commits by its time, and always above the commit it was made on.
+fn insert_stashes(commits: &mut Vec<Commit>, stashes: &[(Stash, Commit)]) {
+    // Oldest first, so that of two at the same place the newer ends up on top.
+    for (s, c) in stashes.iter().rev() {
+        let Some(base) = commits.iter().position(|x| x.hash == s.base) else { continue };
+        let at = commits[..base].iter().position(|x| x.time <= c.time).unwrap_or(base);
+        commits.insert(at, c.clone());
+    }
 }
 
 /// Commits from `git log` output in the format `snapshot` asks for.
@@ -183,7 +342,7 @@ fn parse_refs(decor: &str) -> Vec<RefLabel> {
 }
 
 fn uncommitted(repo: &Path) -> Uncommitted {
-    let out = git(repo, &["status", "--porcelain=v1", "-unormal"]).unwrap_or_default();
+    let out = git(repo, &["status", "--porcelain=v1", "-uall"]).unwrap_or_default();
     Uncommitted { files: out.lines().filter(|l| !l.trim().is_empty()).count() }
 }
 
@@ -217,6 +376,8 @@ pub struct Details {
     pub email: String,
     pub time: i64,
     pub committer: String,
+    #[serde(default)]
+    pub committer_email: String,
     pub commit_time: i64,
     pub message: String,
     /// Against the first parent (the whole commit when it has none).
@@ -226,7 +387,7 @@ pub struct Details {
 /// A commit's message, people and changed files.
 pub fn details(repo: &Path, hash: &str) -> Result<Details> {
     check_hash(hash)?;
-    let fmt = ["%H", "%P", "%an", "%ae", "%at", "%cn", "%ct", "%B"].join("%x1f");
+    let fmt = ["%H", "%P", "%an", "%ae", "%at", "%cn", "%ce", "%ct", "%B"].join("%x1f");
     let out = git(repo, &["show", "-s", &format!("--format={fmt}"), hash])?;
     let mut f = out.split(FS);
     let h = f.next().unwrap_or(hash).trim().to_string();
@@ -235,18 +396,66 @@ pub fn details(repo: &Path, hash: &str) -> Result<Details> {
     let email = f.next().unwrap_or("").to_string();
     let time = f.next().unwrap_or("0").trim().parse().unwrap_or(0);
     let committer = f.next().unwrap_or("").to_string();
+    let committer_email = f.next().unwrap_or("").to_string();
     let commit_time = f.next().unwrap_or("0").trim().parse().unwrap_or(0);
     let message = f.next().unwrap_or("").trim().to_string();
-    let files = match parents.first() {
+    let mut files = match parents.first() {
         Some(p) => changed_files(repo, &[p.as_str(), hash])?,
         None => changed_files(repo, &["--root", hash])?,
     };
-    Ok(Details { hash: h, parents, author, email, time, committer, commit_time, message, files })
+    // A stash keeps the untracked files it took in a third parent.
+    if let Some(untracked) = parents.get(2).filter(|_| is_stash(repo, &h)) {
+        files.extend(changed_files(repo, &["--root", untracked])?);
+    }
+    Ok(Details { hash: h, parents, author, email, time, committer, committer_email, commit_time, message, files })
 }
 
-/// The files that differ between two commits.
+/// A text file as it was in a commit.
+pub fn file_at(repo: &Path, hash: &str, path: &str) -> Result<String> {
+    check_hash(hash)?;
+    let text = git(repo, &["show", &format!("{hash}:{path}")])?;
+    if text.contains('\0') {
+        bail!("{path} isn't a text file");
+    }
+    Ok(text)
+}
+
+fn is_stash(repo: &Path, hash: &str) -> bool {
+    git(repo, &["stash", "list", "--format=%H"]).is_ok_and(|l| l.lines().any(|h| h == hash))
+}
+
+/// An annotated tag's own details.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TagDetails {
+    pub name: String,
+    pub object: String,
+    pub commit: String,
+    pub tagger: String,
+    pub email: String,
+    pub time: i64,
+    pub message: String,
+}
+
+pub fn tag_details(repo: &Path, name: &str) -> Result<TagDetails> {
+    check_ref(name)?;
+    let format = ["%(objectname)", "%(*objectname)", "%(taggername)", "%(taggeremail:trim)", "%(taggerdate:unix)", "%(contents)"].join("%1f");
+    let out = git(repo, &["for-each-ref", &format!("--format={format}"), &format!("refs/tags/{name}")])?;
+    let f: Vec<&str> = out.splitn(6, FS).collect();
+    let [object, commit, tagger, email, time, message] = f[..] else { bail!("no tag {name}") };
+    Ok(TagDetails { name: name.into(), object: object.into(), commit: commit.into(), tagger: tagger.into(), email: email.into(), time: time.parse().unwrap_or(0), message: message.trim().into() })
+}
+
+/// Stands for the working tree where [`compare`] and [`PatchOf::Between`] take a commit.
+pub const WORKING_TREE: &str = "*";
+
+/// The files that differ between two commits, or a commit and the working tree.
 pub fn compare(repo: &Path, from: &str, to: &str) -> Result<Vec<FileChange>> {
     check_hash(from)?;
+    if to == WORKING_TREE {
+        let mut files = changed_files(repo, &[from])?;
+        files.extend(untracked_files(repo)?);
+        return Ok(files);
+    }
     check_hash(to)?;
     changed_files(repo, &[from, to])
 }
@@ -254,23 +463,23 @@ pub fn compare(repo: &Path, from: &str, to: &str) -> Result<Vec<FileChange>> {
 /// The files changed in the working tree and index against HEAD (untracked ones included).
 pub fn uncommitted_files(repo: &Path) -> Result<Vec<FileChange>> {
     let mut files = if git(repo, &["rev-parse", "--verify", "HEAD"]).is_ok() { changed_files(repo, &["HEAD"])? } else { vec![] };
-    let status = git(repo, &["status", "--porcelain=v1", "-unormal"])?;
-    for line in status.lines() {
-        if let Some(path) = line.strip_prefix("?? ") {
-            files.push(FileChange { path: path.trim().trim_matches('"').to_string(), old_path: None, status: FileStatus::Added, added: 0, removed: 0, binary: false });
-        }
-    }
+    files.extend(untracked_files(repo)?);
     Ok(files)
+}
+
+fn untracked_files(repo: &Path) -> Result<Vec<FileChange>> {
+    let out = git(repo, &["ls-files", "-z", "--others", "--exclude-standard", "--full-name", ":/"])?;
+    Ok(out.split('\0').filter(|p| !p.is_empty()).map(|p| FileChange { path: p.into(), old_path: None, status: FileStatus::Added, added: 0, removed: 0, binary: false }).collect())
 }
 
 fn changed_files(repo: &Path, range: &[&str]) -> Result<Vec<FileChange>> {
     let diff_tree = range.first() == Some(&"--root");
-    let mut stat = vec!["diff"];
-    let mut names = vec!["diff"];
+    let mut stat = vec!["-c", "core.quotePath=false", "diff"];
+    let mut names = stat.clone();
     if diff_tree {
         // The root commit: against the empty tree.
-        stat = vec!["diff-tree", "--root", "--no-commit-id", "-r"];
-        names = vec!["diff-tree", "--root", "--no-commit-id", "-r"];
+        stat = vec!["-c", "core.quotePath=false", "diff-tree", "--root", "--no-commit-id", "-r"];
+        names = stat.clone();
     }
     stat.extend(["-M", "--numstat"]);
     names.extend(["-M", "--name-status"]);
@@ -333,8 +542,11 @@ pub fn file_patch(repo: &Path, what: PatchOf<'_>, change: &FileChange) -> Result
         }
         PatchOf::Between(a, b) => {
             check_hash(a)?;
-            check_hash(b)?;
-            args.extend([a.to_string(), b.to_string()]);
+            args.push(a.to_string());
+            if b != WORKING_TREE {
+                check_hash(b)?;
+                args.push(b.to_string());
+            }
         }
         PatchOf::WorkingTree => args.push("HEAD".into()),
     }
@@ -344,205 +556,17 @@ pub fn file_patch(repo: &Path, what: PatchOf<'_>, change: &FileChange) -> Result
     }
     args.push(change.path.clone());
     let out = git(repo, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
-    if out.trim().is_empty() && change.status == FileStatus::Added && matches!(what, PatchOf::WorkingTree) {
+    if out.trim().is_empty() && let PatchOf::Commit(h) = what && let Ok(untracked) = git(repo, &["rev-parse", "--verify", "--quiet", &format!("{h}^3")]) {
+        // An untracked file of a stash.
+        return git(repo, &["diff-tree", "--root", "--no-commit-id", "-p", untracked.trim(), "--", &change.path]);
+    }
+    if out.trim().is_empty() && change.status == FileStatus::Added && matches!(what, PatchOf::WorkingTree | PatchOf::Between(_, WORKING_TREE)) {
         // Untracked: the whole file is new.
         let text = std::fs::read_to_string(repo.join(&change.path)).unwrap_or_default();
         let body: String = text.lines().map(|l| format!("+{l}\n")).collect();
         return Ok(format!("--- /dev/null\n+++ b/{}\n@@ -0,0 +1,{} @@\n{body}", change.path, text.lines().count()));
     }
     Ok(out)
-}
-
-// ------------------------------------------------------------------------------- actions
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum ResetMode {
-    Soft,
-    Mixed,
-    Hard,
-}
-
-/// What the commit, branch and tag menus do.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum Action {
-    /// A branch, a tag or a commit (detached HEAD). A remote branch's short name checks out a
-    /// local branch tracking it.
-    Checkout(String),
-    CreateBranch { name: String, at: String, checkout: bool },
-    RenameBranch { from: String, to: String },
-    /// Delete a local branch (`force`: even with commits that aren't merged), and its branch on
-    /// `remote` too when given.
-    DeleteBranch { name: String, force: bool, remote: Option<String> },
-    DeleteRemoteBranch { remote: String, name: String },
-    /// Merge this branch or commit into the checked-out branch (`no_ff`: always a merge commit).
-    Merge { target: String, no_ff: bool },
-    /// Rebase the checked-out branch onto this.
-    Rebase(String),
-    /// `mainline` picks the parent to diff a merge commit against.
-    CherryPick { hash: String, record_origin: bool, mainline: Option<u8> },
-    Revert { hash: String, mainline: Option<u8> },
-    /// Move the checked-out branch to this commit.
-    Reset { to: String, mode: ResetMode },
-    CreateTag { name: String, at: String, push: bool },
-    DeleteTag(String),
-    PushTag { name: String, remote: String },
-    Fetch,
-    Pull,
-    /// Pull a remote's branch into the checked-out branch.
-    PullInto { remote: String, branch: String },
-    /// Push a branch (setting its upstream); `force` uses `--force-with-lease`.
-    PushBranch { branch: String, remote: String, force: bool },
-    /// A zip of the tree at this ref.
-    Archive { what: String, path: std::path::PathBuf },
-    /// Delete these local branches (the clean-up).
-    DeleteBranches(Vec<String>),
-}
-
-impl Action {
-    /// Whether it can lose work or rewrite history (the UI shows it in red and asks).
-    pub fn destructive(&self) -> bool {
-        matches!(
-            self,
-            Action::DeleteBranch { .. }
-                | Action::DeleteRemoteBranch { .. }
-                | Action::Reset { mode: ResetMode::Hard, .. }
-                | Action::Rebase(_)
-                | Action::PushBranch { force: true, .. }
-                | Action::DeleteTag(_)
-                | Action::DeleteBranches(_)
-        )
-    }
-}
-
-/// Do `action` in `repo`; the message is git's own output.
-pub fn perform(repo: &Path, action: &Action) -> Result<String> {
-    let run = |args: Vec<String>| run::git_write(repo, &args.iter().map(String::as_str).collect::<Vec<_>>());
-    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<String>>();
-    match action {
-        Action::Checkout(t) => {
-            check_ref(t)?;
-            run(s(&["checkout", t]))
-        }
-        Action::CreateBranch { name, at, checkout } => {
-            check_ref(name)?;
-            check_ref(at)?;
-            if *checkout { run(s(&["checkout", "-b", name, at])) } else { run(s(&["branch", name, at])) }
-        }
-        Action::RenameBranch { from, to } => {
-            check_ref(from)?;
-            check_ref(to)?;
-            run(s(&["branch", "-m", from, to]))
-        }
-        Action::DeleteBranch { name, force, remote } => {
-            check_ref(name)?;
-            let out = run(s(&["branch", if *force { "-D" } else { "-d" }, name]))?;
-            match remote {
-                Some(r) => {
-                    check_ref(r)?;
-                    let more = run(s(&["push", r, "--delete", name]))?;
-                    Ok(format!("{out} · {more}"))
-                }
-                None => Ok(out),
-            }
-        }
-        Action::DeleteRemoteBranch { remote, name } => {
-            check_ref(remote)?;
-            check_ref(name)?;
-            run(s(&["push", remote, "--delete", name]))
-        }
-        Action::Merge { target, no_ff } => {
-            check_ref(target)?;
-            let mut a = s(&["merge", "--no-edit"]);
-            if *no_ff {
-                a.push("--no-ff".into());
-            }
-            a.push(target.clone());
-            run(a)
-        }
-        Action::Rebase(t) => {
-            check_ref(t)?;
-            run(s(&["rebase", t]))
-        }
-        Action::CherryPick { hash, record_origin, mainline } => {
-            check_hash(hash)?;
-            let mut a = s(&["cherry-pick"]);
-            if *record_origin {
-                a.push("-x".into());
-            }
-            if let Some(m) = mainline {
-                a.extend(["-m".into(), m.to_string()]);
-            }
-            a.push(hash.clone());
-            run(a)
-        }
-        Action::Revert { hash, mainline } => {
-            check_hash(hash)?;
-            let mut a = s(&["revert", "--no-edit"]);
-            if let Some(m) = mainline {
-                a.extend(["-m".into(), m.to_string()]);
-            }
-            a.push(hash.clone());
-            run(a)
-        }
-        Action::Reset { to, mode } => {
-            check_ref(to)?;
-            run(s(&["reset", match mode { ResetMode::Soft => "--soft", ResetMode::Mixed => "--mixed", ResetMode::Hard => "--hard" }, to]))
-        }
-        Action::CreateTag { name, at, push } => {
-            check_ref(name)?;
-            check_ref(at)?;
-            let out = run(s(&["tag", name, at]))?;
-            if *push {
-                run(s(&["push", "origin", &format!("refs/tags/{name}")]))?;
-                return Ok(format!("Tagged {name} and pushed it"));
-            }
-            Ok(out)
-        }
-        Action::DeleteTag(t) => {
-            check_ref(t)?;
-            run(s(&["tag", "-d", t]))
-        }
-        Action::PushTag { name, remote } => {
-            check_ref(name)?;
-            check_ref(remote)?;
-            run(s(&["push", remote, &format!("refs/tags/{name}")]))
-        }
-        Action::Fetch => fetch(repo),
-        Action::Pull => run(s(&["pull", "--ff-only"])),
-        Action::PullInto { remote, branch } => {
-            check_ref(remote)?;
-            check_ref(branch)?;
-            run(s(&["pull", "--no-rebase", "--no-edit", remote, branch]))
-        }
-        Action::PushBranch { branch, remote, force } => {
-            check_ref(branch)?;
-            check_ref(remote)?;
-            let mut a = s(&["push", "--set-upstream"]);
-            if *force {
-                a.push("--force-with-lease".into());
-            }
-            a.extend([remote.clone(), branch.clone()]);
-            run(a)
-        }
-        Action::Archive { what, path } => {
-            check_ref(what)?;
-            let path = path.to_string_lossy().into_owned();
-            run(s(&["archive", "--format=zip", "-o", &path, what]))?;
-            Ok(format!("Saved {path}"))
-        }
-        Action::DeleteBranches(names) => {
-            if names.is_empty() {
-                bail!("no branches to delete");
-            }
-            for n in names {
-                check_ref(n)?;
-            }
-            let mut a = s(&["branch", "-D"]);
-            a.extend(names.iter().cloned());
-            run(a)?;
-            Ok(format!("Deleted {} branch{}", names.len(), if names.len() == 1 { "" } else { "es" }))
-        }
-    }
 }
 
 /// A local branch the clean-up can delete.

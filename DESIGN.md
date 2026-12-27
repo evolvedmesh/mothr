@@ -53,6 +53,7 @@ Mothr's design system lives in three places that stay in step:
 | `success` | `#3DD68C` | `#14A363` | Ready, allowed, completed, "+" diff lines |
 | `warning` | `#F5B544` | `#C7860A` | Needs you, permission cards, limits ≥ 75% |
 | `danger` | `#F2555A` | `#DC3B40` | Errors, deny, limits ≥ 90%, Allow-all mode |
+| `lanes` | 12 colors, `#4C9DFF` first | 12 colors, `#2275DB` first | Git graph only: a line, its dots and the labels on it |
 
 The thresholds for limit meters are: green below 75%, amber from 75%, red from 90%, and
 exhausted at 100%.

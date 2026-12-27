@@ -55,6 +55,10 @@ impl MenuHost {
         cx.notify();
     }
 
+    pub fn is_open(&self) -> bool {
+        self.0.borrow().is_some()
+    }
+
     /// The open menu, to add anywhere in the view's tree: it draws above everything.
     pub fn element(&self, window: &Window) -> Option<AnyElement> {
         let open = self.0.borrow();

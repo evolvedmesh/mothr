@@ -201,7 +201,7 @@ impl ChangesPanel {
         cx.notify();
     }
 
-    fn set_all(&mut self, all: bool, cx: &mut Context<Self>) {
+    pub fn set_all(&mut self, all: bool, cx: &mut Context<Self>) {
         if self.all == all {
             return;
         }

@@ -72,6 +72,16 @@ pub fn git_write(repo: &Path, args: &[&str]) -> Result<String> {
     if ok { Ok(format!("{}{}", out.trim(), err.trim()).trim().to_string()) } else { bail!("{}", first_line(&err, &out)) }
 }
 
+/// [`git_write`] for an action someone asked for: when it fails, all git said, line by line.
+pub fn git_act(repo: &Path, args: &[&str]) -> Result<String> {
+    let mut cmd = command(repo, args, true);
+    // Merge commits and a continued rebase keep the message they have.
+    cmd.env("GIT_EDITOR", "true").env("GIT_SEQUENCE_EDITOR", "true");
+    let (ok, out, err) = run(cmd, WRITE_TIMEOUT)?;
+    let said = [out.trim(), err.trim()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
+    if ok { Ok(said) } else { bail!("{}", if said.is_empty() { "git failed without saying why" } else { &said }) }
+}
+
 fn first_line(err: &str, out: &str) -> String {
     let text = if err.trim().is_empty() { out } else { err };
     let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();

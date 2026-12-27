@@ -44,5 +44,6 @@ pub fn init(cx: &mut gpui_kit::App) {
     picker::init(cx);
     resume::init(cx);
     split::init(cx);
+    git_graph::init(cx);
     projects::init(cx);
 }

@@ -9,7 +9,7 @@ use anyhow::Context as _;
 use gpui_kit::AppContext as _;
 use mothr_client::local::{Frame, HubClient};
 use mothr_git::rpc::{Call, PatchSpec};
-use mothr_git::{Action, Details, FileChange, Filter, PatchOf, Snapshot, Stale, Tracking};
+use mothr_git::{Action, Details, FileChange, Filter, PatchOf, Snapshot, Stale};
 use mothr_projects::git::Head;
 use parking_lot::Mutex;
 use serde::de::DeserializeOwned;
@@ -59,6 +59,21 @@ impl Repo {
         self.call(Call::Details { repo: repo.into(), hash: hash.into() })
     }
 
+    pub fn tag_details(&self, repo: &Path, name: &str) -> anyhow::Result<mothr_git::TagDetails> {
+        if !self.is_remote() {
+            return mothr_git::tag_details(repo, name);
+        }
+        self.call(Call::Tag { repo: repo.into(), name: name.into() })
+    }
+
+    /// A text file as it was in a commit.
+    pub fn file_at(&self, repo: &Path, hash: &str, path: &str) -> anyhow::Result<String> {
+        if !self.is_remote() {
+            return mothr_git::file_at(repo, hash, path);
+        }
+        self.call(Call::FileAt { repo: repo.into(), hash: hash.into(), path: path.into() })
+    }
+
     pub fn compare(&self, repo: &Path, from: &str, to: &str) -> anyhow::Result<Vec<FileChange>> {
         if !self.is_remote() {
             return mothr_git::compare(repo, from, to);
@@ -92,25 +107,11 @@ impl Repo {
         self.call(Call::Perform { repo: repo.into(), action: action.clone() })
     }
 
-    pub fn unmerged_count(&self, repo: &Path, branch: &str) -> anyhow::Result<usize> {
-        if !self.is_remote() {
-            return mothr_git::unmerged_count(repo, branch);
-        }
-        self.call(Call::UnmergedCount { repo: repo.into(), branch: branch.into() })
-    }
-
     pub fn cleanup_candidates(&self, repo: &Path) -> anyhow::Result<Vec<Stale>> {
         if !self.is_remote() {
             return mothr_git::cleanup_candidates(repo);
         }
         self.call(Call::Cleanup { repo: repo.into() })
-    }
-
-    pub fn tracking(&self, repo: &Path, branch: &str) -> Option<Tracking> {
-        if !self.is_remote() {
-            return mothr_git::tracking(repo, branch);
-        }
-        self.call(Call::Tracking { repo: repo.into(), branch: branch.into() }).ok().flatten()
     }
 
     /// What the repo has checked out.

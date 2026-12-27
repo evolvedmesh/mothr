@@ -348,32 +348,42 @@ background so they're ready to install.
   it empty to never ask). A repo with none of them is left alone. If git won't switch (changes
   in the way) the reason is shown and nothing is touched. Settings → Repos → "Check the branch before a
   chat" turns it off. It looks at the primary repo of chats started from the desktop.
-- **Git graph.** A repo's history as lanes and commits, like VS Code's Git Graph. A chat's
+- **Git graph.** A repo's history as lanes and commits, laid out like VS Code's Git Graph: the
+  same lanes and colors, the same menus in the same order, the same double-clicks. A chat's
   header has a git graph button (repos only) that opens it beside the chat, with a button to
-  take the whole area; the Repos page has one too. Each row shows the branch, tag and remote
-  labels, the message, date, author and hash; a merge is a hollow node and the checked-out
-  commit has a ring, with the uncommitted changes on top. Click a commit for its message, people
-  and changed files, and a file for its diff; Shift-click a second commit to compare the two.
+  take the whole area; the Repos page has one too.
+  - *Labels.* A local branch and its copies on the remotes at the same commit are one label
+    (`main | origin`); each part has its own menu. A branch that isn't level with its remote
+    shows how many commits it is behind and ahead. Tags and stashes have labels too, and the
+    checked-out commit a ring, with the uncommitted changes on top.
+  - *Details.* Click a commit to open its message, people and changed files right below its row
+    (drag the lower edge to resize), and a file for its diff. Ctrl- or Shift-click another
+    commit, or the uncommitted changes, to compare the two. Rest the pointer on a dot to see
+    which branches, tags and stashes have that commit.
+  - *Checking out.* Double-click a branch. One that is behind its remote branch (as of the last
+    fetch) asks whether to check out and pull, or only check out; a remote branch asks for the
+    local name, or what to do with the local branch there is.
+  - *Menus.* Right-click a commit, branch, remote branch, tag, stash, the uncommitted changes or
+    the column headers. Whatever changes something asks first where Git Graph does, with the same
+    options (no fast-forward, squash, force with lease, interactive rebase in the chat's
+    terminal, …). When git refuses, its own words are shown, with the way on where there is one:
+    stash, do it and put the changes back; pull, then push; delete anyway. A merge, rebase,
+    cherry pick or revert that stopped on conflicts shows a bar with Continue and Abort.
+  - *Finding and filtering.* `Ctrl+F` finds by subject, author, hash, date or label (case and
+    regular expressions as options); the Branches dropdown shows some branches or just one; the
+    ⋯ menu has tags, stashes, commits only in the reflog, first parents only, the remotes and
+    **Clean up**, which offers to delete merged branches and those whose remote branch is gone,
+    the ones with commits of their own left unticked.
+  - *Keys.* With a commit open, `Up`/`Down` step through the rows and `Ctrl+Up`/`Ctrl+Down`
+    follow the branch; `Ctrl+H` goes to what is checked out, `Ctrl+S` to the next stash,
+    `Ctrl+R` reloads, `Esc` closes.
+
   **Drag a commit into a chat's message box** (or the new-chat box) to reference it: it shows as
   a commit card (hash, subject, repo, date) you can remove, and is sent as a short "Commits
   referenced" list with full hashes the agent can `git show`; the sent message shows the cards
-  again. **Double-click a branch label to switch to it** (a remote branch checks out a local branch
-  tracking it); if the branch is behind its remote branch (as of the last fetch), it asks
-  whether to pull, or to pull and merge when both sides have new commits. Right-click a commit or a label for Git Graph's menus: on a commit Add Tag,
-  Create Branch, Checkout, Cherry Pick, Revert, Merge into current branch, Rebase current branch
-  on this Commit, Reset current branch to this Commit (soft, mixed, hard) and copying its hash or
-  subject; on a branch Checkout, Rename, Delete (warns when it has unmerged commits, and can
-  delete it on the remote too), Merge into current branch, Rebase current branch on it, Push
-  (or force-push with lease), Create Archive, Select/Unselect in the branches dropdown and Copy
-  Branch Name; remote branches add Delete Remote Branch and Pull into current branch, tags Delete
-  and Push. The "…" items ask first, under the toolbar. **Fetch** runs `git fetch --all --prune`;
-  **Clean up** offers to delete merged branches that never had an upstream and branches whose
-  remote branch is gone, and lists the ones with unmerged commits separately, deleting them only
-  with a second, explicit choice. Branches that still track a live remote branch, the checked-out
-  one and the remote's default are never offered. Filter by branch, hide remote branches and
-  tags, and search by message, author, hash or label (Enter steps through the matches). It
-  fetches when it opens, and fetches are held to one per 30 s per repo; it reloads by itself when
-  the repo changes (commits, checkouts, fetches, edits). Desktop only.
+  again. **Fetch** runs `git fetch --all --prune`; the graph fetches when it opens, and fetches
+  are held to one per 30 s per repo. It reloads by itself when the repo changes (commits,
+  checkouts, fetches, edits). Desktop only.
 - **Chats side by side.** Drag a chat from the sidebar onto the main area (or right-click →
   Open beside, or `Ctrl+\` and pick one) to open it in a pane next to the one you're in, as
   many as you like (the area scrolls sideways when they get narrow). Each pane is a full chat
