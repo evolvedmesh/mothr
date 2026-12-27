@@ -3,31 +3,37 @@ name = "mothr-client"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Remote client for a running Mothr desktop, shared with the mobile app through UniFFI."
-
-[lib]
-crate-type = ["lib", "cdylib", "staticlib"]
-name = "mothr_client"
+description = "Client for a running Mothr hub: the phone and web app's connection, and the desktop's."
 
 [dependencies]
 mothr-core.workspace = true
-mothr-update.workspace = true
-anyhow.workspace = true
-uniffi = "=0.29.4"
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true }
 futures.workspace = true
+async-channel.workspace = true
 chrono.workspace = true
 uuid.workspace = true
 parking_lot.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+# In a browser it is `fetch`.
 reqwest.workspace = true
+web-time = "1"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+mothr-update.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-similar.workspace = true
 semver = "1"
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+uuid = { workspace = true, features = ["js"] }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["BinaryType", "CloseEvent", "Event", "Location", "MessageEvent", "WebSocket", "Window"] }
 
 [dev-dependencies]
 mothr-remote.workspace = true

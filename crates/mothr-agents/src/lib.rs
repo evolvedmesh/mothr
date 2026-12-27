@@ -6,6 +6,7 @@
 //!   rate limits, permission modes and Remote Control).
 //! - [`acp`]: the Agent Client Protocol (Copilot, Codex via codex-acp, OpenCode, Hermes).
 
+pub mod accounts;
 pub mod acp;
 mod ask_mcp;
 pub mod claude;
@@ -57,6 +58,15 @@ pub struct SessionSpec {
     pub artifacts: bool,
     /// A chat that isn't tied to a project: deliverables go in Mothr's own folder.
     pub general: bool,
+    /// The account made in Mothr to run on; None = the agent's own login.
+    pub account: Option<AccountRef>,
+}
+
+/// An account of an agent and the folder with its login.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AccountRef {
+    pub id: mothr_core::AccountId,
+    pub dir: PathBuf,
 }
 
 /// Output of a driver.

@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Something in Mothr (desktop, phone app or web client) doesn't work as it should
+about: Something in Mothr (desktop, phone app or web app) doesn't work as it should
 title: ''
 labels: bug
 assignees: ''
@@ -21,7 +21,7 @@ What you expected to happen instead.
 **Where it happens**
 - [ ] Desktop app
 - [ ] Phone app (Android / iOS)
-- [ ] Web client (remote, in a browser)
+- [ ] Web app (remote, in a browser)
 
 **Agent**
 - Agent: [e.g. Claude Code, Codex, Copilot, OpenCode, Hermes]

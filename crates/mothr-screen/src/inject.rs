@@ -1,8 +1,8 @@
 //! The viewer's mouse and keyboard, played on the host.
 //!
 //! - Windows, macOS, X11: enigo (SendInput, CGEvent, XTest).
-//! - wlroots compositors: Mothr's own virtual pointer on the streamed output ([`crate::wlr`]),
-//!   enigo's virtual keyboard.
+//! - wlroots compositors: Mothr's own virtual pointer on the streamed output ([`crate::wlr`])
+//!   and virtual keyboard ([`crate::wlkeys`]).
 //! - GNOME, KDE: the portal session that also gives the picture ([`crate::portal`]).
 
 use crate::capture::Area;
@@ -20,7 +20,7 @@ pub struct Injector {
 enum Way {
     Enigo(Box<Enigo>),
     #[cfg(target_os = "linux")]
-    Wlr { pointer: Box<crate::wlr::Pointer>, keyboard: Option<Box<Enigo>> },
+    Wlr { pointer: Box<crate::wlr::Pointer>, keyboard: Option<Box<crate::wlkeys::Keyboard>> },
     #[cfg(target_os = "linux")]
     Portal(std::sync::Arc<crate::portal::Session>),
 }
@@ -39,13 +39,22 @@ impl Injector {
     #[cfg(target_os = "linux")]
     pub fn wlroots(display: Option<&str>, area: Area) -> anyhow::Result<Self> {
         let pointer = Box::new(crate::wlr::Pointer::open(display)?);
-        let keyboard = enigo().map_err(|e| tracing::warn!("screen: no keyboard: {e:#}")).ok();
+        let keyboard = crate::wlkeys::Keyboard::open().map_err(|e| tracing::warn!("screen: no keyboard: {e:#}")).ok().map(Box::new);
         Ok(Self { way: Way::Wlr { pointer, keyboard }, area, keys: vec![], buttons: vec![] })
     }
 
     #[cfg(target_os = "linux")]
     pub fn portal(session: std::sync::Arc<crate::portal::Session>, area: Area) -> Self {
         Self { way: Way::Portal(session), area, keys: vec![], buttons: vec![] }
+    }
+
+    /// What it can't play, in words for the viewer.
+    pub fn problem(&self) -> Option<String> {
+        match &self.way {
+            #[cfg(target_os = "linux")]
+            Way::Wlr { keyboard: None, .. } => Some("Its desktop takes the mouse but no keyboard from other programs.".into()),
+            _ => None,
+        }
     }
 
     pub fn play(&mut self, input: &Input) -> anyhow::Result<()> {
@@ -87,7 +96,10 @@ impl Injector {
                 Input::Move { x, y } => pointer.move_to(*x, *y),
                 Input::Button { button, down } => pointer.button(linux_button(*button), *down),
                 Input::Scroll { dx, dy } => pointer.scroll(*dx, *dy),
-                Input::Key { .. } => keyboard.as_mut().map_or(Ok(()), |k| enigo_play(k, area, input)),
+                Input::Key { code, down } => match (keyboard, crate::keys::evdev(code)) {
+                    (Some(k), Some(key)) => k.key(key, *down),
+                    _ => Ok(()),
+                },
             },
             #[cfg(target_os = "linux")]
             Way::Portal(s) => match input {

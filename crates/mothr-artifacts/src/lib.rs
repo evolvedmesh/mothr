@@ -1,15 +1,22 @@
 //! What an agent made, read and exported: Markdown documents, slide decks (Markdown with `---`
 //! between slides, see [`slides`]) and web pages, as PDF, Word, PowerPoint, HTML or the source.
 
+#[cfg(feature = "export")]
 pub mod chromium;
+#[cfg(feature = "export")]
 mod docx;
+#[cfg(feature = "export")]
 mod html;
 pub mod md;
+#[cfg(feature = "export")]
 mod pdf;
+#[cfg(feature = "export")]
 mod pptx;
 pub mod slides;
+#[cfg(feature = "export")]
 mod zipfile;
 
+#[cfg(feature = "export")]
 use anyhow::Context as _;
 use mothr_core::ArtifactKind;
 use std::path::Path;
@@ -29,6 +36,7 @@ pub fn is_missing(e: &anyhow::Error) -> bool {
 }
 
 /// Why `format` can't be made right now, if it can't (PDF of a web page needs a browser).
+#[cfg(feature = "export")]
 pub fn unavailable(kind: ArtifactKind, format: Format) -> Option<&'static str> {
     (kind == ArtifactKind::Html && format == Format::Pdf && chromium::find().is_none()).then_some("Needs Chromium, Chrome or Edge installed")
 }
@@ -44,6 +52,7 @@ pub fn file_name(title: &str, format: Format, source: &Path) -> String {
 }
 
 /// `source` exported as `format`. `base` is the folder its relative pictures are looked up in.
+#[cfg(feature = "export")]
 pub fn export(kind: ArtifactKind, source: &Path, base: &Path, title: &str, format: Format) -> anyhow::Result<Vec<u8>> {
     if format == Format::Source {
         return std::fs::read(source).with_context(|| format!("Couldn't read {}", source.display()));
@@ -64,7 +73,7 @@ pub fn export(kind: ArtifactKind, source: &Path, base: &Path, title: &str, forma
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "export"))]
 mod tests {
     use super::*;
 

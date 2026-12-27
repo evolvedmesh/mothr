@@ -214,6 +214,12 @@ impl WorkspacesPage {
         if working > 0 {
             summary.push_str(&format!(" · {working} working"));
         }
+        // Which account its new chats run on, once there are several to choose from.
+        let accounts: Vec<AgentAccount> = AgentKind::ALL.into_iter().flat_map(|k| account_choices(&store.accounts, k)).cloned().collect();
+        let account = accounts.iter().find(|a| w.account.as_deref() == Some(a.id.as_str())).or(accounts.first()).cloned();
+        if let Some(a) = &account {
+            summary.push_str(&format!(" · {}", a.label()));
+        }
         let id = w.id;
         let weak = cx.entity().downgrade();
         let editing = self.editing.as_ref().filter(|(e, _)| *e == id).map(|(_, i)| i.clone());
@@ -298,7 +304,7 @@ impl WorkspacesPage {
             .small()
             .icon(icon("ellipsis"))
             .tooltip("More")
-            .dropdown_menu(move |menu, _, _| {
+            .dropdown_menu(move |menu, window, cx| {
                 let (w1, w2, w3, w4) = (weak.clone(), weak.clone(), weak.clone(), weak.clone());
                 let w = w_menu.clone();
                 menu.item(PopupMenuItem::new("Rename").icon(icon("pencil")).on_click(move |_, window, cx| {
@@ -316,6 +322,15 @@ impl WorkspacesPage {
                         p.update(cx, |p, cx| p.dispatch(AppCommand::MoveWorkspace { id, index: index + 1 }, window, cx));
                     }
                 }))
+                .when_some(account.clone(), |menu, current| {
+                    let (accounts, weak) = (accounts.clone(), weak.clone());
+                    menu.submenu_with_icon(Some(icon("circle-user")), format!("{} account for new chats", current.agent.display_name()), window, cx, move |sub, _, _| {
+                        let weak = weak.clone();
+                        super::accounts::items(sub, &accounts, Some(current.key().as_deref()), false, move |account, window, cx| {
+                            weak.update(cx, |p, cx| p.dispatch(AppCommand::SetWorkspaceAccount { id, account: Some(account) }, window, cx)).ok();
+                        })
+                    })
+                })
                 .separator()
                 .item(
                     PopupMenuItem::new(if can_delete { format!("Delete (chats move to {fallback})") } else { "Delete".to_string() })
@@ -446,7 +461,7 @@ impl WorkspacesPage {
 }
 
 /// "flask-conical" → "Flask conical".
-fn icon_label(name: &str) -> String {
+pub fn icon_label(name: &str) -> String {
     let words = name.split('-').filter(|w| w.parse::<u32>().is_err()).collect::<Vec<_>>().join(" ");
     let mut c = words.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()

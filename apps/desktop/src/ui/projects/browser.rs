@@ -2,6 +2,8 @@
 //! an outline, highlighted code with line numbers, images), and a full-screen mode with a
 //! tree of the whole project and a fuzzy "Go to file".
 
+mod commands;
+
 use super::outline::{self, Heading, Target};
 use super::Back;
 use crate::store::Store;
@@ -456,11 +458,21 @@ impl ProjectBrowser {
     }
 
     /// Show the repo's git graph in place of its files, or the files again.
+    pub fn show_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.graph_open {
+            self.toggle_graph(window, cx);
+        }
+    }
+
     fn toggle_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.graph_open = !self.graph_open;
         if self.graph_open && self.graph.is_none() {
             let (store, path) = (self.store.clone(), self.project.path.clone());
             self.graph = Some(cx.new(|cx| crate::ui::git_graph::GitGraph::new(store, path, false, window, cx)));
+        }
+        match self.graph.as_ref().filter(|_| self.graph_open) {
+            Some(g) => g.update(cx, |g, cx| g.take_focus(window, cx)),
+            None => window.focus(&self.focus, cx),
         }
         cx.notify();
     }
@@ -562,7 +574,7 @@ impl ProjectBrowser {
                             })),
                     ),
             )
-            .children(crate::ui::github::actions_button("proj-actions", p.path.clone(), self.store.clone(), Anchor::BottomRight, cx))
+            .children(crate::ui::github::actions_button("proj-actions", p.path.clone(), crate::ui::host::host(&self.store), Anchor::BottomRight, cx))
             .child(
                 Button::new("proj-pin")
                     .ghost()

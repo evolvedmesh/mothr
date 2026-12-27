@@ -70,6 +70,9 @@ impl UsageLevel {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderUsage {
     pub provider: Provider,
+    /// Which of the agent's accounts these are the limits of; None = its main one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<crate::AccountId>,
     /// Plan name if known ("Max 20x", "Pro", "Copilot Business").
     pub plan: Option<String>,
     pub windows: Vec<LimitWindow>,
@@ -84,12 +87,18 @@ impl ProviderUsage {
     pub fn new(provider: Provider, source: impl Into<String>) -> Self {
         Self {
             provider,
+            account: None,
             plan: None,
             windows: Vec::new(),
             updated_at: Utc::now(),
             error: None,
             source: source.into(),
         }
+    }
+
+    /// The limits of `other` are the same account's.
+    pub fn same_account(&self, other: &ProviderUsage) -> bool {
+        self.provider == other.provider && self.account == other.account
     }
 
     pub fn worst_level(&self) -> UsageLevel {
@@ -101,7 +110,11 @@ impl ProviderUsage {
     }
 
     /// Merge another snapshot of the same provider, keeping the newest window of each kind.
+    /// A failed fetch brings no windows, so the ones shown keep their age.
     pub fn merge(&mut self, other: ProviderUsage) {
+        if !other.windows.is_empty() || self.windows.is_empty() {
+            self.updated_at = other.updated_at.max(self.updated_at);
+        }
         if other.plan.is_some() {
             self.plan = other.plan;
         }
@@ -116,7 +129,6 @@ impl ProviderUsage {
                 self.windows.push(w);
             }
         }
-        self.updated_at = other.updated_at.max(self.updated_at);
         if other.error.is_some() || !self.windows.is_empty() {
             self.error = other.error;
         }
@@ -184,5 +196,28 @@ pub fn format_reset(at: DateTime<Utc>) -> String {
         format!("in {h}h {m}m")
     } else {
         format!("in {}m", m.max(1))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_fetch_keeps_the_limits_and_their_age() {
+        let window = LimitWindow { kind: WindowKind::Weekly, label: "Weekly".into(), used_fraction: 0.4, resets_at: None, used: None, limit: None, detail: None };
+        let seen = Utc::now() - chrono::Duration::minutes(20);
+        let mut known = ProviderUsage { windows: vec![window.clone()], updated_at: seen, ..ProviderUsage::new(Provider::Anthropic, "test") };
+        let failed = ProviderUsage { error: Some("limited".into()), ..ProviderUsage::new(Provider::Anthropic, "test") };
+        known.merge(failed.clone());
+        assert_eq!((known.windows.len(), known.updated_at, known.error.as_deref()), (1, seen, Some("limited")));
+
+        let fresh = ProviderUsage { windows: vec![window], ..ProviderUsage::new(Provider::Anthropic, "test") };
+        known.merge(fresh.clone());
+        assert_eq!((known.updated_at, known.error), (fresh.updated_at, None));
+
+        let mut nothing = ProviderUsage { updated_at: seen, ..ProviderUsage::new(Provider::Anthropic, "test") };
+        nothing.merge(failed.clone());
+        assert_eq!((nothing.updated_at, nothing.error), (failed.updated_at, failed.error));
     }
 }

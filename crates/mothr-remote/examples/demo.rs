@@ -1,4 +1,4 @@
-//! Run the remote server against an in-memory demo hub, to work on the web client:
+//! Run the remote server against an in-memory demo hub, to work on the web app:
 //!
 //! ```sh
 //! cargo run -p mothr-remote --example demo            # prints the pairing URL
@@ -33,7 +33,7 @@ struct DemoHub {
     tx: broadcast::Sender<HubEvent>,
     sessions: Mutex<Vec<SessionState>>,
     usage: Vec<ProviderUsage>,
-    /// Real shells, like the hub's: the web client's terminal works against the demo.
+    /// Real shells, like the hub's: the web app's terminal works against the demo.
     terminals: Arc<mothr_terminal::Terminals>,
     /// Unsent new chats, kept in memory.
     drafts: Mutex<Vec<Draft>>,
@@ -323,6 +323,7 @@ impl HubApi for DemoHub {
                 agent(AgentKind::Hermes, true),
             ],
             usage: self.usage.clone(),
+            accounts: demo_accounts(),
             pinned_projects: vec![project("/home/me/projects/mothr")],
             recent_projects: vec![
                 project("/home/me/projects/website"),
@@ -361,9 +362,11 @@ impl HubApi for DemoHub {
                 mode,
                 prompt,
                 worktree,
+                account,
                 ..
             } => {
                 let mut meta = SessionMeta::new(agent, kind, project, mode);
+                meta.account = account_key(account).filter(|_| agent.supports_accounts());
                 if worktree.is_some() {
                     // No real checkout here: just what the views show for one.
                     let words: Vec<String> = prompt.as_deref().unwrap_or_default().split_whitespace().take(4).map(|w| w.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase()).filter(|w| !w.is_empty()).collect();
@@ -459,6 +462,11 @@ impl HubApi for DemoHub {
                     drafts.insert(0, draft.clone());
                     let _ = self.tx.send(HubEvent::Draft { draft });
                 }
+                Ok(None)
+            }
+            AppCommand::SetAccount { id, account } => {
+                let account = account_key(account);
+                this.with_meta(id, |m| m.account = account);
                 Ok(None)
             }
             AppCommand::DeleteDraft { id } => {
@@ -647,6 +655,7 @@ fn demo_sessions() -> Vec<SessionState> {
         "Wire up remote control",
         SessionStatus::NeedsInput,
     );
+    a.meta.account = Some("work".into());
     a.meta.context = ContextUsage {
         used_tokens: 152_000,
         window_tokens: 200_000,
@@ -740,6 +749,12 @@ fn demo_sessions() -> Vec<SessionState> {
     vec![a, b, c, d, e]
 }
 
+/// A personal and a work subscription of Claude Code.
+fn demo_accounts() -> Vec<AgentAccount> {
+    let account = |id: &str, name: &str, email: &str, plan: &str| AgentAccount { email: Some(email.into()), plan: Some(plan.into()), signed_in: Some(true), ..AgentAccount::new(id, AgentKind::ClaudeCode, name) };
+    vec![account(MAIN_ACCOUNT, "Personal", "me@home.example", "Max 20x"), account("work", "Work", "me@work.example", "Team")]
+}
+
 fn demo_usage() -> Vec<ProviderUsage> {
     let win = |label: &str, f: f32| LimitWindow {
         kind: WindowKind::FiveHour,
@@ -761,7 +776,11 @@ fn demo_usage() -> Vec<ProviderUsage> {
         limit: Some(300.0),
         ..win("AIC", 0.71)
     }];
-    vec![claude, codex, copilot]
+    let mut work = ProviderUsage::new(Provider::Anthropic, "demo");
+    work.account = Some("work".into());
+    work.plan = Some("Team".into());
+    work.windows = vec![win("5h", 0.12), win("Weekly", 0.31)];
+    vec![claude, work, codex, copilot]
 }
 
 #[tokio::main]

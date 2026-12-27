@@ -380,6 +380,7 @@ impl Hub {
         let t = self.pr_target(id)?;
         let hub = self.me.upgrade().ok_or_else(|| anyhow::anyhow!("Mothr is shutting down"))?;
         let program = self.claude_program();
+        let account = self.helper_account(id);
         self.rt.spawn(async move {
             let send = |title: String, body: String, generated: bool, error: Option<String>| {
                 hub.broadcast(HubEvent::PrDraft { id, what, title, body, generated, error });
@@ -395,7 +396,11 @@ impl Hub {
                 return send(title, body, false, None);
             }
             let Some(program) = program else { return send(title, body, false, Some("Writing it needs Claude Code installed".into())) };
-            match claude_oneshot(&program, input.system, &input.prompt, Duration::from_secs(60)).await {
+            let account = match account {
+                Ok(a) => a,
+                Err(e) => return send(title, body, false, Some(e.to_string())),
+            };
+            match claude_oneshot(&program, account.as_ref(), input.system, &input.prompt, Duration::from_secs(60)).await {
                 Some(text) => {
                     let (t, b) = split_text(&text);
                     if t.is_empty() { send(title, body, false, Some("Claude's answer wasn't usable".into())) } else { send(t, b, true, None) }

@@ -35,6 +35,10 @@ impl Heard {
     fn now() -> Self {
         Self(Arc::new(Mutex::new(Instant::now())))
     }
+
+    pub(crate) fn last(&self) -> std::time::Instant {
+        self.0.lock().into_std()
+    }
 }
 
 /// A stream that notes in [`Heard`] every time it reads something.

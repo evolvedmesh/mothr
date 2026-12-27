@@ -1,0 +1,21 @@
+[package]
+name = "mothr-pocket"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Mothr's app for phones and browsers: the screens on top of mothr-ui, driven by a paired computer through mothr-client."
+
+[dependencies]
+gpui-kit = { workspace = true, features = ["syntect"] }
+mothr-core.workspace = true
+mothr-ui.workspace = true
+mothr-artifacts.workspace = true
+mothr-client.workspace = true
+anyhow.workspace = true
+async-channel.workspace = true
+chrono.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+web-time = "1"

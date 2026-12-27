@@ -6,11 +6,22 @@ use std::net::IpAddr;
 pub struct Pairing {
     /// `http(s)://host[:port]` without a trailing slash.
     pub base: String,
+    /// Empty on a page the hub served itself, where the browser's cookie stands in for it (see
+    /// [`crate::Client::new`]).
     pub token: String,
 }
 
 impl Pairing {
     pub fn parse(input: &str) -> Result<Self, String> {
+        let p = Self::address(input)?;
+        if p.token.is_empty() {
+            return Err("The link has no pairing token. Copy the full link, including ?token=…".into());
+        }
+        Ok(p)
+    }
+
+    /// [`Self::parse`] for an address that may come without a token.
+    pub(crate) fn address(input: &str) -> Result<Self, String> {
         let s = input.trim();
         if s.is_empty() {
             return Err("Paste the link shown in Mothr → Settings → Remote.".into());
@@ -34,8 +45,7 @@ impl Pairing {
             .filter_map(|kv| kv.split_once('='))
             .find(|(k, _)| *k == "token")
             .map(|(_, v)| v.to_string())
-            .filter(|t| !t.is_empty())
-            .ok_or("The link has no pairing token. Copy the full link, including ?token=…")?;
+            .unwrap_or_default();
         if !token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
             return Err("The pairing token looks damaged. Copy the link again.".into());
         }
@@ -49,7 +59,10 @@ impl Pairing {
             format!("ws://{}", self.base.trim_start_matches("http://"))
         };
         // Transcripts come as chats are opened (older desktops ignore this and send them all).
-        format!("{ws}/api/ws?token={}&transcripts=on_demand", self.token)
+        match self.token.as_str() {
+            "" => format!("{ws}/api/ws?transcripts=on_demand"),
+            token => format!("{ws}/api/ws?token={token}&transcripts=on_demand"),
+        }
     }
 
     /// What to tell the user when this address can't be reached, based on what kind it is.
@@ -74,7 +87,10 @@ impl Pairing {
 
     /// The pairing link, for saving and re-pairing.
     pub fn link(&self) -> String {
-        format!("{}/?token={}", self.base, self.token)
+        match self.token.as_str() {
+            "" => format!("{}/", self.base),
+            token => format!("{}/?token={token}", self.base),
+        }
     }
 }
 
@@ -106,6 +122,14 @@ mod tests {
         assert_eq!(p.base, "http://192.168.1.4:7878");
         assert_eq!(p.ws_url(), "ws://192.168.1.4:7878/api/ws?token=t1&transcripts=on_demand");
         assert_eq!(p.link(), "http://192.168.1.4:7878/?token=t1");
+    }
+
+    #[test]
+    fn a_page_of_the_hub_needs_no_token() {
+        let p = Pairing::address("http://192.168.1.4:7878/").unwrap();
+        assert_eq!((p.link().as_str(), p.ws_url().as_str()), ("http://192.168.1.4:7878/", "ws://192.168.1.4:7878/api/ws?transcripts=on_demand"));
+        assert!(Pairing::parse("http://192.168.1.4:7878/").is_err());
+        assert!(Pairing::parse("http://192.168.1.4:7878/?token=").is_err());
     }
 
     #[test]

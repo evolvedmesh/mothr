@@ -93,6 +93,10 @@ pub enum AppCommand {
         /// be a git repo). None = in `project` itself.
         #[serde(default)]
         worktree: Option<crate::WorktreeRequest>,
+        /// Which of the agent's accounts to run on ([`crate::MAIN_ACCOUNT`] for its own login);
+        /// None = the workspace's.
+        #[serde(default)]
+        account: Option<crate::AccountId>,
     },
     Session {
         id: SessionId,
@@ -198,6 +202,34 @@ pub enum AppCommand {
     SetWorkspace { id: SessionId, workspace: WorkspaceId },
     /// Remember which workspace the desktop shows; new chats without one go there.
     SelectWorkspace { id: WorkspaceId },
+    /// The Claude account new chats in a workspace run on (None = the main one).
+    SetWorkspaceAccount {
+        id: WorkspaceId,
+        #[serde(default)]
+        account: Option<crate::AccountId>,
+    },
+    /// Add an account of `agent` and start signing in to it.
+    AddAccount {
+        agent: AgentKind,
+        #[serde(default)]
+        name: String,
+    },
+    RenameAccount { agent: AgentKind, id: crate::AccountId, name: String },
+    /// Sign an account out and forget it. Its chats stay and need another account to go on;
+    /// workspaces that used it go back to the main one. The main account can't go.
+    RemoveAccount { agent: AgentKind, id: crate::AccountId },
+    /// Sign in to an account (again). How it goes comes as [`HubEvent::Accounts`].
+    AccountSignIn { agent: AgentKind, id: crate::AccountId },
+    /// The code the sign-in page showed.
+    AccountSignInCode { agent: AgentKind, id: crate::AccountId, code: String },
+    AccountSignInCancel { agent: AgentKind, id: crate::AccountId },
+    /// Move a chat to another account of its agent, which goes on with the same conversation.
+    /// Only ever done by the user; refused while the chat works.
+    SetAccount {
+        id: SessionId,
+        #[serde(default)]
+        account: Option<crate::AccountId>,
+    },
     RefreshUsage,
     RescanAgents,
     RescanProjects,
@@ -261,6 +293,8 @@ pub enum HubEvent {
     /// The slash commands an agent offers of its own (learned like its models), so a new chat's
     /// `/` menu has them before the agent has run.
     AgentCommands { agent: AgentKind, commands: Vec<crate::CommandInfo> },
+    /// The agents' accounts changed (added, renamed, removed, signed in), or a sign-in moved on.
+    Accounts { accounts: Vec<crate::AgentAccount> },
     Projects { pinned: Vec<ProjectRef>, recent: Vec<ProjectRef> },
     /// Project index finished (re)scanning.
     ProjectsIndexed { count: usize },
@@ -320,6 +354,9 @@ pub struct HubSnapshot {
     /// Last known slash commands per agent (its own, not Mothr's skills).
     #[serde(default)]
     pub agent_commands: BTreeMap<AgentKind, Vec<crate::CommandInfo>>,
+    /// The accounts of the agents that can have several; the main one of each comes first.
+    #[serde(default)]
+    pub accounts: Vec<crate::AgentAccount>,
     /// In order; never empty once the hub has started.
     #[serde(default)]
     pub workspaces: Vec<Workspace>,

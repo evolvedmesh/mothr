@@ -4,8 +4,8 @@ Mothr's design system lives in three places that stay in step:
 
 | Where | What it's for |
 | --- | --- |
-| `apps/desktop/src/ui/tokens.rs` | The source of truth in code: palettes, type scale, radii, spacing, elevation, motion. |
-| `apps/desktop/src/ui/theme.rs` | Maps the tokens onto every gpui-kit component color and registers the fonts. |
+| `crates/mothr-ui/src/tokens.rs` | The source of truth in code: palettes, type scale, radii, spacing, elevation, motion. |
+| `crates/mothr-ui/src/theme.rs` | Maps the tokens onto every gpui-kit component color and registers the fonts. |
 | `mothr-design/` | The same system written in Mothr's own design format. Pin or open this repo in Mothr and it appears on the **Design** page. |
 
 ## Principles
@@ -15,12 +15,12 @@ Mothr's design system lives in three places that stay in step:
    - The conversation, code and agent output carry the visual weight; the frame around them
      doesn't.
 2. **One accent, used sparingly.**
-   - Violet (`brand`) marks live state and selection: working status, orchestration, the
-     active row's edge.
+   - Violet (`brand`) marks live state and selected options: working status, orchestration.
+     Where you are is shown by shape, not color: the open page's tab in the sidebar.
    - Primary controls (Send, the logo) are monochrome: `text` on `bg`.
    - No gradients, glows or sparkles in the chrome.
 3. **Agents keep their identity.**
-   - Each agent has a brand tint, used only on its avatar tile and on selected agent cards:
+   - Each agent has a brand tint, used only on its logo or avatar tile and on selected agent cards:
      Claude `#D97757`, Codex `#10A37F`, Copilot `#8B5CF6`, OpenCode `#3B82F6`,
      Hermes `#F59E0B`.
 4. **State is always visible.**
@@ -30,6 +30,8 @@ Mothr's design system lives in three places that stay in step:
 5. **Calm motion.**
    - Durations are 120 ms (feedback), 200 ms (navigation) and 320 ms (hero), ease-out.
    - Content fades and rises a few pixels. Nothing bounces.
+   - What moves goes there: the sidebar's tab glides to the chosen row, its front edge ahead of
+     the one behind, and a chat that changes group glides to its new place.
 6. **Dark first, light equal.**
    - Dark is the primary experience. Every token has a light counterpart, and "System" follows
      the OS live.
@@ -53,13 +55,14 @@ Mothr's design system lives in three places that stay in step:
 | `success` | `#3DD68C` | `#14A363` | Ready, allowed, completed, "+" diff lines |
 | `warning` | `#F5B544` | `#C7860A` | Needs you, permission cards, limits ≥ 75% |
 | `danger` | `#F2555A` | `#DC3B40` | Errors, deny, limits ≥ 90%, Allow-all mode |
+| `lanes` | 12 colors, `#4C9DFF` first | 12 colors, `#2275DB` first | Git graph only: a line, its dots and the labels on it |
 
 The thresholds for limit meters are: green below 75%, amber from 75%, red from 90%, and
 exhausted at 100%.
 
 ### Making it yours
 
-The user can recolor and rearrange Mothr (Settings → Colors and layout; on the phone, Chats →
+The user can recolor and rearrange Mothr (Settings → Appearance; on the phone, Chats →
 ⋯ → Appearance). The principles hold whatever they pick: there is still exactly one accent.
 
 - **Accent**: Violet (default), Blue, Teal, Green, Orange, Rose, Pink, Mono, or any `#RRGGBB`.
@@ -69,8 +72,11 @@ The user can recolor and rearrange Mothr (Settings → Colors and layout; on the
   swaps the surface ramp (`bg` … `border_strong`, `code_bg`); text and semantic colors stay.
 - **Layout**: the sidebar (and with it the window's controls) on the left or right.
 
-The presets live in `mothr_core::{Accent, Tone}` and are mirrored in the phone app's
-`Theme.kt`; change both together.
+The presets live in `mothr_core::{Accent, Tone}` and the phone and web apps use them too.
+
+The phone and the browser draw with the same components (`crates/mothr-ui`). On a touch screen
+what you tap is at least 38 px high, menus and segments grow with it, and there is no hover: an
+action shown on hover on the desktop is in a menu or on a long press.
 
 ## Typography
 
@@ -124,7 +130,8 @@ window's rem size, so text, buttons, menus and spacing grow together.
 | Button / Quiet | Outline or ghost, for secondary actions. Never filled. |
 | Pill / Status | A rounded pill. Live and attention states are tinted: Working and Starting show three violet dots lighting in turn, Needs you a pulsing amber dot (click it to jump to the request), Error red; Working and Needs you carry the turn's running time. Ready and Ended stay quiet: a dot and a label. The orchestrator variant shows running/total subagents. |
 | Chat header | Agent tile; title over the agent, folder and extra repos; the status pill; then one hairline island of equal quiet buttons: file changes (+/- lines), terminal, Remote Control where the agent has it, and the chat menu. Model and usage controls are not here: they belong to the composer. |
-| Session row | Agent tile with a status badge, title, and one line of context. The active row has a 2.5 px violet edge. An orchestrator carries a small running/total pill; its subagents are not listed in the sidebar. |
+| Sidebar tab | The row of the page on screen, chat or page alike, is a piece of that page reaching into the sidebar: filled with `bg`, outlined with `border_strong`, 12 px round at its end and flaring 10 px into the line between sidebar and page, which it opens. No accent bar, no tint. There is one for the whole sidebar: it glides to the next row, stretching on the way, comes out of the page when a row is chosen and goes back in when none is. Under the pointer a quiet `surface_hover` fill follows from row to row. |
+| Session row | The agent's bare logo wearing the chat's state as a ring: a violet arc going round while it works, a breathing amber circle when it needs you, red after an error, dashed for a draft, none when it is ready; an ended chat's logo is dimmed. Beside it the title with its time at the right (a violet dot when unread), under it what it is doing, then the repo and a worktree's branch. An orchestrator carries a small running/total pill; its subagents are not listed in the sidebar. |
 | Tool card | Collapsed: icon, action, target, outcome, and the +/- line count. Expanded: output or a highlighted diff. Subagent cards link to the subagent's chat. |
 | Folded steps | Compact chats only. A run of two or more finished tool calls (with the reasoning between them) as one quiet line: list icon, "Ran 3 commands · Edited 2 files", the +/- line count, a chevron. Opens to the cards under a hairline rule. Running, failed and subagent calls never fold. |
 | Permission card | Amber frame, the exact command or path, and the Allow / Always allow / Deny choices. When resolved it shrinks to a single line. |
@@ -140,7 +147,9 @@ window's rem size, so text, buttons, menus and spacing grow together.
 | Sidebar frame | There is no separate title bar; the sidebar is the window's frame. Header (drag to move, double-click to maximize, window buttons when Mothr draws them): the Mothr mark (the app icon, a dark tile with the violet-dotted "M", the same in dark and light), then find a repo, back/forward and collapse. Above the footer, while any chat works or waits on you, a live activity row (pulsing; violet working, amber needs you) that opens the first, and a new Mothr version when there is one. Footer: one hairline, then two quiet rows with no boxes. The workspace row has the open workspace's name (opens the overview) and one dot per workspace; the utility row has the limits rings, Mothr Remote while it's on, and light/dark and Settings as 30 px icon buttons, muted until hovered (Settings is tinted while its page is open). Collapsed, it becomes a 52 px rail of the same controls. |
 | Limits button | At the foot of the sidebar: one 20 px progress ring per agent account with its logo inside. Rings use the agent's tint until 75%, then amber/red. Hover shows the limits card, opening upwards; click pins it beside the sidebar. |
 | Home | A time-of-day greeting over a typed headline that cycles short phrases ("Fix a bug", "Ship it"), its caret in the accent and blinking while a phrase rests; the agent and repo under it; the composer docked at the bottom with the repo picker below. |
-| Agent avatar | The agent's real logo on a soft tile of its brand tint (logos in `apps/desktop/assets/logos`). |
+| Settings | A list of sections in three groups beside the page (rows above it in a narrow window); the open one is filled. A page is a title, one line on what it's about, and titled cards of rows with a hairline between them: the setting's name and what it does on the left, its control on the right. Pickers of two to five options are segments. |
+| Command palette | One box at the top middle of the window with its list under it, on `raised` with a strong hairline and the medium shadow: no backdrop, the page stays in sight. A row is "Category: Name" with the matched letters in the accent, a quiet word about it, its shortcut on the right. The box's first letter picks what is searched; a command that needs more asks in the same box. Themes and colors preview while they are selected. |
+| Agent avatar | The agent's real logo on a soft tile of its brand tint (logos in `crates/mothr-ui/assets/logos`). |
 
 ## Voice
 

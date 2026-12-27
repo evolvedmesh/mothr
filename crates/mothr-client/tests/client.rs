@@ -1,9 +1,10 @@
 //! The client against the real remote server and an in-memory hub.
 
-use mothr_client::{ChatStatus, ClientError, ConnectionState, Delivery, EntryView, MothrClient};
+use futures::executor::block_on;
+use mothr_client::{Change, Client, ClientError, ConnectionState, SessionChange};
 use mothr_core::*;
 use mothr_remote::{RemoteServer, generate_token};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::broadcast;
@@ -102,15 +103,27 @@ impl HubApi for FakeHub {
     }
 }
 
-fn wait_until(client: &MothrClient, what: &str, mut ok: impl FnMut(&MothrClient) -> bool) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    let mut rev = 0;
+/// Follows the client through its changes, the way a screen does.
+fn wait_until(client: &Client, what: &str, ok: impl Fn(&Client) -> bool) {
+    let changes = client.changes();
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while !ok(client) {
         assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
-        rev = client.wait_for_change(rev, 500);
+        while changes.try_recv().is_ok() {}
+        if !ok(client) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
+fn rejected<T: std::fmt::Debug>(answer: Result<T, ClientError>) -> String {
+    match answer {
+        Err(ClientError::Rejected { reason }) => reason,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+/// No runtime anywhere in the test's own thread: the answers are plain futures.
 #[test]
 fn pairs_streams_and_sends_commands() {
     // Images are served from the profile's images folder; keep it throwaway.
@@ -126,131 +139,136 @@ fn pairs_streams_and_sends_commands() {
     let server = rt.block_on(RemoteServer::start(hub.clone(), settings)).unwrap();
     let link = server.pairing_url().unwrap();
 
-    let client = MothrClient::new(link.clone()).unwrap();
+    let client = Client::new(&link).unwrap();
+    assert_eq!(client.connection().state, ConnectionState::Idle);
     client.connect();
     wait_until(&client, "snapshot", |c| c.connection().loaded);
     assert_eq!(client.connection().state, ConnectionState::Connected);
     assert!(client.connection().computer.is_some_and(|name| !name.is_empty()));
-    let groups = client.chat_groups(String::new());
-    assert_eq!(groups[0].chats[0].title, "Demo session");
-    assert_eq!(groups[0].chats[0].status, ChatStatus::Ready);
+    let id = hub.id();
+    client.with(|s| {
+        assert_eq!(s.groups("")[0].chats, [id]);
+        assert_eq!(s.meta(id).unwrap().title, "Demo session");
+    });
 
     // Opening a chat fetches its transcript.
-    let id = hub.id();
-    wait_until(&client, "transcript", |c| c.chat(id.to_string()).is_some_and(|d| !d.loading));
+    assert!(client.with(|s| s.loading(id)));
+    client.open_chat(id);
+    wait_until(&client, "transcript", |c| c.with(|s| s.transcript(id).is_some()));
 
-    // Live events flow through the shared reducer.
+    // Live events flow through the shared reducer, and say what they changed.
+    let changes = client.changes();
     for d in ["Hi ", "there"] {
         let _ = hub.tx.send(HubEvent::Session { id, event: SessionEvent::AppendText { entry_id: "a".into(), thinking: false, delta: d.into() } });
     }
-    wait_until(&client, "streamed text", |c| {
-        c.chat(id.to_string()).is_some_and(|d| matches!(d.entries.last(), Some(EntryView::Assistant { text, .. }) if text == "Hi there"))
-    });
+    wait_until(&client, "streamed text", |c| c.with(|s| matches!(s.transcript(id).unwrap().entries.last(), Some(Entry::Assistant { text, .. }) if text == "Hi there")));
+    assert_eq!(block_on(changes.recv()), Ok(Change::Session(id, SessionChange::Entry("a".into()))));
 
-    // A picture the agent produced: the phone fetches it by name.
+    // A picture the agent produced is fetched by name.
     let path = images_dir().join("shot.png");
     let _ = hub.tx.send(HubEvent::Session { id, event: SessionEvent::Upsert { entry: Entry::Image { id: "img".into(), path, mime: Some("image/png".into()) } } });
     wait_until(&client, "image entry", |c| {
-        c.chat(id.to_string()).is_some_and(|d| matches!(d.entries.last(), Some(EntryView::Image { name: Some(n), .. }) if n == "shot.png"))
+        c.with(|s| matches!(s.transcript(id).unwrap().entries.last(), Some(Entry::Image { path, .. }) if mothr_client::stored_image(path).as_deref() == Some("shot.png")))
     });
-    assert_eq!(client.image("shot.png".into()).unwrap(), b"\x89PNG fake");
-    assert!(matches!(client.image("gone.png".into()), Err(ClientError::Rejected { .. })));
+    assert_eq!(block_on(client.image("shot.png")).unwrap(), b"\x89PNG fake");
+    assert_eq!(rejected(block_on(client.image("gone.png"))), "That image is no longer on the computer");
+    let (bytes, mime, name) = block_on(client.bytes("/api/images/shot.png", vec![])).unwrap();
+    assert_eq!((bytes.len(), mime.as_deref(), name), (9, Some("image/png"), None));
 
-    // Commands reach the hub as AppCommands.
-    client.send(id.to_string(), "hello".into(), Delivery::Steer).unwrap();
-    let new_id = client.new_chat("copilot".into(), String::new(), "plan".into(), Some("claude-opus-5.5".into()), Some("high".into()), Some("long_context".into()), Some("hi".into()), false, None, false).unwrap();
-    assert!(uuid::Uuid::parse_str(&new_id).is_ok());
-    let hits = client.search_projects("web".into()).unwrap();
-    assert_eq!(hits[0].display_path, "~/web");
-    assert_eq!(client.find_projects("web".into(), 500).unwrap()[0].name, "web");
-    // The mode changes mid-chat; the chat shows it once the agent has switched.
-    client.set_mode(id.to_string(), "allow_all".into()).unwrap();
-    let _ = hub.tx.send(HubEvent::Session { id, event: SessionEvent::Mode { mode: PermissionMode::AllowAll } });
-    wait_until(&client, "mode switched", |c| c.chat(id.to_string()).is_some_and(|d| d.mode.id == "allow_all" && d.mode.dangerous));
-    {
-        let d = hub.dispatched.lock().unwrap();
-        assert!(matches!(&d[0], AppCommand::Session { command: SessionCommand::Prompt { delivery: mothr_core::Delivery::Steer, .. }, .. }));
-        assert!(matches!(
-            &d[1],
-            AppCommand::NewSession { agent: AgentKind::Copilot, mode: PermissionMode::Plan, model: Some(m), effort: Some(e), context: Some(c), .. }
-                if m == "claude-opus-5.5" && e == "high" && c == "long_context"
-        ));
-        assert!(matches!(&d[2], AppCommand::Session { id: s, command: SessionCommand::SetMode { mode: PermissionMode::AllowAll } } if *s == id));
+    // Commands reach the hub as they are, and a new chat's id comes back.
+    let say = |text: &str| AppCommand::Session { id, command: SessionCommand::Prompt { text: text.into(), attachments: vec![], delivery: Delivery::Steer } };
+    assert_eq!(block_on(client.command(say("hello"))), Ok(None));
+    assert_eq!(hub.dispatched.lock().unwrap().last(), Some(&say("hello")));
+    let new = AppCommand::NewSession {
+        agent: AgentKind::Copilot,
+        kind: SessionKind::Chat,
+        project: PathBuf::new(),
+        mode: PermissionMode::Plan,
+        model: Some("claude-opus-5.5".into()),
+        effort: Some("high".into()),
+        context: None,
+        prompt: Some("hi".into()),
+        workspace: None,
+        extra_projects: vec![],
+        worktree: Some(WorktreeRequest::default()),
+        account: None,
+    };
+    assert!(matches!(block_on(client.command(new.clone())), Ok(Some(_))));
+    assert_eq!(hub.dispatched.lock().unwrap().last(), Some(&new));
+    assert_eq!(rejected(block_on(client.command(AppCommand::Delete { id }))), "refused");
+    // Not waiting for the answer doesn't call a command off.
+    drop(client.command(AppCommand::RefreshUsage));
+    wait_until(&client, "the dropped command", |_| hub.dispatched.lock().unwrap().last() == Some(&AppCommand::RefreshUsage));
+
+    // Keys arrive in the order they were typed, however many are on their way.
+    let typed: Vec<AppCommand> = (0..200).map(|i| AppCommand::TerminalInput { id, data: i.to_string() }).collect();
+    let answers: Vec<_> = typed.iter().map(|c| client.command(c.clone())).collect();
+    for answer in answers {
+        assert_eq!(block_on(answer), Ok(None));
     }
-    assert!(matches!(client.send(id.to_string(), "  ".into(), Delivery::Normal), Err(ClientError::Invalid { .. })));
+    let keys: Vec<AppCommand> = hub.dispatched.lock().unwrap().iter().filter(|c| matches!(c, AppCommand::TerminalInput { .. })).cloned().collect();
+    assert_eq!(keys, typed);
 
-    // A chat can ask for a worktree of its own.
-    client.new_chat("codex".into(), "/home/u/web".into(), "ask".into(), None, None, None, Some("hi".into()), false, None, true).unwrap();
-    assert!(matches!(hub.dispatched.lock().unwrap().last(), Some(AppCommand::NewSession { worktree: Some(_), .. })));
+    assert_eq!(block_on(client.search_projects("web")).unwrap()[0].display_path, "~/web");
+    assert_eq!(block_on(client.find_projects("web & co", 500)).unwrap()[0].project.name, "web & co");
 
-    // Drafts: written on the phone, shown at once, saved through the hub; deleting can be undone.
-    let draft_id = client.save_draft(None, "# Plan\n\nFix the upload test".into(), Some("codex".into()), Some("/home/u/web".into()), None, None, None).unwrap();
-    let shown = client.draft(draft_id.clone()).unwrap();
-    assert_eq!((shown.preview.as_str(), shown.place.as_str()), ("Plan", "web"));
-    assert_eq!(shown.agent.map(|a| a.id), Some("codex".into()));
-    client.save_draft(Some(draft_id.clone()), "# Plan\n\nFix the upload test today".into(), None, Some(String::new()), None, None, None).unwrap();
-    let edited = client.draft(draft_id.clone()).unwrap();
-    assert!(edited.general && edited.place == "General", "\"\" makes it a general chat");
-    assert_eq!(edited.agent.map(|a| a.id), Some("codex".into()), "the agent is kept");
-    client.delete_draft(draft_id.clone()).unwrap();
-    assert!(client.drafts().is_empty());
-    client.undo_delete_draft(draft_id.clone()).unwrap();
-    assert_eq!(client.drafts()[0].text, "# Plan\n\nFix the upload test today");
+    // Drafts: shown at once, saved through the hub; deleting can be undone.
+    let shown = |c: &Client| c.with(|s| s.drafts.iter().map(|d| d.text.clone()).collect::<Vec<_>>());
+    let mut draft = Draft::new(DraftId::new_v4());
+    draft.text = "Fix the upload test".into();
+    let saved = client.save_draft(draft.clone());
+    assert_eq!(shown(&client), ["Fix the upload test"]);
+    block_on(saved).unwrap();
+    block_on(client.delete_draft(draft.id)).unwrap();
+    assert!(shown(&client).is_empty());
+    block_on(client.undo_delete_draft(draft.id)).unwrap();
+    assert_eq!(shown(&client), ["Fix the upload test"]);
+    assert!(matches!(block_on(client.undo_delete_draft(draft.id)), Err(ClientError::Invalid { .. })));
+    draft.text.clear();
+    block_on(client.save_draft(draft.clone())).unwrap();
+    assert!(shown(&client).is_empty(), "an empty draft is none");
     {
         let d = hub.dispatched.lock().unwrap();
-        let drafts: Vec<&AppCommand> = d.iter().filter(|c| matches!(c, AppCommand::SaveDraft { .. } | AppCommand::DeleteDraft { .. })).collect();
-        assert_eq!(drafts.len(), 4);
-        assert!(matches!(drafts[2], AppCommand::DeleteDraft { .. }));
-        assert!(matches!(drafts[3], AppCommand::SaveDraft { draft } if draft.general && draft.agent == Some(AgentKind::Codex)));
+        let drafts: Vec<bool> = d.iter().filter_map(|c| match c { AppCommand::SaveDraft { .. } => Some(true), AppCommand::DeleteDraft { .. } => Some(false), _ => None }).collect();
+        assert_eq!(drafts, [true, false, true, false]);
     }
     // A draft written on the desktop arrives live.
     let mut desk = Draft::new(DraftId::new_v4());
     desk.text = "From the desktop".into();
     let _ = hub.tx.send(HubEvent::Draft { draft: desk.clone() });
-    wait_until(&client, "desktop draft", |c| c.drafts().first().is_some_and(|d| d.text == "From the desktop"));
+    wait_until(&client, "desktop draft", |c| shown(c) == ["From the desktop"]);
     let _ = hub.tx.send(HubEvent::DraftRemoved { id: desk.id });
-    wait_until(&client, "desktop draft removed", |c| c.drafts().iter().all(|d| d.text != "From the desktop"));
+    wait_until(&client, "desktop draft removed", |c| shown(c).is_empty());
+    let _ = hub.tx.send(HubEvent::Toast { level: NoticeLevel::Info, text: "Done".into() });
+    wait_until(&client, "a notice", |c| c.with(|s| !s.toasts.is_empty()));
+    assert_eq!((client.take_toasts().len(), client.take_toasts().len()), (1, 0));
 
     // What changed in the checkout, read from git on the desktop: the list, one patch, and what a
     // commit would take.
-    let changes = client.chat_changes(id.to_string()).unwrap();
-    assert_eq!((changes.against.as_str(), changes.worktree, changes.omitted), ("main", true, 2));
-    assert_eq!((changes.files.len(), changes.added, changes.removed), (2, 5, 1));
-    assert!(changes.files[1].untracked);
-    assert_eq!((changes.files[0].name.as_str(), changes.files[0].folder.as_str()), ("lib.rs", "src"));
-    let patch = client.chat_change_patch(id.to_string(), "src/lib.rs".into()).unwrap();
-    assert_eq!(patch.patch, "@@ -1 +1 @@\n-old\n+new");
-    assert!(matches!(client.chat_change_patch(id.to_string(), "nope.rs".into()), Err(ClientError::Rejected { .. })));
-    assert_eq!(client.chat_uncommitted(id.to_string()).unwrap().files.len(), 1);
-    // What removing the chat's worktree would lose, and removing it.
-    assert_eq!(client.worktree_risk(id.to_string()).unwrap(), "1 uncommitted file and 2 commits not merged or pushed");
-    client.remove_worktree(id.to_string(), true, false).unwrap();
-    assert!(matches!(hub.dispatched.lock().unwrap().last(), Some(AppCommand::RemoveWorktree { delete_branch: true, force: false, .. })));
-    // A commit of some of the files.
-    client.commit_changes(id.to_string(), "feat: some".into(), Some(vec!["src/lib.rs".into()])).unwrap();
-    assert!(matches!(hub.dispatched.lock().unwrap().last(), Some(AppCommand::GitCommit { paths: Some(p), .. }) if p == &["src/lib.rs".to_string()]));
-    client.commit_changes(id.to_string(), "feat: all".into(), None).unwrap();
-    assert!(matches!(hub.dispatched.lock().unwrap().last(), Some(AppCommand::GitCommit { paths: None, .. })));
+    let changes = block_on(client.chat_changes(id)).unwrap();
+    assert_eq!((changes.against.as_str(), changes.worktree, changes.omitted, changes.files.len()), ("main", true, 2, 2));
+    assert!(changes.files.iter().all(|f| f.patch.is_empty()));
+    let with_patches = block_on(client.changes_of(id, true, true)).unwrap();
+    assert!(with_patches.files.len() == 1 && !with_patches.files[0].patch.is_empty());
+    assert!(block_on(client.chat_change_patch(id, "src/lib.rs")).unwrap().patch.ends_with("@@ -1 +1 @@\n-old\n+new\n"));
+    assert_eq!(rejected(block_on(client.chat_change_patch(id, "nope.rs"))), "That file has no changes any more");
+    assert_eq!(block_on(client.chat_uncommitted(id)).unwrap().files.len(), 1);
+    assert_eq!(block_on(client.worktree_status(id)).unwrap().describe().as_deref(), Some("1 uncommitted file and 2 commits not merged or pushed"));
 
     // Project files.
-    let dir = client.list_dir("/home/u/web".into(), String::new()).unwrap();
-    assert!(dir.entries[0].dir);
-    assert!(dir.entries[1].markdown);
-    assert_eq!(dir.entries[1].size_label, "2.0 KB");
-    let file = client.read_file("/home/u/web".into(), "README.md".into()).unwrap();
-    assert!(file.markdown);
-    assert_eq!(file.name, "README.md");
-    assert_eq!(file.line_count, 3);
-    let found = client.find_files("/home/u/web".into(), "sb".into()).unwrap();
-    assert_eq!((found[0].name.as_str(), found[0].folder.as_str()), ("sidebar.rs", "src/ui"));
-    assert_eq!(found[0].name_indices, vec![0, 2, 3]);
-    assert_eq!(client.list_dir("/home/u/web".into(), "missing".into()), Err(ClientError::Rejected { reason: "“missing” doesn't exist".into() }));
+    let web = Path::new("/home/u/web");
+    let dir = block_on(client.list_dir(web, "")).unwrap();
+    assert_eq!((dir.entries.len(), dir.readme.as_deref()), (2, Some("README.md")));
+    assert!(block_on(client.read_file(web, "README.md")).unwrap().is_markdown());
+    assert_eq!(block_on(client.find_files(web, "sb")).unwrap()[0].path, "src/ui/sidebar.rs");
+    assert_eq!(block_on(client.find_files(web, " ")), Ok(vec![]));
+    assert_eq!(rejected(block_on(client.list_dir(web, "missing"))), "“missing” doesn't exist");
 
     // A wrong token is reported as unauthorized, not retried forever.
-    let bad = MothrClient::new(link.replace(&token, "wrong-token-wrong-token")).unwrap();
+    let bad = Client::new(&link.replace(&token, "wrong-token-wrong-token")).unwrap();
     bad.connect();
     wait_until(&bad, "unauthorized", |c| c.connection().state == ConnectionState::Unauthorized);
-    assert_eq!(bad.refresh_usage(), Err(ClientError::Unauthorized));
+    assert_eq!(block_on(bad.command(AppCommand::RefreshUsage)), Err(ClientError::Unauthorized));
 
     // A long chat arrives a page at a time, newest first, only once it's opened. One entry past
     // WebSocket libraries' usual 16 MiB frame limit still gets through.
@@ -261,19 +279,19 @@ fn pairs_streams_and_sends_commands() {
         sessions[0].entries.push(entry(200, 26 << 20));
         sessions[0].entries.push(entry(201, 3));
     }
-    let long = MothrClient::new(link.clone()).unwrap();
+    let long = Client::new(&link).unwrap();
+    // Opened before there is a connection: fetched once there is.
+    long.open_chat(id);
     long.connect();
-    wait_until(&long, "outlines", |c| c.connection().loaded);
-    let ids = |c: &MothrClient| -> Vec<String> {
-        c.chat(id.to_string()).map_or(vec![], |d| d.entries.iter().filter_map(|e| match e { EntryView::Assistant { id, .. } => Some(id.clone()), _ => None }).collect())
-    };
+    let ids = |c: &Client| c.with(|s| s.transcript(id).map_or(vec![], |t| t.entries.iter().map(|e| e.id().to_string()).collect()));
     let range = |from: usize, to: usize| (from..to).map(|i| format!("e{i}")).collect::<Vec<_>>();
     // The huge entry doesn't share its page.
     wait_until(&long, "newest page", |c| ids(c) == range(201, 202));
     let mut pages = 1;
-    while long.chat(id.to_string()).unwrap().has_earlier {
+    while long.with(|s| s.has_earlier(id)) {
         let held = ids(&long).len();
-        long.load_earlier(id.to_string());
+        long.load_earlier(id);
+        assert!(long.with(|s| s.loading_earlier(id)));
         wait_until(&long, "earlier page", |c| ids(c).len() > held);
         assert_eq!(ids(&long), range(202 - ids(&long).len(), 202));
         pages += 1;
@@ -284,11 +302,27 @@ fn pairs_streams_and_sends_commands() {
 
     // After a reconnect the pages already read stay, and the chat catches up.
     long.disconnect();
+    assert_eq!(long.connection().state, ConnectionState::Idle);
     hub.sessions.lock().unwrap()[0].entries.push(Entry::Assistant { id: "e202".into(), text: "later".into(), streaming: false });
     assert_eq!(ids(&long).len(), 202);
     long.connect();
     wait_until(&long, "caught up", |c| ids(c) == range(0, 203));
+    // A copy keeps the connection; the last one ends it, and with it who listens.
+    let (copy, changes) = (long.clone(), long.changes());
     drop(long);
+    copy.reconnect_now();
+    assert_eq!(copy.connection().state, ConnectionState::Connected);
+    drop(copy);
+    while block_on(changes.recv()).is_ok() {}
+
+    // The hub going away is noticed, and coming back too.
+    let port = client.server().rsplit(':').next().unwrap().parse().unwrap();
+    rt.block_on(server.stop());
+    wait_until(&client, "lost", |c| c.connection().state == ConnectionState::Reconnecting);
+    assert!(client.connection().message.is_some_and(|m| !m.is_empty()));
+    let settings = RemoteSettings { enabled: true, bind: "127.0.0.1".into(), port, token, tunnel: TunnelKind::None, ..Default::default() };
+    let server = rt.block_on(RemoteServer::start(hub.clone(), settings)).unwrap();
+    wait_until(&client, "back", |c| c.connection().state == ConnectionState::Connected);
 
     drop(client);
     rt.block_on(server.stop());

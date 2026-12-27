@@ -29,6 +29,12 @@ pub fn watch(repo: &Path) -> Result<(notify::RecommendedWatcher, async_channel::
     if refs.is_dir() {
         watcher.watch(&refs, RecursiveMode::Recursive)?;
     }
+    // A worktree has its HEAD and index in a folder of its own.
+    if let Ok(own) = crate::run::git(repo, &["rev-parse", "--absolute-git-dir"])
+        && Path::new(own.trim()) != dir
+    {
+        watcher.watch(Path::new(own.trim()), RecursiveMode::NonRecursive)?;
+    }
     let (tx, rx) = async_channel::bounded(2);
     std::thread::Builder::new().name("git-watch".into()).spawn(move || {
         while raw_rx.recv().is_ok() {

@@ -5,17 +5,19 @@
 //! desktop UI and the remote-control server through the [`HubApi`] trait.
 
 use parking_lot::RwLock;
+use chrono::{DateTime, Utc};
 use mothr_agents::{CommandTx, DriverOutput, SessionSpec};
 use mothr_core::*;
 use mothr_projects::ProjectIndex;
 use mothr_usage::UsageFetcher;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc};
 
+mod accounts;
 mod github;
 mod pr;
 mod skills;
@@ -31,7 +33,9 @@ struct State {
     sessions: Vec<SessionState>,
     drivers: HashMap<SessionId, CommandTx>,
     agents: Vec<AgentInstall>,
-    usage: BTreeMap<Provider, ProviderUsage>,
+    /// By provider and account (None = the main one).
+    usage: BTreeMap<(Provider, Option<AccountId>), ProviderUsage>,
+    accounts: accounts::Accounts,
     dirty: HashSet<SessionId>,
     /// (orchestrator, spawning tool id) → subagent session.
     subagents: HashMap<(SessionId, String), SessionId>,
@@ -42,6 +46,8 @@ struct State {
     rewound: HashSet<SessionId>,
     /// Last known model list per agent (persisted to `models.json`).
     models: BTreeMap<AgentKind, Vec<ModelInfo>>,
+    /// Which version of each agent `models` came from, and when (persisted to `models-learned.json`).
+    learned: BTreeMap<AgentKind, Learned>,
     /// Last known slash commands per agent, without Mothr's skills (persisted to `commands.json`).
     commands: BTreeMap<AgentKind, Vec<CommandInfo>>,
     /// In order, never empty (persisted to `workspaces.json`).
@@ -71,6 +77,30 @@ impl State {
         self.active_workspace.filter(|a| self.workspaces.iter().any(|w| w.id == *a)).or_else(|| self.workspaces.first().map(|w| w.id))
     }
 }
+
+/// Where an agent's model list came from.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Learned {
+    version: Option<String>,
+    at: DateTime<Utc>,
+}
+
+/// Claude's limits as last seen, and when its usage API may be asked again (`usage.json`).
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct SavedUsage {
+    claude: Option<ProviderUsage>,
+    claude_pace: mothr_usage::Pace,
+    /// The same for each further Claude account.
+    accounts: BTreeMap<AccountId, (Option<ProviderUsage>, mothr_usage::Pace)>,
+}
+
+/// How often to look for agents that were installed or updated while the hub runs.
+const AGENT_CHECK: Duration = Duration::from_secs(60 * 60);
+/// The least time between two requests to Claude's usage API while polling (running chats report
+/// their limits on their own), and when the user asks for a refresh.
+const CLAUDE_USAGE_AGE: Duration = Duration::from_secs(5 * 60);
+const CLAUDE_USAGE_AGE_ASKED: Duration = Duration::from_secs(10);
 
 pub struct Hub {
     me: std::sync::Weak<Hub>,
@@ -121,6 +151,8 @@ impl Hub {
         hub.load_sessions();
         hub.load_models();
         hub.load_commands();
+        hub.load_accounts();
+        hub.load_usage();
         hub.load_workspaces();
         hub.state.write().skills = hub.skills.load();
         hub.state.write().drafts = DraftStore::default().load_all();
@@ -135,6 +167,8 @@ impl Hub {
         let h = hub.clone();
         rt.spawn(async move { h.github_loop().await });
         hub.rescan_agents();
+        let h = hub.clone();
+        rt.spawn(async move { h.agents_loop().await });
         hub.rescan_projects();
         hub.prune_worktrees();
         hub
@@ -215,14 +249,35 @@ impl Hub {
     pub fn rescan_agents(self: &Arc<Self>) {
         let h = self.clone();
         self.rt.spawn(async move {
-            let overrides = h.settings.read().agents.clone();
-            let agents = tokio::task::spawn_blocking(move || mothr_agents::detect_all(&overrides))
-                .await
-                .unwrap_or_default();
+            let agents = h.detect_agents().await;
             h.state.write().agents = agents.clone();
             h.broadcast(HubEvent::Agents { agents: agents.clone() });
             h.probe_models(agents);
+            h.refresh_accounts().await;
+            h.probe_accounts();
         });
+    }
+
+    async fn detect_agents(&self) -> Vec<AgentInstall> {
+        let overrides = self.settings.read().agents.clone();
+        tokio::task::spawn_blocking(move || mothr_agents::detect_all(&overrides)).await.unwrap_or_default()
+    }
+
+    /// The hub runs for days: notice agents that were installed or updated meanwhile, and ask
+    /// them for their models again. One that never gave any is left alone until it changes.
+    async fn agents_loop(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(AGENT_CHECK).await;
+            let agents = self.detect_agents().await;
+            let before = std::mem::replace(&mut self.state.write().agents, agents.clone());
+            if before != agents {
+                self.broadcast(HubEvent::Agents { agents: agents.clone() });
+            }
+            let known: Vec<AgentKind> = self.state.read().learned.keys().copied().collect();
+            self.probe_models(agents.into_iter().filter(|a| known.contains(&a.kind) || !before.contains(a)).collect());
+            self.refresh_accounts().await;
+            self.probe_accounts();
+        }
     }
 
     pub fn rescan_projects(self: &Arc<Self>) {
@@ -245,22 +300,70 @@ impl Hub {
 
     async fn usage_loop(self: Arc<Self>) {
         loop {
-            self.refresh_usage().await;
-            let secs = self.settings.read().usage_poll_secs.max(30);
-            tokio::time::sleep(Duration::from_secs(secs)).await;
+            let secs = self.settings.read().usage_poll_secs;
+            if secs > 0 {
+                self.refresh_usage(CLAUDE_USAGE_AGE.max(Duration::from_secs(secs))).await;
+            }
+            tokio::time::sleep(Duration::from_secs(secs.max(30))).await;
         }
     }
 
-    async fn refresh_usage(&self) {
-        for u in self.usage.fetch_all().await {
+    async fn refresh_usage(&self, claude_age: Duration) {
+        for u in self.usage.fetch_all(claude_age).await {
             self.merge_usage(u);
+        }
+        let accounts = self.claude_accounts();
+        for id in &accounts {
+            if let Some(u) = self.usage.fetch_claude_account(id, &account_dir(AgentKind::ClaudeCode, id), claude_age).await {
+                self.merge_usage(u);
+            }
+        }
+        let saved = {
+            let st = self.state.read();
+            let of = |account: Option<AccountId>| st.usage.get(&(Provider::Anthropic, account)).cloned();
+            SavedUsage {
+                claude: of(None),
+                claude_pace: self.usage.claude_pace(),
+                accounts: accounts.into_iter().map(|id| (id.clone(), (of(Some(id.clone())), self.usage.account_pace(&id)))).collect(),
+            }
+        };
+        save_json(&usage_path(), &saved);
+    }
+
+    /// The further Claude accounts that have a login.
+    fn claude_accounts(&self) -> Vec<AccountId> {
+        self.state.read().accounts.list.iter().filter(|a| a.agent == AgentKind::ClaudeCode && a.signed_in != Some(false)).filter_map(AgentAccount::key).collect()
+    }
+
+    /// Claude's limits from the last run, so a restarted hub shows them without asking again.
+    fn load_usage(&self) {
+        let saved: SavedUsage = std::fs::read_to_string(usage_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        self.usage.set_claude_pace(saved.claude_pace);
+        let now = Utc::now();
+        let known = self.claude_accounts();
+        let mut seen = vec![saved.claude];
+        for (id, (usage, pace)) in saved.accounts.into_iter().filter(|(id, _)| known.contains(id)) {
+            self.usage.set_account_pace(&id, pace);
+            seen.push(usage);
+        }
+        for mut u in seen.into_iter().flatten().filter(|u| now - u.updated_at < chrono::TimeDelta::days(1)) {
+            // A window that has reset since starts over at an amount nobody has told us.
+            u.windows.retain(|w| w.resets_at.is_none_or(|t| t > now));
+            self.state.write().usage.insert((Provider::Anthropic, u.account.clone()), u);
         }
     }
 
     fn merge_usage(&self, u: ProviderUsage) {
         let merged = {
             let mut st = self.state.write();
-            let entry = st.usage.entry(u.provider).or_insert_with(|| ProviderUsage::new(u.provider, u.source.clone()));
+            // A last word from an account that was just removed.
+            if u.account.is_some() && find_account(&st.accounts.list, u.provider.agent(), u.account.as_deref()).is_none() {
+                return;
+            }
+            let entry = st
+                .usage
+                .entry((u.provider, u.account.clone()))
+                .or_insert_with(|| ProviderUsage { account: u.account.clone(), ..ProviderUsage::new(u.provider, u.source.clone()) });
             entry.merge(u);
             entry.clone()
         };
@@ -274,7 +377,10 @@ impl Hub {
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
-        self.state.write().models = loaded;
+        let learned = std::fs::read_to_string(learned_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let mut st = self.state.write();
+        st.models = loaded;
+        st.learned = learned;
     }
 
     fn load_commands(&self) {
@@ -305,8 +411,11 @@ impl Hub {
         self.broadcast(HubEvent::AgentCommands { agent, commands: learned });
     }
 
-    /// Remember an agent's model list (persisted, broadcast) when it changed.
-    fn cache_models(&self, st: &mut State, agent: AgentKind, models: Vec<ModelInfo>) {
+    /// Remember an agent's model list (persisted, broadcast) when it changed, and that `version`
+    /// of the agent gave it just now.
+    fn cache_models(&self, st: &mut State, agent: AgentKind, version: Option<String>, models: Vec<ModelInfo>) {
+        st.learned.insert(agent, Learned { version, at: Utc::now() });
+        save_json(&learned_path(), &st.learned);
         if st.models.get(&agent) == Some(&models) {
             return;
         }
@@ -327,68 +436,28 @@ impl Hub {
     }
 
     /// Start each detected agent briefly (no prompt) to learn its model list, so the model
-    /// picker is populated before the user's first chat. Skips agents already cached.
+    /// picker is populated before the user's first chat and has the new models after an agent
+    /// was updated. Skips agents whose list is current ([`models_current`]).
     fn probe_models(self: &Arc<Self>, agents: Vec<AgentInstall>) {
         for install in agents {
-            let Some(transport) = install.transport.clone() else { continue };
             let agent = install.kind;
-            let cached_ok = self.state.read().models.get(&agent).is_some_and(|ms| {
-                // Lists cached before reasoning/context options existed are learned again.
-                !matches!(agent, AgentKind::ClaudeCode | AgentKind::Copilot) || ms.iter().any(|m| !m.efforts.is_empty() || !m.contexts.is_empty())
-            });
-            // A first run also learns the slash commands.
-            if cached_ok && self.state.read().commands.contains_key(&agent) {
+            if install.transport.is_none() {
                 continue;
+            }
+            {
+                let st = self.state.read();
+                let current = st.models.contains_key(&agent) && st.learned.get(&agent).is_some_and(|l| models_current(l, &install, Utc::now()));
+                // A first run also learns the slash commands.
+                if current && st.commands.contains_key(&agent) {
+                    continue;
+                }
             }
             let h = self.clone();
             self.rt.spawn(async move {
-                let id = SessionId::new_v4();
-                let spec = SessionSpec {
-                    id,
-                    agent,
-                    kind: SessionKind::Chat,
-                    cwd: std::env::temp_dir(),
-                    mode: PermissionMode::Ask.for_agent(agent),
-                    model: None,
-                    effort: None,
-                    context: None,
-                    resume: None,
-                    resume_at: None,
-                    replay: false,
-                    system_prompt: None,
-                    extra_dirs: vec![],
-                    title: "model probe".into(),
-                    skills: vec![],
-                    skills_note: None,
-                    artifacts: false,
-                    general: false,
-                };
-                let (tx, mut rx) = mpsc::unbounded_channel();
-                let Ok(cmd) = mothr_agents::spawn(&transport, spec, tx) else { return };
-                // The models come with the session, the commands a moment before or after.
-                let mut models: Vec<ModelInfo> = vec![];
-                let mut commands: Vec<CommandInfo> = vec![];
-                let overall = tokio::time::Instant::now() + Duration::from_secs(45);
-                let mut deadline = overall;
-                loop {
-                    match tokio::time::timeout_at(deadline, rx.recv()).await {
-                        Ok(Some(DriverOutput::Event(_, SessionEvent::Ready { models: m, .. }))) if !m.is_empty() => {
-                            models = m;
-                            // Don't wait long for commands an agent doesn't announce.
-                            deadline = deadline.min(tokio::time::Instant::now() + Duration::from_secs(5));
-                        }
-                        Ok(Some(DriverOutput::Event(_, SessionEvent::Commands { commands: c }))) if c.iter().any(|c| !c.skill) => commands = c,
-                        Ok(Some(DriverOutput::Exited(..))) | Ok(None) | Err(_) => break,
-                        Ok(Some(_)) => {}
-                    }
-                    if !models.is_empty() && !commands.is_empty() {
-                        break;
-                    }
-                }
-                let _ = cmd.send(SessionCommand::Shutdown);
+                let (models, commands) = probe(&install, None).await;
                 let mut st = h.state.write();
                 if !models.is_empty() {
-                    h.cache_models(&mut st, agent, models);
+                    h.cache_models(&mut st, agent, install.version, models);
                 }
                 if !commands.is_empty() {
                     h.cache_commands(&mut st, agent, &commands);
@@ -699,6 +768,7 @@ impl Hub {
 
     /// Flush all pending writes now (call on app exit).
     pub fn shutdown(&self) {
+        self.stop_sign_ins();
         let ids: Vec<SessionId> = {
             let st = self.state.read();
             st.drivers.keys().copied().collect()
@@ -765,7 +835,8 @@ impl Hub {
         let mut st = self.state.write();
         // The library's skills join every agent's own commands in the `/` menu.
         if let SessionEvent::Commands { commands } = &event
-            && let Some(agent) = st.session(id).filter(|s| !s.meta.is_subagent()).map(|s| s.meta.agent)
+            // Another account can have fewer (no `/design`); the main one's are remembered.
+            && let Some(agent) = st.session(id).filter(|s| !s.meta.is_subagent() && s.meta.account.is_none()).map(|s| s.meta.agent)
         {
             self.cache_commands(&mut st, agent, commands);
         }
@@ -777,11 +848,15 @@ impl Hub {
         let before = s.meta.status.clone();
         s.apply(&event);
         let learned = match &event {
-            SessionEvent::Ready { models, .. } if !models.is_empty() => Some((s.meta.agent, models.clone())),
+            SessionEvent::Ready { models, .. } if !models.is_empty() => Some((s.meta.agent, s.meta.account.clone(), models.clone())),
             _ => None,
         };
-        if let Some((agent, models)) = learned {
-            self.cache_models(&mut st, agent, models);
+        if let Some((agent, account, models)) = learned {
+            let version = st.agents.iter().find(|a| a.kind == agent).and_then(|a| a.version.clone());
+            match account {
+                Some(id) => self.cache_account_models(&mut st, agent, &id, version, models),
+                None => self.cache_models(&mut st, agent, version, models),
+            }
         }
         let Some(s) = st.session_mut(id) else { return };
         if matches!(event, SessionEvent::Upsert { entry: Entry::TurnEnd { .. } }) {
@@ -881,6 +956,7 @@ impl Hub {
         meta.extra_projects = pm.extra_projects.clone();
         meta.worktree = pm.worktree.clone();
         meta.model = pm.model.clone();
+        meta.account = pm.account.clone();
         meta.status = SessionStatus::Working;
         meta.subagent = Some(SubagentInfo {
             tool_use_id: tool_use_id.to_string(),
@@ -1035,6 +1111,7 @@ impl Hub {
 
     fn spawn_driver_at(&self, meta: &SessionMeta, resume: bool, resume_at: Option<String>) -> anyhow::Result<CommandTx> {
         let transport = self.transport_for(meta.agent)?;
+        let account = self.account_ref(meta.agent, meta.account.as_deref())?;
         let claude_design = meta.kind == SessionKind::Design && meta.design_engine == Some(DesignEngine::ClaudeDesign);
         let system_prompt = (meta.kind == SessionKind::Design).then(|| if claude_design { mothr_design::CLAUDE_DESIGN_INSTRUCTIONS } else { mothr_design::INSTRUCTIONS }.to_string());
         if meta.kind == SessionKind::Design && !claude_design {
@@ -1071,6 +1148,7 @@ impl Hub {
             skills_note,
             artifacts: meta.kind == SessionKind::Chat,
             general: meta.general,
+            account,
         };
         let _guard = self.rt.enter();
         mothr_agents::spawn(&transport, spec, self.driver_tx.clone())
@@ -1090,6 +1168,7 @@ impl Hub {
         workspace: Option<WorkspaceId>,
         extra_projects: Vec<PathBuf>,
         worktree: Option<WorktreeRequest>,
+        account: Option<AccountId>,
     ) -> anyhow::Result<SessionId> {
         let general = project.as_os_str().is_empty() && kind == SessionKind::Chat;
         if general {
@@ -1103,8 +1182,13 @@ impl Hub {
             std::fs::create_dir_all(&project)?;
         }
         anyhow::ensure!(project.is_dir(), "{} is not a folder", project.display());
+        let (workspace, account) = {
+            let st = self.state.read();
+            let workspace = workspace.filter(|w| st.workspaces.iter().any(|x| x.id == *w)).or_else(|| st.default_workspace());
+            (workspace, st.account_for_new(agent, account, workspace)?)
+        };
         // The nearest mode the agent runs with this model (Claude's auto needs a model with it).
-        let modes = permission_modes(agent, self.state.read().models.get(&agent).map(Vec::as_slice).unwrap_or_default(), model.as_deref());
+        let modes = permission_modes(agent, self.state.read().models_on(agent, account.as_deref()), model.as_deref());
         let mut meta = SessionMeta::new(agent, kind, project.clone(), mode.closest_in(&modes));
         meta.model = model;
         meta.effort = effort.filter(|e| !e.is_empty());
@@ -1133,10 +1217,8 @@ impl Hub {
         if kind == SessionKind::Chat && !general {
             meta.extra_projects = normalize_extra_projects(&project, extra_projects);
         }
-        meta.workspace = {
-            let st = self.state.read();
-            workspace.filter(|w| st.workspaces.iter().any(|x| x.id == *w)).or_else(|| st.default_workspace())
-        };
+        meta.workspace = workspace;
+        meta.account = account;
         // A chat in a worktree starts once the worktree is made; what's sent meanwhile waits.
         let pending = match worktree.filter(|_| kind == SessionKind::Chat && !general) {
             Some(request) => {
@@ -1402,12 +1484,7 @@ impl Hub {
         let hub = self.me.upgrade().ok_or_else(|| anyhow::anyhow!("hub is shutting down"))?;
         self.rt.spawn(async move {
             let _ = tx.send(SessionCommand::Shutdown);
-            for _ in 0..160 {
-                if !hub.state.read().drivers.contains_key(&id) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
+            hub.wait_for_exit(id).await;
             if let Err(e) = hub.resume(id) {
                 hub.broadcast(HubEvent::Toast { level: NoticeLevel::Error, text: format!("Couldn't restart the chat: {e}") });
             }
@@ -1415,14 +1492,25 @@ impl Hub {
         Ok(())
     }
 
+    /// Wait until a chat's agent, told to stop, is gone (or for eight seconds).
+    async fn wait_for_exit(&self, id: SessionId) {
+        for _ in 0..160 {
+            if !self.state.read().drivers.contains_key(&id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     /// Write a short title for a chat from its first message, with a small Claude model when
     /// Claude Code is installed. Until then (and without Claude) the chat keeps the message's
     /// first line as its title.
     fn generate_title(&self, id: SessionId, first_message: String) {
         let (Some(program), Some(hub)) = (self.claude_program(), self.me.upgrade()) else { return };
+        let Ok(account) = self.helper_account(id) else { return };
         self.rt.spawn(async move {
             let excerpt: String = first_message.chars().take(1200).collect();
-            let Some(title) = claude_oneshot(&program, TITLE_PROMPT, &excerpt, Duration::from_secs(45)).await.as_deref().and_then(clean_title) else { return };
+            let Some(title) = claude_oneshot(&program, account.as_ref(), TITLE_PROMPT, &excerpt, Duration::from_secs(45)).await.as_deref().and_then(clean_title) else { return };
             let _ = hub.update_meta(id, |m| {
                 if !m.titled {
                     m.title = title;
@@ -1468,6 +1556,8 @@ impl Hub {
             let st = self.state.read();
             workspace.filter(|w| st.workspaces.iter().any(|x| x.id == *w)).or_else(|| st.default_workspace())
         };
+        // The accounts share their past chats, so nothing says which one this was on.
+        meta.account = self.state.read().account_for_new(agent, None, meta.workspace)?;
         let id = meta.id;
         let mut state = SessionState::new(meta);
         // Claude Code doesn't replay a resumed conversation; its transcript file has it.
@@ -1556,6 +1646,7 @@ impl Hub {
             recent_projects: self.projects.recent(12),
             agent_models: st.models.clone(),
             agent_commands: st.commands.clone(),
+            accounts: st.accounts.list.clone(),
             workspaces: st.workspaces.clone(),
             active_workspace: st.default_workspace(),
             skills: st.skills.clone(),
@@ -1628,8 +1719,8 @@ impl HubApi for Hub {
 
     fn dispatch(&self, command: AppCommand) -> anyhow::Result<Option<SessionId>> {
         match command {
-            AppCommand::NewSession { agent, kind, project, mode, model, effort, context, prompt, workspace, extra_projects, worktree } => {
-                let id = self.create_session(agent, kind, project, mode, model, effort, context, prompt, workspace, extra_projects, worktree)?;
+            AppCommand::NewSession { agent, kind, project, mode, model, effort, context, prompt, workspace, extra_projects, worktree, account } => {
+                let id = self.create_session(agent, kind, project, mode, model, effort, context, prompt, workspace, extra_projects, worktree, account)?;
                 // The mode the chat started in, which the agent may have mapped from the one asked for.
                 if let Some(mode) = self.state.read().session(id).map(|s| s.meta.permission_mode) {
                     self.remember_mode(agent, mode);
@@ -1780,9 +1871,17 @@ impl HubApi for Hub {
             AppCommand::MoveWorkspace { id, index } => self.move_workspace(id, index)?,
             AppCommand::SetWorkspace { id, workspace } => self.set_workspace(id, workspace)?,
             AppCommand::SelectWorkspace { id } => self.select_workspace(id)?,
+            AppCommand::SetWorkspaceAccount { id, account } => self.set_workspace_account(id, account)?,
+            AppCommand::AddAccount { agent, name } => self.add_account(agent, name)?,
+            AppCommand::RenameAccount { agent, id, name } => self.rename_account(agent, &id, &name)?,
+            AppCommand::RemoveAccount { agent, id } => self.remove_account(agent, id)?,
+            AppCommand::AccountSignIn { agent, id } => self.sign_in(agent, id)?,
+            AppCommand::AccountSignInCode { agent, id, code } => self.sign_in_code(agent, &id, &code)?,
+            AppCommand::AccountSignInCancel { agent, id } => self.cancel_sign_in(agent, &id)?,
+            AppCommand::SetAccount { id, account } => self.set_account(id, account)?,
             AppCommand::RefreshUsage => {
                 if let Some(h) = self.me.upgrade() {
-                    self.rt.spawn(async move { h.refresh_usage().await });
+                    self.rt.spawn(async move { h.refresh_usage(CLAUDE_USAGE_AGE_ASKED).await });
                 }
             }
             AppCommand::RescanAgents => {
@@ -1861,11 +1960,60 @@ impl Hub {
     }
 }
 
+/// Start an agent briefly, without a prompt, to learn its models and slash commands.
+async fn probe(install: &AgentInstall, account: Option<mothr_agents::AccountRef>) -> (Vec<ModelInfo>, Vec<CommandInfo>) {
+    let (mut models, mut commands) = (vec![], vec![]);
+    let Some(transport) = &install.transport else { return (models, commands) };
+    let agent = install.kind;
+    let spec = SessionSpec {
+        id: SessionId::new_v4(),
+        agent,
+        kind: SessionKind::Chat,
+        cwd: std::env::temp_dir(),
+        mode: PermissionMode::Ask.for_agent(agent),
+        model: None,
+        effort: None,
+        context: None,
+        resume: None,
+        resume_at: None,
+        replay: false,
+        system_prompt: None,
+        extra_dirs: vec![],
+        title: "model probe".into(),
+        skills: vec![],
+        skills_note: None,
+        artifacts: false,
+        general: false,
+        account,
+    };
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let Ok(cmd) = mothr_agents::spawn(transport, spec, tx) else { return (models, commands) };
+    // The models come with the session, the commands a moment before or after.
+    let mut deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+    while models.is_empty() || commands.is_empty() {
+        match tokio::time::timeout_at(deadline, rx.recv()).await {
+            Ok(Some(DriverOutput::Event(_, SessionEvent::Ready { models: m, .. }))) if !m.is_empty() => {
+                models = m;
+                // Don't wait long for commands an agent doesn't announce.
+                deadline = deadline.min(tokio::time::Instant::now() + Duration::from_secs(5));
+            }
+            Ok(Some(DriverOutput::Event(_, SessionEvent::Commands { commands: c }))) if c.iter().any(|c| !c.skill) => commands = c,
+            Ok(Some(DriverOutput::Exited(..))) | Ok(None) | Err(_) => break,
+            Ok(Some(_)) => {}
+        }
+    }
+    let _ = cmd.send(SessionCommand::Shutdown);
+    (models, commands)
+}
+
 /// Ask a small Claude model one thing, with no tools, no session and no settings: `system` says
 /// what to write, `input` is what to write it about. None when it fails or takes too long.
-async fn claude_oneshot(program: &std::path::Path, system: &str, input: &str, timeout: Duration) -> Option<String> {
+async fn claude_oneshot(program: &std::path::Path, account: Option<&mothr_agents::AccountRef>, system: &str, input: &str, timeout: Duration) -> Option<String> {
     let mut cmd = tokio::process::Command::new(program);
     mothr_core::process::no_window(cmd.as_std_mut());
+    if let Some(a) = account {
+        mothr_agents::accounts::on_account(cmd.as_std_mut(), &a.dir);
+    }
     let run = cmd
         .args([
             "-p",
@@ -1912,6 +2060,32 @@ fn commands_path() -> PathBuf {
 fn learned_commands(known: Option<&Vec<CommandInfo>>, reported: &[CommandInfo]) -> Option<Vec<CommandInfo>> {
     let own: Vec<CommandInfo> = reported.iter().filter(|c| !c.skill).cloned().collect();
     (!own.is_empty() && known != Some(&own)).then_some(own)
+}
+
+/// Whether a model list still holds: it came from the installed version of the agent. Claude Code
+/// also gets models between versions, so its list is good for a day (asking starts no chat).
+fn models_current(learned: &Learned, install: &AgentInstall, now: DateTime<Utc>) -> bool {
+    let same = install.version.is_none() || install.version == learned.version;
+    let fresh = !matches!(install.transport, Some(Transport::ClaudeStreamJson { .. })) || now - learned.at < chrono::TimeDelta::days(1);
+    same && fresh
+}
+
+fn learned_path() -> PathBuf {
+    data_dir().join("models-learned.json")
+}
+
+fn usage_path() -> PathBuf {
+    data_dir().join("usage.json")
+}
+
+fn save_json(path: &Path, value: &impl serde::Serialize) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let saved = serde_json::to_vec_pretty(value).map_err(anyhow::Error::from).and_then(|bytes| write_atomic(path, &bytes));
+    if let Err(e) = saved {
+        tracing::warn!("saving {}: {e}", path.display());
+    }
 }
 
 fn models_path() -> PathBuf {
@@ -1974,6 +2148,21 @@ mod tests {
 
     fn cmd(name: &str, skill: bool) -> CommandInfo {
         CommandInfo { name: name.into(), description: None, hint: None, skill }
+    }
+
+    #[test]
+    fn model_lists_are_learned_again_after_an_update() {
+        let now = Utc::now();
+        let install = |version: Option<&str>, transport| AgentInstall { kind: AgentKind::ClaudeCode, binary: None, version: version.map(Into::into), transport: Some(transport), note: None };
+        let claude = |v| install(v, Transport::ClaudeStreamJson { program: "claude".into() });
+        let acp = |v| install(v, Transport::Acp { program: "codex-acp".into(), args: vec![], env: vec![] });
+        let learned = |hours| Learned { version: Some("2.1.0".into()), at: now - chrono::TimeDelta::hours(hours) };
+        assert!(models_current(&learned(1), &claude(Some("2.1.0")), now));
+        assert!(!models_current(&learned(1), &claude(Some("2.1.1")), now));
+        assert!(models_current(&learned(1), &claude(None), now), "a version that couldn't be read says nothing");
+        assert!(!models_current(&learned(25), &claude(Some("2.1.0")), now));
+        assert!(models_current(&learned(999), &acp(Some("2.1.0")), now));
+        assert!(!models_current(&learned(1), &acp(Some("2.2.0")), now));
     }
 
     #[test]

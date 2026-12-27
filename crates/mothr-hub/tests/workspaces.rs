@@ -6,7 +6,7 @@ use mothr_hub::Hub;
 use std::sync::Arc;
 
 fn start(rt: &tokio::runtime::Runtime, home: &std::path::Path) -> Arc<Hub> {
-    let settings = Settings { project_roots: vec![home.to_path_buf()], usage_poll_secs: 3600, ..Default::default() };
+    let settings = Settings { project_roots: vec![home.to_path_buf()], usage_poll_secs: 0, ..Default::default() };
     Hub::start(rt.handle().clone(), settings)
 }
 

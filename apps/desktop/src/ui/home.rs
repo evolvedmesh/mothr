@@ -1,8 +1,9 @@
 //! The launcher: pick an agent, a project and a permission mode, then start chatting.
 
-use super::chat::{file_chip, image_view, is_image, mime_for};
+use mothr_ui::host::Picture;
+use mothr_ui::message::{file_chip, image_view, is_image, mime_for};
 use super::kit::*;
-use super::options::{Pick, RunSettings, run_settings, settings_for};
+use super::options::{EDITOR_KEYS, Pick, RunSettings, mode_menu, mode_tip, run_settings, settings_for};
 use super::prompt_editor::{EditorInfo, PromptEditor, PromptEditorEvent, SaveState};
 use super::terminal::{TerminalEvent, TerminalView, docked};
 use super::{clip, tokens};
@@ -23,6 +24,8 @@ use gpui_kit::*;
 use super::tokens::sz;
 use gpui_kit::prelude::FluentBuilder as _;
 use mothr_core::*;
+
+mod commands;
 
 pub enum HomeEvent {
     Started(SessionId),
@@ -54,6 +57,8 @@ pub struct Home {
     /// Commits dragged in from a git graph, sent with the first message.
     commit_refs: Vec<super::commit_ref::CommitRef>,
     agent: Option<AgentKind>,
+    /// The agent's account picked for this chat (None = the workspace's).
+    account: Option<AccountId>,
     project: Option<ProjectRef>,
     /// More projects the chat will work across; `project` stays the primary one (where the
     /// agent runs).
@@ -226,6 +231,7 @@ impl Home {
             attachments: vec![],
             commit_refs: vec![],
             agent: None,
+            account: None,
             project: None,
             extra: vec![],
             general: false,
@@ -277,6 +283,7 @@ impl Home {
             self.model = draft.model.clone();
             self.effort = draft.effort.clone();
             self.context = draft.context.clone();
+            self.account = draft.account.clone();
         }
         self.general = draft.general;
         self.worktree = draft.worktree;
@@ -305,6 +312,7 @@ impl Home {
             extra_projects: self.extra.clone(),
             general: self.general,
             worktree: self.worktree,
+            account: self.account.clone(),
             editor_open: self.editor.is_some(),
             created_at: self.created_at,
             updated_at: chrono::Utc::now(),
@@ -724,6 +732,7 @@ impl Home {
     fn select_agent(&mut self, agent: AgentKind, cx: &mut Context<Self>) {
         if self.agent != Some(agent) {
             self.agent = Some(agent);
+            self.account = None;
             self.mode = None;
             let settings = self.store.read(cx).hub.settings();
             self.model = settings.preferred_model(agent);
@@ -733,6 +742,49 @@ impl Home {
             self.store.read(cx).record_selection(agent, None);
             self.changed(cx);
         }
+        cx.notify();
+    }
+
+    /// The models `agent` offers on the account this chat will run on.
+    fn known_models(&self, agent: AgentKind, cx: &App) -> Vec<ModelInfo> {
+        let store = self.store.read(cx);
+        store.known_models(agent, store.account_for_new(agent, self.account.as_ref()).as_deref())
+    }
+
+    /// Which of the agent's accounts the chat runs on. Only there with several to choose from.
+    fn account_chip(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let agent = self.agent?;
+        let store = self.store.read(cx);
+        let choices: Vec<AgentAccount> = account_choices(&store.accounts, agent).into_iter().cloned().collect();
+        let current = store.account_for_new(agent, self.account.as_ref());
+        let account = find_account(&choices, agent, current.as_deref())?;
+        let signed_out = account.signed_in == Some(false);
+        let danger = tokens::p(cx).warning;
+        let tip = match account.detail() {
+            d if d.is_empty() => format!("The {} account this chat runs on", agent.display_name()),
+            d => format!("The {} account this chat runs on: {d}", agent.display_name()),
+        };
+        let weak = cx.entity().downgrade();
+        Some(
+            Button::new("home-account")
+                .ghost()
+                .icon(icon("circle-user"))
+                .label(account.label())
+                .when(signed_out, |b| b.text_color(danger))
+                .tooltip(tip)
+                .dropdown_menu(move |menu, _, _| {
+                    let weak = weak.clone();
+                    super::accounts::items(menu.label("Account"), &choices, Some(current.as_deref()), false, move |id, _, cx| {
+                        weak.update(cx, |h, cx| h.select_account(id, cx)).ok();
+                    })
+                }),
+        )
+    }
+
+    fn select_account(&mut self, id: AccountId, cx: &mut Context<Self>) {
+        self.account = Some(id);
+        self.normalize_options(cx);
+        self.changed(cx);
         cx.notify();
     }
 
@@ -770,7 +822,7 @@ impl Home {
     /// Drop a reasoning / context pick the chosen model doesn't offer (once the list is known).
     fn normalize_options(&mut self, cx: &App) {
         let Some(agent) = self.agent else { return };
-        let models = self.store.read(cx).known_models(agent);
+        let models = self.known_models(agent, cx);
         if models.is_empty() {
             return;
         }
@@ -790,7 +842,7 @@ impl Home {
     fn run_settings_chip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let store = self.store.read(cx);
         let agents = store.agents.clone();
-        let models = self.agent.map(|a| store.known_models(a)).unwrap_or_default();
+        let models = self.agent.map(|a| self.known_models(a, cx)).unwrap_or_default();
         let (efforts, contexts) = settings_for(&models, self.model.as_deref());
         let s = RunSettings {
             agents,
@@ -1007,6 +1059,8 @@ impl Home {
             workspace: self.store.read(cx).active_workspace_id(),
             extra_projects: if self.general { vec![] } else { self.extra.iter().map(|p| p.path.clone()).collect() },
             worktree,
+            // One removed since it was picked: the workspace's.
+            account: self.account.clone().filter(|a| find_account(&self.store.read(cx).accounts, agent, Some(a)).is_some()),
         };
         let id = self.store.update(cx, |s, cx| s.dispatch(cmd, window, cx));
         if let Some(id) = id {
@@ -1027,115 +1081,14 @@ impl Home {
             self.id = DraftId::new_v4();
             self.created_at = chrono::Utc::now();
             self.last_saved = None;
+            // The account was picked for this chat only.
+            self.account = None;
             self.save = SaveState::Empty;
             if self.editor.take().is_some() {
                 cx.emit(HomeEvent::Editor);
             }
             cx.emit(HomeEvent::Started(id));
         }
-    }
-}
-
-#[cfg(target_os = "macos")]
-pub(super) const EDITOR_KEYS: &str = "⌘⇧E";
-#[cfg(not(target_os = "macos"))]
-pub(super) const EDITOR_KEYS: &str = "Ctrl+Shift+E";
-
-/// Button that picks one of the detected agents.
-pub fn agent_menu<T: 'static>(
-    id: &'static str,
-    agents: Vec<AgentInstall>,
-    current: Option<AgentKind>,
-    weak: WeakEntity<T>,
-    set: impl Fn(&mut T, AgentKind, &mut Context<T>) + Clone + 'static,
-) -> impl IntoElement {
-    Button::new(id)
-        .ghost()
-        .when_some(current, |b, k| b.icon(agent_logo(k)))
-        .label(current.map(|k| k.display_name()).unwrap_or("No agent"))
-        .dropdown_caret(true)
-        .dropdown_menu(move |mut menu, _, _| {
-            menu = menu.label("Agent");
-            for a in &agents {
-                let weak = weak.clone();
-                let set = set.clone();
-                let kind = a.kind;
-                let note = if a.available() { a.version.clone().map(|v| format!("  v{v}")).unwrap_or_default() } else { "  — not installed".into() };
-                menu = menu.item(
-                    PopupMenuItem::new(format!("{}{}", kind.display_name(), note))
-                        .icon(agent_logo(kind))
-                        .checked(current == Some(kind))
-                        .disabled(!a.available())
-                        .on_click(move |_, _, cx| {
-                            if let Some(e) = weak.upgrade() {
-                                e.update(cx, |t, cx| set(t, kind, cx));
-                            }
-                        }),
-                );
-            }
-            menu
-        })
-}
-
-/// Permission-mode picker. In a composer it is a quiet chip (`chip`: no caret, and the mode's
-/// description as its tooltip); in Settings it reads as a form control.
-pub fn mode_menu<T: 'static>(
-    id: impl Into<ElementId>,
-    agent: AgentKind,
-    modes: Vec<PermissionMode>,
-    mode: PermissionMode,
-    chip: Option<String>,
-    weak: WeakEntity<T>,
-    set: impl Fn(&mut T, PermissionMode, &mut Window, &mut Context<T>) + Clone + 'static,
-) -> impl IntoElement {
-    let danger = mode.is_dangerous();
-    Button::new(id)
-        .ghost()
-        .icon(icon(mode_icon(mode)))
-        .label(agent.mode_label(mode))
-        .map(|b| match &chip {
-            Some(tip) => b.tooltip(tip.clone()),
-            None => b.dropdown_caret(true),
-        })
-        .when(danger, |b| b.text_color(hex(0xEF4444)))
-        .dropdown_menu(move |mut menu, _, _| {
-            menu = menu.label("Permissions");
-            for m in &modes {
-                let m = *m;
-                let spec = agent.mode_spec(m);
-                let weak = weak.clone();
-                let set = set.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(format!("{} — {}", spec.label, spec.description))
-                        .icon(icon(mode_icon(m)))
-                        .checked(m == mode)
-                        .on_click(move |_, window, cx| {
-                            if let Some(e) = weak.upgrade() {
-                                e.update(cx, |t, cx| set(t, m, window, cx));
-                            }
-                        }),
-                );
-            }
-            menu
-        })
-}
-
-/// The tooltip of a mode picker: what `agent` calls the mode, and what it does.
-pub fn mode_tip(agent: AgentKind, mode: PermissionMode) -> String {
-    let spec = agent.mode_spec(mode);
-    format!("{} — {}", spec.label, spec.description)
-}
-
-pub fn mode_icon(m: PermissionMode) -> &'static str {
-    match m {
-        PermissionMode::Ask => "shield-check",
-        PermissionMode::AcceptEdits => "file-pen",
-        PermissionMode::Auto => "zap",
-        PermissionMode::Plan => "map",
-        PermissionMode::AllowAll => "shield-alert",
-        PermissionMode::Autopilot => "plane",
-        PermissionMode::DontAsk => "file-check",
-        PermissionMode::ReadOnly => "eye",
     }
 }
 
@@ -1230,6 +1183,7 @@ impl Render for Home {
         let pal = tokens::p(cx);
         let run_chip = self.run_settings_chip(cx);
         let worktree_chip = self.worktree_chip(cx);
+        let account_chip = self.account_chip(cx);
         let attachments = self.attachments.clone();
         let store = self.store.read(cx);
         let no_agents = store.agents_scanned && store.available_agents().is_empty();
@@ -1238,7 +1192,7 @@ impl Render for Home {
         let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
         // What the chosen agent and model can run; the start mode falls back to its nearest.
         let (mode_agent, modes) = match self.agent {
-            Some(a) => (a, permission_modes(a, &store.known_models(a), self.model.as_deref())),
+            Some(a) => (a, permission_modes(a, &self.known_models(a, cx), self.model.as_deref())),
             None => (AgentKind::ClaudeCode, AgentKind::ClaudeCode.supported_modes()),
         };
         let mode = self.new_mode(mode_agent, cx).closest_in(&modes);
@@ -1355,7 +1309,7 @@ impl Render for Home {
                     h_flex()
                         .gap_1()
                         .items_center()
-                        .child(if is_image(p) { image_view(p, format!("home-att-{i}"), 72., 56., cx).into_any_element() } else { file_chip(p, cx).into_any_element() })
+                        .child(if is_image(p) { image_view(p, &Picture::File(p.clone()), format!("home-att-{i}"), 72., 56., cx).into_any_element() } else { file_chip(p, cx).into_any_element() })
                         .child(
                             Button::new(ElementId::Name(format!("home-rm-att-{i}").into()))
                                 .ghost()
@@ -1412,6 +1366,7 @@ impl Render for Home {
                                 cx.notify();
                             }))
                             .children(worktree_chip)
+                            .children(account_chip)
                             .child(div().flex_1())
                             .child(run_chip),
                     )

@@ -17,6 +17,7 @@ never see the protocol.
 | `ask_mcp.rs` | a loopback MCP server registered with ACP agents in `session/new`, giving them a question tool (ACP has none) |
 | `policy.rs` | Mothr's permission policy on top of what each agent supports (per `PermissionMode`) |
 | `edits.rs` | turns Claude Code's edit tool calls into `FileDiff`s for the Changes panel |
+| `accounts.rs` | further logins of Claude Code: a `CLAUDE_CONFIG_DIR` folder per account that links everything but the login to `~/.claude`; signing in (`claude auth login`), asking who is signed in, removing |
 | `history.rs` | past chats: Claude Code's JSONL under `~/.claude/projects/<dir>/`; ACP `session/list` / `session/load` |
 
 ## See the raw protocol
@@ -45,6 +46,7 @@ It prints the detected install and every `SessionEvent`. Knobs:
   requests the new mode allows. Ask for a command the agent asks about (`touch x.txt`).
 - `DRIVE_ANSWER_DELAY=<secs>`: answer late, to exercise timeouts.
 - `DRIVE_RESUME=<agent session id>`: resume a conversation and show its history.
+- `DRIVE_ACCOUNT=<folder>`: run Claude Code on the account in that folder (made by `accounts::prepare`).
 - `DRIVE_ATTACH=<image>`, `DRIVE_EFFORT=…`, `DRIVE_CONTEXT=…`.
 
 Past chats as the resume picker sees them:
@@ -76,12 +78,9 @@ Real agents cost the user's quota. Keep prompts tiny and don't loop them.
 2. `crates/mothr-agents/src/detect.rs`: binary names and install dirs, and the `Transport`
    (usually `Transport::Acp { program, args, env }`).
 3. `history.rs`, if it can list past chats.
-4. Logo: `apps/desktop/assets/logos/<id>.svg`, registered in `apps/desktop/src/assets.rs`,
+4. Logo: `crates/mothr-ui/assets/logos/<id>.svg`, registered in `crates/mothr-ui/src/assets.rs`,
    credited in `assets/logos/NOTICE.md`. Brand tint in DESIGN.md → Principles.
-5. Web client: the `AGENTS` table in `crates/mothr-remote/assets/index.html` (name, short
-   name, letter, color, modes; modes must match `supported_modes`), and `PROVIDER_AGENT` if it
-   has usage limits.
-6. Usage limits, if any: a provider in `crates/mothr-usage`.
-7. `crates/mothr-remote/examples/demo.rs` and the config tests that enumerate agents.
+5. Usage limits, if any: a provider in `crates/mothr-usage`.
+6. `crates/mothr-remote/examples/demo.rs` and the config tests that enumerate agents.
 
 Then `cargo test --workspace` and a `drive` run against the real binary.

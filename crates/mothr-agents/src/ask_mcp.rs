@@ -345,7 +345,7 @@ mod tests {
             skills: vec![],
             skills_note: None,
             artifacts: true,
-            general: false,
+            general: false, account: None,
         };
         let note = artifact_note(&spec).unwrap();
         // Agents title a chat after its first prompt; history and live titles skip `[Mothr]` notes.
@@ -417,7 +417,7 @@ mod tests {
             skills: vec![],
             skills_note: None,
             artifacts: true,
-            general: false,
+            general: false, account: None,
         };
         let note = artifact_note(&spec).expect("chats offer the tool");
         assert!(note.starts_with("[Mothr]"), "titles skip notes that start with the marker");

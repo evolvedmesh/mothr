@@ -56,6 +56,8 @@ const DETAIL_MIN: f32 = 0.4;
 /// Empty room around the map when it is fitted to the view.
 const FIT_MARGIN: f32 = 40.;
 
+mod commands;
+
 /// Where an agent sits in the order: waiting on you, running, then finished.
 fn rank(s: &SessionStatus) -> u8 {
     match s {

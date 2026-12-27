@@ -73,7 +73,7 @@ fn a_desktop_works_with_a_hub_on_another_computer() {
     // The remote computer's settings: where its agent is, and the token its link carries.
     // SAFETY: this test binary runs this one test, so nothing else reads the environment.
     unsafe { std::env::set_var("MOTHR_HOME", &home) };
-    let mut settings = Settings { project_roots: vec![work.clone()], usage_poll_secs: 3600, github_actions: false, ..Default::default() };
+    let mut settings = Settings { project_roots: vec![work.clone()], usage_poll_secs: 0, github_actions: false, ..Default::default() };
     settings.remote.token = TOKEN.into();
     settings.agents.insert(AgentKind::ClaudeCode, AgentOverride { program: Some(agent), ..Default::default() });
     settings.save().unwrap();
@@ -151,6 +151,7 @@ fn a_desktop_works_with_a_hub_on_another_computer() {
                 workspace: None,
                 extra_projects: vec![],
                 worktree: None,
+                account: None,
             })
         })
         .await
@@ -203,7 +204,7 @@ fn a_desktop_works_with_a_hub_on_another_computer() {
     assert_eq!(snapshot.branch.as_deref(), Some("main"));
     assert_eq!(snapshot.commits.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["first"]);
     let message: String = hub
-        .post("/api/git", &serde_json::to_value(Call::Perform { repo: repo.clone(), action: mothr_git::Action::CreateBranch { name: "topic".into(), at: "HEAD".into(), checkout: false } }).unwrap())
+        .post("/api/git", &serde_json::to_value(Call::Perform { repo: repo.clone(), action: mothr_git::Action::CreateBranch { name: "topic".into(), at: "HEAD".into(), checkout: false, replace: false } }).unwrap())
         .expect("the action runs");
     let _ = message;
     let branches: Vec<String> = hub.post("/api/git", &serde_json::to_value(Call::LocalBranches { repo: repo.clone() }).unwrap()).unwrap();
@@ -257,20 +258,22 @@ fn a_desktop_works_with_a_hub_on_another_computer() {
     // client's own connection, with transcripts on demand.
     {
         let link = format!("http://127.0.0.1:{port}/?token={TOKEN}");
-        let phone = mothr_client::MothrClient::new(link).expect("the link is a pairing link");
+        let phone = mothr_client::Client::new(&link).expect("the link is a pairing link");
         phone.connect();
         let deadline = Instant::now() + Duration::from_secs(20);
-        let mut rev = 0;
+        let wait = |what: &str| {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(50));
+        };
         while !phone.connection().loaded {
-            assert!(Instant::now() < deadline, "the phone never got the hub's chats");
-            rev = phone.wait_for_change(rev, 500);
+            wait("the phone never got the hub's chats");
         }
-        let chats = phone.chat_groups(String::new());
-        let chat = chats.iter().flat_map(|g| g.chats.iter()).find(|c| c.title == "count").expect("the phone lists the chat");
-        let id = chat.id.clone();
-        while phone.chat(id.clone()).is_none_or(|d| d.loading) {
-            assert!(Instant::now() < deadline, "the phone never got the transcript");
-            rev = phone.wait_for_change(rev, 500);
+        let id = phone
+            .with(|s| s.sessions.values().find(|c| c.meta.title == "count").map(|c| c.meta.id))
+            .expect("the phone lists the chat");
+        phone.open_chat(id);
+        while phone.with(|s| s.transcript(id).is_none()) {
+            wait("the phone never got the transcript");
         }
         phone.disconnect();
     }

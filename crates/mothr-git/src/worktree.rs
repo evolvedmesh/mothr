@@ -11,7 +11,7 @@ use mothr_core::WorktreeStatus;
 use std::path::{Path, PathBuf};
 
 /// Branches made for chats start with this, so they are easy to tell and to clean up.
-pub const BRANCH_PREFIX: &str = "mothr/";
+pub use mothr_core::BRANCH_PREFIX;
 
 /// The file at a repo's root listing the ignored files a new worktree needs (`.env` …), one
 /// gitignore-style pattern per line.

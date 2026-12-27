@@ -140,7 +140,7 @@ hotfix/0.2.2 (cut from main by Prepare release, kind hotfix) ──PR──▶ m
 - Notes group the changes under Features (and anything breaking), Fixes, Performance and
   Reverts, as `- **scope**: Subject`, oldest first.
 - Never edit `version` by hand: only the release branch's bot commit sets it. The Android
-  `versionName` comes from `Cargo.toml` (`composeApp/build.gradle.kts`); the crates report it
+  `versionName` comes from `Cargo.toml` (`androidApp/build.gradle.kts`); the crates report it
   through `CARGO_PKG_VERSION` (e.g. ACP `clientInfo`). Older dev prereleases
   (`0.2.0-dev.1` … `0.2.1-dev.1`) came from semantic-release and have no files.
 
@@ -215,12 +215,13 @@ Users get releases these ways, all from the same GitHub release and all checked 
   `open`, which would drop Mothr's environment, e.g. `MOTHR_HOME`); each start
   deletes `.mothr-update/`. The installed version is the bundle's
   `CFBundleShortVersionString`.
-- The phone (`AndroidUpdates.kt` via `mothr-client`'s `check_app_update` /
-  `download_app_update`): downloads `mothr_<v>_android_<abi>.apk` and installs it with
-  `PackageInstaller`. Phones only accept it when it's signed with the release key, so the
-  android job fails without `ANDROID_KEYSTORE_*`. The key and its password live outside the
-  repo with the maintainer (backed up); never regenerate it, or every installed phone app
-  loses updates.
+- The phone (`crates/mothr-pocket/src/updates.rs`: when to look, the banner above the chats and
+  the row in Settings; `crates/mothr-mobile/src/device.rs` asks `mothr-update`; the installer
+  is `Updates.kt` in `apps/mobile/shared`): looks 5 s after it starts and every 12 hours,
+  downloads `mothr_<v>_android_<abi>.apk` and installs it with `PackageInstaller`. Phones only
+  accept it when it's signed with the release key, so the android job fails without
+  `ANDROID_KEYSTORE_*`. The key and its password live outside the repo with the maintainer
+  (backed up); never regenerate it, or every installed phone app loses updates.
 
 Renaming an asset, the tag format or the install layout breaks updates for everyone already
 installed. Change them only together with a fallback in the updaters.
@@ -257,7 +258,9 @@ python3 -I .agents/skills/release/scripts/mock-releases.py $R 8799 &
   `adb shell run-as dev.mothr.mobile sh -c 'mkdir -p files && echo http://10.0.2.2:<port>/api > files/update-api'`.
   The newer APK must be signed with the same key (debug builds share the debug key) and have a
   higher versionCode (`-Pmothr.versionCode=`). Build it with `scripts/set-version.sh <newer>`,
-  and set the version back afterwards.
+  and set the version back afterwards. Pass `-Pmothr.abis=x86_64` for an emulator. Try it on
+  Android 11 or older too: there the installer always asks, and an emulator image without
+  Vulkan draws with OpenGL. Update from the last release's app as well, not only from this one.
 
 ## When a run fails
 
@@ -276,7 +279,7 @@ gh run view <id> --log-failed
 | Release run: "v… is already released; nothing to release" | the push to `main` didn't change `Cargo.toml`'s version (not a release pull request); expected |
 | push of the tag, a `release/*` branch or sync-dev's merge rejected | the App isn't a bypass actor on the tag/`dev` ruleset, or isn't installed on the repo |
 | sync-dev: "main doesn't merge cleanly into dev" | it opened a pull request from `sync/main-into-dev-<sha>` into `dev`. Resolve the conflicts on that branch locally (`git switch sync/…`, `git merge origin/dev -m "chore: merge dev into sync/…"`, fix, `git commit --no-edit`, push), then merge it into `dev` with a merge commit before the next release. Not GitHub's **Resolve conflicts** or **Update branch** buttons: their "Merge branch …" commits break the commit message rule. Never resolve them on `main` |
-| `cargoBuildAndroidArm64Release` fails reading `target/release/build/<crate>/<hash>/output` | Gobley 0.3.7 vs Cargo 1.100+'s new build-dir layout; the job pins `RUSTUP_TOOLCHAIN` 1.93.0. Keep it until Gobley supports the new layout |
+| `cargoBuildAndroidArm64Release` fails reading `target/release/build/<crate>/<hash>/output` | Gobley 0.3.7 vs Cargo 1.100+'s new build-dir layout; the job pins `RUSTUP_TOOLCHAIN` 1.99.1, the newest before it. Keep it until Gobley supports the new layout |
 | windows job: `Inno Setup … doesn't match its checksum` | the pinned download changed upstream; check the release on jrsoftware/issrc before updating `$InnoSha256` |
 | windows job: `Failed to find fxc.exe` | the runner image lost the Windows SDK; set `GPUI_FXC_PATH` to an `fxc.exe` |
 | `--locked` fails in the linux job | `Cargo.lock` out of date on the branch; run `cargo update -w` and commit |
@@ -293,7 +296,7 @@ Ask the user before deleting tags or releases.
 ## Before changing the workflow
 
 - Runners are pinned (`ubuntu-24.04`); bump them on purpose.
-- `NDK_VERSION` must match `ndkVersion` in `composeApp/build.gradle.kts`.
+- `NDK_VERSION` must match `ndkVersion` in `apps/mobile/shared/build.gradle.kts` and `androidApp/build.gradle.kts`.
 - The apt list in the linux job (`build.yml`) is the reference for GPUI's system libraries and
   the web view helper's (GTK 3, WebKitGTK 4.1); `ci.yml`'s `rust` job installs the same list and
   lints the helper with `--features window`, which the workspace run leaves off.

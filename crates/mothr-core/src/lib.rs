@@ -1,5 +1,6 @@
 //! Shared domain model for Mothr.
 
+pub mod account;
 pub mod agent;
 pub mod artifact;
 pub mod changes;
@@ -24,6 +25,7 @@ pub mod usage;
 pub mod workspace;
 pub mod worktree;
 
+pub use account::*;
 pub use agent::*;
 pub use artifact::*;
 pub use changes::*;

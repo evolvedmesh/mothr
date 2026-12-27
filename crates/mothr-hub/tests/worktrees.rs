@@ -31,7 +31,7 @@ fn wait(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 fn start(rt: &tokio::runtime::Runtime, home: &Path, agent: &Path) -> Arc<Hub> {
-    let mut settings = Settings { project_roots: vec![home.to_path_buf()], usage_poll_secs: 3600, ..Default::default() };
+    let mut settings = Settings { project_roots: vec![home.to_path_buf()], usage_poll_secs: 0, ..Default::default() };
     settings.agents.insert(AgentKind::ClaudeCode, AgentOverride { program: Some(agent.to_path_buf()), ..Default::default() });
     let hub = Hub::start(rt.handle().clone(), settings);
     wait("the stand-in agent to be found", || hub.snapshot().agents.iter().any(|a| a.kind == AgentKind::ClaudeCode && a.transport.is_some()));
@@ -51,6 +51,7 @@ fn new_chat(project: &Path, prompt: &str, worktree: Option<WorktreeRequest>) -> 
         workspace: None,
         extra_projects: vec![],
         worktree,
+        account: None,
     }
 }
 
@@ -107,7 +108,7 @@ fn a_chat_runs_in_its_own_worktree() {
     let meta = hub.session(id).unwrap().meta;
     assert_eq!(meta.cwd(), w.path);
     assert_eq!(meta.project, repo, "the chat still belongs to the repo it came from");
-    // The folder can be browsed (the web client and the phone ask for it by path).
+    // The folder can be browsed (the web app and the phone ask for it by path).
     assert!(hub.list_dir(&w.path, "").unwrap().entries.iter().any(|e| e.name == "a.txt"));
 
     // A second chat with the same words gets a name of its own.

@@ -17,6 +17,8 @@ name: Build (Linux x64, Windows x64, macOS, Android)
 # (crates/mothr-screen/native: a small LGPL FFmpeg for the GPUs' H.264 encoders and decoders,
 # built by its build.sh and cached on its sources) next to it, with its licenses: screen sharing
 # encodes and decodes on the GPU through it, and in software without it.
+# The web app every hub serves to browsers (apps/web) is built once, by `web`, and embedded in
+# mothr-hubd.
 #   mothr_hubd_<version>_linux_x64.tar.gz    only the background hub (mothr-hubd, no GUI), for a
 #   mothr_hubd_<version>_macos_arm64.tar.gz  server or dev box; install.sh --hub installs from it
 #
@@ -42,7 +44,60 @@ permissions:
   contents: read
 
 jobs:
+  # The web app (apps/web: the phone app's screens as WebAssembly), which every hub serves to
+  # browsers. Built once, here; the desktop jobs embed it in mothr-hubd (crates/mothr-remote's
+  # build script, with MOTHR_REQUIRE_WEB so none can ship without it).
+  web:
+    runs-on: ubuntu-24.04
+    env:
+      # wasm-bindgen: exactly the version in Cargo.lock (apps/web/build.ts checks).
+      WASM_BINDGEN_VERSION: "0.2.130"
+      WASM_BINDGEN_SHA256: 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f
+      BINARYEN_VERSION: "133"
+      BINARYEN_SHA256: 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Set version
+        run: sh scripts/set-version.sh "${{ inputs.version }}"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: web-release
+
+      - name: Install wasm-bindgen and wasm-opt
+        run: |
+          mkdir -p "$RUNNER_TEMP/tools"
+          cd "$RUNNER_TEMP/tools"
+          curl -fsSL --retry 3 -o bindgen.tar.gz "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$WASM_BINDGEN_VERSION/wasm-bindgen-$WASM_BINDGEN_VERSION-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL --retry 3 -o binaryen.tar.gz "https://github.com/WebAssembly/binaryen/releases/download/version_$BINARYEN_VERSION/binaryen-version_$BINARYEN_VERSION-x86_64-linux.tar.gz"
+          echo "$WASM_BINDGEN_SHA256  bindgen.tar.gz" | sha256sum -c
+          echo "$BINARYEN_SHA256  binaryen.tar.gz" | sha256sum -c
+          tar -xzf bindgen.tar.gz --strip-components=1
+          tar -xzf binaryen.tar.gz --strip-components=1
+          { echo "$PWD"; echo "$PWD/bin"; } >> "$GITHUB_PATH"
+
+      - name: Build
+        run: bun apps/web/build.ts --out web
+
+      # `part-`: an ingredient of the other builds, which the publish jobs skip.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-web
+          path: web
+          if-no-files-found: error
+          retention-days: 1
+
   linux:
+    needs: web
     # Pinned, not *-latest, so an image bump can't break a release. The binary needs
     # glibc 2.39+ (this image's).
     runs-on: ubuntu-24.04
@@ -85,8 +140,16 @@ jobs:
         if: steps.media.outputs.cache-hit != 'true'
         run: crates/mothr-screen/native/build.sh linux-x64 media
 
+      # Embedded in mothr-hubd.
+      - uses: actions/download-artifact@v4
+        with:
+          name: part-web
+          path: crates/mothr-remote/assets/web
+
       # The app and its web view helper (-p mothr-webview needs its `window` feature).
       - name: Build
+        env:
+          MOTHR_REQUIRE_WEB: "1"
         run: cargo build --release --locked -p mothr-app -p mothr-hubd -p mothr-webview --features mothr-webview/window
 
       - name: Package
@@ -106,8 +169,9 @@ jobs:
           install -m 644 apps/desktop/linux/dev.mothr.Mothr.desktop "$DIR/"
           # The menu entry's icon (install.sh points the entry's Icon= at it): the macOS icon's SVG.
           install -m 644 apps/desktop/macos/icon.svg "$DIR/dev.mothr.Mothr.svg"
-          install -m 644 apps/desktop/assets/fonts/OFL.txt "$DIR/licenses/OFL-Geist.txt"
-          install -m 644 apps/desktop/assets/logos/NOTICE.md "$DIR/licenses/NOTICE-logos.md"
+          install -m 644 crates/mothr-ui/assets/fonts/OFL.txt "$DIR/licenses/OFL-Geist.txt"
+          install -m 644 crates/mothr-ui/assets/fonts/{OFL-JetBrainsMono,LICENSE-NerdFonts}.txt "$DIR/licenses/"
+          install -m 644 crates/mothr-ui/assets/logos/NOTICE.md "$DIR/licenses/NOTICE-logos.md"
           tar -czf "$DIR.tar.gz" "$DIR"
           # The hub alone, for machines without a display (install.sh --hub). Keep its name and
           # shape: mothr_hubd_<version>_linux_x64/{mothr-hubd,LICENSE}.
@@ -163,7 +227,7 @@ jobs:
   # .cargo/config.toml links the C runtime statically, so no VC++ redistributable is needed.
   windows:
     runs-on: windows-2025
-    needs: windows-media
+    needs: [web, windows-media]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -185,9 +249,17 @@ jobs:
         with:
           key: windows-release
 
+      # Embedded in mothr-hubd.
+      - uses: actions/download-artifact@v4
+        with:
+          name: part-web
+          path: crates/mothr-remote/assets/web
+
       # The app and its web view helper. The helper needs the WebView2 runtime at run time
       # (preinstalled on Windows 11, delivered with Edge on Windows 10); it isn't bundled.
       - name: Build
+        env:
+          MOTHR_REQUIRE_WEB: "1"
         run: cargo build --release --locked -p mothr-app -p mothr-hubd -p mothr-webview --features mothr-webview/window
 
       # A portable folder: unzip and run mothr.exe. Chats and settings live in %APPDATA%\mothr,
@@ -206,8 +278,9 @@ jobs:
           cp media/mothr-media.dll "$DIR/mothr-media.dll"
           cp media/licenses/* "$DIR/licenses/"
           cp LICENSE "$DIR/LICENSE.txt"
-          cp apps/desktop/assets/fonts/OFL.txt "$DIR/licenses/OFL-Geist.txt"
-          cp apps/desktop/assets/logos/NOTICE.md "$DIR/licenses/NOTICE-logos.md"
+          cp crates/mothr-ui/assets/fonts/OFL.txt "$DIR/licenses/OFL-Geist.txt"
+          cp crates/mothr-ui/assets/fonts/{OFL-JetBrainsMono,LICENSE-NerdFonts}.txt "$DIR/licenses/"
+          cp crates/mothr-ui/assets/logos/NOTICE.md "$DIR/licenses/NOTICE-logos.md"
           7z a -tzip -mx=9 "$DIR.zip" "$DIR" >/dev/null
           7z l "$DIR.zip"
 
@@ -232,6 +305,7 @@ jobs:
   # Mothr.app (signed ad hoc, not notarized), the tarball and the disk image. Installed copies
   # update from the tarball, so keep its name and shape.
   macos:
+    needs: web
     runs-on: macos-15
     strategy:
       matrix:
@@ -271,8 +345,16 @@ jobs:
         if: steps.media.outputs.cache-hit != 'true'
         run: crates/mothr-screen/native/build.sh macos-${{ matrix.arch }} media
 
+      # Embedded in mothr-hubd.
+      - uses: actions/download-artifact@v4
+        with:
+          name: part-web
+          path: crates/mothr-remote/assets/web
+
       # The app and its web view helper (WKWebView through wry; nothing to install).
       - name: Build
+        env:
+          MOTHR_REQUIRE_WEB: "1"
         run: cargo build --release --locked -p mothr-app -p mothr-hubd -p mothr-webview --features mothr-webview/window --target ${{ matrix.target }}
 
       # bundle.sh puts the helper and the video library in Mothr.app/Contents/MacOS and signs them
@@ -309,12 +391,13 @@ jobs:
       run:
         working-directory: apps/mobile
     env:
-      # Keep in lockstep with ndkVersion in apps/mobile/composeApp/build.gradle.kts.
+      # Keep in lockstep with ndkVersion in apps/mobile/shared/build.gradle.kts.
       NDK_VERSION: 28.2.13676358
       # Gobley 0.3.7 reads build-script output from Cargo's old build-dir layout; Cargo 1.100
-      # switched to the new one and the build fails. RUSTUP_TOOLCHAIN makes Gobley's `cargo`
-      # and `rustup` calls use this one. Lift it once Gobley supports the new layout.
-      RUSTUP_TOOLCHAIN: "1.93.0"
+      # switched to the new one and the build fails; GPUI needs more than 1.93. RUSTUP_TOOLCHAIN
+      # makes Gobley's `cargo` and `rustup` calls use this one. Lift it once Gobley supports the
+      # new layout.
+      RUSTUP_TOOLCHAIN: "1.99.1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -336,9 +419,9 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" >/dev/null
 
-      # Gobley builds crates/mothr-client for Android (and adds the rustup targets itself) and
+      # Gobley builds crates/mothr-mobile for Android (and adds the rustup targets itself) and
       # generates the Kotlin bindings from a host build of it.
-      - uses: dtolnay/rust-toolchain@1.93.0
+      - uses: dtolnay/rust-toolchain@1.99.1
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -359,7 +442,7 @@ jobs:
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
           echo "MOTHR_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
 
-      # Release build: R8 minify + resource shrinking, Rust client built with --release. Only
+      # Release build: R8 minify + resource shrinking, Rust library built with the phone profile. Only
       # arm64-v8a, which covers practically every real phone. versionCode is the build time in
       # minutes: phones only update to a higher one, and stable and nightly builds come from
       # different workflows, so a run number wouldn't keep growing across both.
@@ -369,12 +452,12 @@ jobs:
           MOTHR_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           MOTHR_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          ./gradlew :composeApp:assembleRelease --console=plain \
+          ./gradlew :androidApp:assembleRelease --console=plain \
             -Pmothr.abis=arm64-v8a -Pmothr.versionCode=$(( $(date +%s) / 60 ))
 
       - name: Package
         run: |
-          mv composeApp/build/outputs/apk/release/composeApp-release.apk \
+          mv androidApp/build/outputs/apk/release/androidApp-release.apk \
              "$GITHUB_WORKSPACE/mothr_${{ inputs.version }}_android_arm64-v8a.apk"
 
       - uses: actions/upload-artifact@v4

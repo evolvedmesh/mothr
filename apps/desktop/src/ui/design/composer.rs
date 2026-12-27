@@ -1,7 +1,9 @@
 //! The prompt box that starts a design chat, on the gallery and in an idle viewer.
 
+mod commands;
+
 use crate::store::Store;
-use crate::ui::home::{agent_menu, mode_icon};
+use crate::ui::options::{agent_menu, mode_icon};
 use crate::ui::kit::*;
 use crate::ui::tokens::{self, sz};
 use gpui_kit::component::{
@@ -63,6 +65,12 @@ impl DesignComposer {
         }
     }
 
+    fn set_agent(&mut self, agent: AgentKind, cx: &mut Context<Self>) {
+        self.agent = Some(agent);
+        self.store.read(cx).record_selection(agent, None);
+        cx.notify();
+    }
+
     /// Switch what Claude designs in (Claude Design or Mothr's files); remembered in settings.
     fn toggle_engine(&mut self, agent: AgentKind, cx: &mut Context<Self>) {
         let hub = self.store.read(cx).hub.clone();
@@ -106,6 +114,12 @@ impl DesignComposer {
         git.design_workspace(&format!("{}-{}", slug, chrono::Local::now().format("%m%d-%H%M%S")))
     }
 
+    /// The models of the workspace's account, which the design will run on.
+    fn known_models(&self, agent: AgentKind, cx: &App) -> Vec<ModelInfo> {
+        let store = self.store.read(cx);
+        store.known_models(agent, store.account_for_new(agent, None).as_deref())
+    }
+
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().trim().to_string();
         let Some(agent) = self.agent else {
@@ -125,7 +139,7 @@ impl DesignComposer {
         let settings = self.store.read(cx).hub.settings();
         let model = settings.preferred_model(agent);
         // Remembered reasoning / context only if the model offers them.
-        let (efforts, contexts) = crate::ui::options::settings_for(&self.store.read(cx).known_models(agent), model.as_deref());
+        let (efforts, contexts) = crate::ui::options::settings_for(&self.known_models(agent, cx), model.as_deref());
         let effort = settings.preferred_effort(agent).filter(|e| efforts.contains(e));
         let context = settings.preferred_context(agent).filter(|c| contexts.iter().any(|x| &x.id == c));
         let cmd = AppCommand::NewSession {
@@ -140,6 +154,7 @@ impl DesignComposer {
             workspace: None,
             extra_projects: vec![],
             worktree: None,
+            account: None,
         };
         if let Some(session) = self.store.update(cx, |s, cx| s.dispatch(cmd, window, cx)) {
             self.input.update(cx, |i, cx| i.set_value("", window, cx));
@@ -173,11 +188,7 @@ impl Render for DesignComposer {
                     .pb(sz(8.))
                     .gap_1()
                     .items_center()
-                    .child(h_flex().flex_1().min_w_0().flex_wrap().gap_1().items_center().child(agent_menu("design-agent", agents, self.agent, weak, |c: &mut DesignComposer, k, cx| {
-                        c.agent = Some(k);
-                        c.store.read(cx).record_selection(k, None);
-                        cx.notify();
-                    }))
+                    .child(h_flex().flex_1().min_w_0().flex_wrap().gap_1().items_center().child(agent_menu("design-agent", agents, self.agent, weak, |c: &mut DesignComposer, k, cx| c.set_agent(k, cx)))
                     .when(!self.locked, |d| {
                         d.child(
                             Button::new("design-project")

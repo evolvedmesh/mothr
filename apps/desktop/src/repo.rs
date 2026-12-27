@@ -9,7 +9,7 @@ use anyhow::Context as _;
 use gpui_kit::AppContext as _;
 use mothr_client::local::{Frame, HubClient};
 use mothr_git::rpc::{Call, PatchSpec};
-use mothr_git::{Action, Details, FileChange, Filter, PatchOf, Snapshot, Stale, Tracking};
+use mothr_git::{Action, Details, FileChange, Filter, PatchOf, Snapshot, Stale};
 use mothr_projects::git::Head;
 use parking_lot::Mutex;
 use serde::de::DeserializeOwned;
@@ -59,6 +59,21 @@ impl Repo {
         self.call(Call::Details { repo: repo.into(), hash: hash.into() })
     }
 
+    pub fn tag_details(&self, repo: &Path, name: &str) -> anyhow::Result<mothr_git::TagDetails> {
+        if !self.is_remote() {
+            return mothr_git::tag_details(repo, name);
+        }
+        self.call(Call::Tag { repo: repo.into(), name: name.into() })
+    }
+
+    /// A text file as it was in a commit.
+    pub fn file_at(&self, repo: &Path, hash: &str, path: &str) -> anyhow::Result<String> {
+        if !self.is_remote() {
+            return mothr_git::file_at(repo, hash, path);
+        }
+        self.call(Call::FileAt { repo: repo.into(), hash: hash.into(), path: path.into() })
+    }
+
     pub fn compare(&self, repo: &Path, from: &str, to: &str) -> anyhow::Result<Vec<FileChange>> {
         if !self.is_remote() {
             return mothr_git::compare(repo, from, to);
@@ -92,25 +107,11 @@ impl Repo {
         self.call(Call::Perform { repo: repo.into(), action: action.clone() })
     }
 
-    pub fn unmerged_count(&self, repo: &Path, branch: &str) -> anyhow::Result<usize> {
-        if !self.is_remote() {
-            return mothr_git::unmerged_count(repo, branch);
-        }
-        self.call(Call::UnmergedCount { repo: repo.into(), branch: branch.into() })
-    }
-
     pub fn cleanup_candidates(&self, repo: &Path) -> anyhow::Result<Vec<Stale>> {
         if !self.is_remote() {
             return mothr_git::cleanup_candidates(repo);
         }
         self.call(Call::Cleanup { repo: repo.into() })
-    }
-
-    pub fn tracking(&self, repo: &Path, branch: &str) -> Option<Tracking> {
-        if !self.is_remote() {
-            return mothr_git::tracking(repo, branch);
-        }
-        self.call(Call::Tracking { repo: repo.into(), branch: branch.into() }).ok().flatten()
     }
 
     /// What the repo has checked out.
@@ -304,8 +305,8 @@ static FAILED: LazyLock<Mutex<HashMap<PathBuf, Instant>>> = LazyLock::new(Defaul
 static SENT: LazyLock<Mutex<HashMap<(String, PathBuf), PathBuf>>> = LazyLock::new(Default::default);
 
 /// The path to show `path` from, for a hub whose computer isn't this one: a copy kept here. The
-/// first call starts the download and returns where the copy will be (nothing shows until the
-/// window is redrawn, which happens when the file has arrived).
+/// first call starts the download and returns where the copy will be. Until it has arrived
+/// [`is_fetching`] says so, and the windows are redrawn when it has (or when it failed).
 pub fn local_path(hub: &Arc<HubClient>, path: &Path, cx: &gpui_kit::App) -> PathBuf {
     if hub.is_local() {
         return path.to_path_buf();
@@ -336,19 +337,25 @@ pub fn local_path(hub: &Arc<HubClient>, path: &Path, cx: &gpui_kit::App) -> Path
                 anyhow::Ok(())
             })
             .await;
-        FETCHING.lock().remove(&done);
-        match result {
-            Ok(()) => {
-                cx.update(|cx| cx.refresh_windows());
-            }
-            Err(e) => {
-                tracing::debug!("couldn't fetch {}: {e:#}", done.display());
-                FAILED.lock().insert(done, Instant::now());
-            }
+        if let Err(e) = &result {
+            tracing::debug!("couldn't fetch {}: {e:#}", done.display());
+            FAILED.lock().insert(done.clone(), Instant::now());
         }
+        FETCHING.lock().remove(&done);
+        cx.update(|cx| {
+            // GPUI keeps a failed load for good: forget one from before the file was here.
+            gpui_kit::ImageSource::from(done).remove_asset(cx);
+            cx.refresh_windows();
+        });
     })
     .detach();
     copy
+}
+
+/// Whether the copy at `path` (from [`local_path`]) is still on its way. Don't give it to `img`
+/// before it has arrived: there is nothing to read yet.
+pub fn is_fetching(path: &Path) -> bool {
+    FETCHING.lock().contains(path)
 }
 
 /// Fetch `path` of a hub's computer now (blocking), over any copy, and say where the copy is.

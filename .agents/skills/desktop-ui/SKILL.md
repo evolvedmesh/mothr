@@ -9,11 +9,12 @@ description: Build, restyle or fix Mothr's GPUI desktop views (apps/desktop/src/
 
 | | |
 | --- | --- |
-| `ui/tokens.rs` | the design system: `Palette` (dark + light, per tone), `sz()` (UI scale, default 1.15), type scale, radii, spacing, motion. Mirrors `DESIGN.md` and `mothr-design/system.json` |
-| `ui/theme.rs` | applies tokens to gpui-kit's component theme (`tune`), bundled fonts, light/dark |
-| `ui/kit.rs` | shared pieces: `icon("name")` (Lucide), `agent_avatar`, `agent_logo`, `status_dot`, `pulse_dot`, `meter`, `section_label`, `empty_state`, `segment`, `appear`, `kbd_hint` |
+| `crates/mothr-ui/src/tokens.rs` | the design system: `Palette` (dark + light, per tone), `sz()` (UI scale, default 1.15), type scale, radii, spacing, motion. Mirrors `DESIGN.md` and `mothr-design/system.json` |
+| `crates/mothr-ui/src/theme.rs` | applies tokens to gpui-kit's component theme (`tune`), bundled fonts, light/dark |
+| `crates/mothr-ui/src/kit.rs` | shared pieces: `icon("name")` (Lucide), `agent_avatar`, `agent_logo`, `status_dot`, `pulse_dot`, `meter`, `section_label`, `empty_state`, `segment`, `appear`, `kbd_hint` |
 | `ui/workspace.rs` | the window shell: sidebar + current page, navigation, dev-hook targets |
-| `ui/chat.rs`, `sidebar.rs`, `home.rs`, `settings.rs`, `changes.rs`, `diff.rs`, `terminal.rs`, `skills.rs`, `workspaces.rs`, `projects/`, `design/` | the pages |
+| `ui/chat.rs`, `sidebar.rs`, `home.rs`, `settings.rs`, `terminal.rs`, `skills.rs`, `workspaces.rs`, `projects/`, `design/` | the pages |
+| `ui/palette.rs`, `ui/commands/` | the command palette, and what the views from `mothr-ui` offer in it |
 | `store.rs` | the views' data: mirrors hub state, `dispatch(AppCommand)` |
 
 Reuse what's in `kit.rs` and gpui-kit's components before writing a new element. Find
@@ -21,7 +22,7 @@ similar UI first: `codegraph explore "<a view that already does this>"`.
 
 ## Rules
 
-- Sizes: `sz(n)`, never `px(n)`, so Settings → Interface size scales everything.
+- Sizes: `sz(n)`, never `px(n)`, so Settings → Appearance → Interface size scales everything.
 - Colors: `let pal = tokens::p(cx);` then `pal.surface`, `pal.text_muted`, `pal.brand`, …
   Never a hex literal in a view. A new semantic color goes into `Palette` (both appearances,
   every tone) and, for gpui-kit components, `theme.rs::tune`.
@@ -31,9 +32,9 @@ similar UI first: `codegraph explore "<a view that already does this>"`.
   ease-out, nothing bounces. Read its Components table before designing a card or row.
 - Copy: short and plain, the real agent/command/path, never overstate state (DESIGN.md → Voice).
 - Dark is the primary look, but light must be equally right: check both.
-- If the change should also show on the web client (`crates/mothr-remote/assets/index.html`,
-  CSS vars in `:root`) or the phone (`apps/mobile/.../Theme.kt`, Compose screens), update them
-  too, or say in your report that you didn't.
+- Many views live in `crates/mothr-ui` and show on the phone and in the browser too: look at the
+  change there as well (`run-mothr` → the preview window), and keep it compiling for wasm32.
+  Before writing a view here, check whether the phone needs it: then it belongs in `mothr-ui`.
 
 ## The screenshot loop (headless, via gamescope)
 
@@ -66,6 +67,8 @@ Get to the screen you're working on with Mothr's dev hooks instead of clicks:
 | Need | Pass |
 | --- | --- |
 | a page | `MOTHR_OPEN=settings\|remote\|usage\|skills\|workspaces\|projects\|designs\|resume\|picker\|terminal` |
+| the command palette | `MOTHR_OPEN=palette[:<text>]`, e.g. `palette:@theme` (`>`: commands, nothing: chats, `#`: repos) |
+| a section of Settings | `MOTHR_OPEN=settings:<appearance\|updates\|hub\|agents\|new-chats\|chats\|repos\|remote\|screen>` |
 | a repo / file | `MOTHR_OPEN=project:<path>[:<file>[:full]]` |
 | a real chat | `MOTHR_DEV_PROMPT="<agent>\|<mode>\|<model>\|chat\|<prompt>"` (costs the user's agent quota; keep it tiny) |
 | text in the composer | `MOTHR_PREFILL=<text>` |

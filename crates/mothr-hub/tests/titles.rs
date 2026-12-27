@@ -31,7 +31,7 @@ fn titles_are_remembered_by_agent_conversation() {
         std::fs::write(sessions_dir().join(format!("{}.json", m.id)), serde_json::to_vec(&SessionState::new(m)).unwrap()).unwrap();
     }
 
-    let settings = Settings { project_roots: vec![home.clone()], usage_poll_secs: 3600, ..Default::default() };
+    let settings = Settings { project_roots: vec![home.clone()], usage_poll_secs: 0, ..Default::default() };
     let hub = Hub::start(rt.handle().clone(), settings);
     let t = titles();
     assert_eq!(t.get("copilot:abc-123").map(String::as_str), Some("Fix the flaky upload test"), "known chats are noted on start: {t:?}");

@@ -155,7 +155,7 @@ pub(crate) fn parse_user(v: &Value) -> ProviderUsage {
             .map(|u| u.max(0.0));
         let fraction = num(s.get("percent_remaining"))
             .map(|p| 1.0 - p / 100.0)
-            .or_else(|| match (used, entitlement) {
+            .or(match (used, entitlement) {
                 (Some(u), Some(e)) => Some(u / e),
                 _ => None,
             });

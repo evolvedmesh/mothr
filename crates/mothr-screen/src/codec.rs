@@ -210,6 +210,8 @@ pub struct Video {
     target: u32,
     /// The bitrate the encoder was opened with or last told.
     applied: u32,
+    /// The encoder aims higher for now, to make a still picture better.
+    refining: bool,
     /// GPU encoders allowed (false: always software).
     hardware: bool,
     scaler: Scaler,
@@ -229,6 +231,11 @@ pub struct Video {
     steady: u32,
 }
 
+/// The longest a refined frame may keep the link busy, and the most it gets, counted as the
+/// bitrate it would be if every frame were its size.
+const MAX_REFINE: Duration = Duration::from_millis(80);
+const MAX_REFINE_BITRATE: u32 = 150_000_000;
+
 /// How much smaller (on each side) a picture gets when encoding falls behind.
 const STEP: f64 = 0.8;
 /// The smallest share of the full size the stream goes down to.
@@ -243,6 +250,7 @@ impl Video {
             asked: bitrate,
             target: 0,
             applied: 0,
+            refining: false,
             hardware: true,
             scaler: Scaler::default(),
             picture: Picture::default(),
@@ -326,6 +334,9 @@ impl Video {
         let ceiling = self.ceiling(*w, *h);
         let next = if congested { (self.target as f64 * 0.7) as u32 } else { (self.target as f64 * 1.15) as u32 };
         self.target = next.clamp(FLOOR_BITRATE.min(ceiling), ceiling);
+        if congested {
+            tracing::debug!("screen: the link is full, down to {} kbit/s", self.target / 1000);
+        }
         self.apply_bitrate();
     }
 
@@ -374,14 +385,53 @@ impl Video {
         self.engine = Some((engine, (w, h)));
         self.applied = self.target;
         self.opened = Instant::now();
+        self.refining = false;
         // A new encoder starts with a full frame; nothing from the old one is coming.
         self.keyframe = true;
         self.pending.clear();
         Ok(())
     }
 
+    /// Encode a picture that stopped changing again, better: with the bits the link has had
+    /// time for since the last frame (`since`), instead of one frame's share.
+    pub fn refine(&mut self, frame: &Frame, captured_us: u64, since: Duration) -> anyhow::Result<Vec<Encoded>> {
+        // Not all of it, and never much: whatever comes next waits behind this frame.
+        let time = since.mul_f64(0.8).min(MAX_REFINE);
+        let share = (time.as_secs_f64() * self.fps as f64).max(1.0);
+        let aim = ((self.target as f64 * share) as u32).min(MAX_REFINE_BITRATE);
+        if aim > self.target && self.tell(aim) {
+            self.refining = true;
+        }
+        let cost = self.cost;
+        let out = self.compress(frame, captured_us);
+        // One bigger frame now and then says nothing about keeping up.
+        self.cost = cost;
+        out
+    }
+
+    /// Tell the encoder to aim for `bps`; false when it can't as it runs.
+    fn tell(&mut self, bps: u32) -> bool {
+        match &mut self.engine {
+            Some((Engine::Hardware(e), _)) => e.set_bitrate(bps),
+            Some((Engine::Software(e), _)) => {
+                e.set_bitrate(bps);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Encode a captured picture; the frames that came out (usually just this one).
     pub fn encode(&mut self, frame: &Frame, captured_us: u64) -> anyhow::Result<Vec<Encoded>> {
+        // Moving again: one frame's share each. (Not between refined frames: an encoder that is
+        // told so holds the last one's size against the next.)
+        if std::mem::take(&mut self.refining) {
+            self.tell(self.applied);
+        }
+        self.compress(frame, captured_us)
+    }
+
+    fn compress(&mut self, frame: &Frame, captured_us: u64) -> anyhow::Result<Vec<Encoded>> {
         let (w, h) = self.size_for(frame.width, frame.height);
         if self.engine.as_ref().is_none_or(|(_, size)| *size != (w, h)) {
             self.open(w, h)?;
@@ -592,6 +642,37 @@ mod tests {
         }
         assert_eq!(video.bitrate(), 8_000_000, "never above what was asked");
         video.encode(&frame, 1).unwrap();
+    }
+
+    #[test]
+    fn a_still_picture_gets_sharper() {
+        // Noise is the hardest there is: one frame's bits don't get near it.
+        let mut seed = 7u32;
+        let data = (0..640 * 480 * 4)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 24) as u8
+            })
+            .collect();
+        let frame = Frame { width: 640, height: 480, data, bgra: false };
+        let mut source = Picture::default();
+        source.convert_from(&frame.data, 640, 480, false, Format::I420);
+        let off = |p: &Picture| p.planes[0].iter().zip(&source.planes[0]).map(|(a, b)| (*a as f64 - *b as f64).powi(2)).sum::<f64>();
+        let (mut video, mut dec, mut pic) = (Video::software((640, 480), 60, 2_000_000), Decoder::software().unwrap(), Picture::default());
+        for i in 0..20 {
+            for f in video.encode(&frame, i).unwrap() {
+                dec.decode(&f.data, &mut pic).unwrap();
+            }
+        }
+        let before = off(&pic);
+        for i in 20..26 {
+            for f in video.refine(&frame, i, Duration::from_millis(150)).unwrap() {
+                assert!(!f.keyframe);
+                dec.decode(&f.data, &mut pic).unwrap();
+            }
+        }
+        assert!(off(&pic) <= before, "{} then {}", before, off(&pic));
+        assert_eq!(video.bitrate(), 2_000_000);
     }
 
     #[test]

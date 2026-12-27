@@ -1,7 +1,6 @@
 //! Compact chats: runs of finished tool calls fold into one summary line ("Ran 3 commands ·
 //! Edited 2 files"), the way Claude Code keeps its transcript quiet. It works on [`Entry`]s, so
-//! every agent gets it. The web client has a hand-written JS port, `foldSteps` in
-//! `crates/mothr-remote/assets/index.html`; change both together.
+//! every agent and every view gets the same.
 
 use crate::session::{Entry, ToolCall, ToolKind, ToolStatus};
 use serde::{Deserialize, Serialize};

@@ -1,6 +1,6 @@
 ---
 name: protocol-change
-description: Checklist for adding or changing a SessionEvent, SessionCommand, AppCommand or HubEvent (or an Entry variant) in Mothr so every layer stays in sync - core reducer, JS web-client port, drivers, hub, desktop store, mothr-client and the Kotlin app, and persisted transcripts. Use whenever a change touches crates/mothr-core/src/session.rs or hub.rs.
+description: Checklist for adding or changing a SessionEvent, SessionCommand, AppCommand or HubEvent (or an Entry variant) in Mothr so every layer stays in sync - core reducer, drivers, hub, desktop store, mothr-client, the shared views, and persisted transcripts. Use whenever a change touches crates/mothr-core/src/session.rs or hub.rs.
 ---
 
 # Change the session protocol
@@ -14,9 +14,9 @@ Four message types cross Mothr's layers, all in `crates/mothr-core`:
 | `AppCommand` (`#[serde(tag = "type")]`) | view → hub (`HubApi::dispatch`) | `hub.rs` |
 | `HubEvent` | hub → views (desktop `Store`, remote WS clients) | `hub.rs` |
 
-They're serialized as JSON to the web client and the phone, and `SessionState` (built by the
+They're serialized as JSON to the browser and the phone, and `SessionState` (built by the
 reducer) is what transcripts on disk contain. A change that compiles in Rust can still break
-the web client (plain JS) or old transcripts, so walk the whole list.
+older phone apps or old transcripts, so walk the whole list.
 
 The desktop is a client of the background hub process (`mothr-hubd`): it gets these over the
 hub's loopback endpoint through `mothr-client`'s `local.rs`, so anything it must call that isn't an
@@ -33,18 +33,13 @@ Start with `codegraph explore "<the type> <variant you're touching>"` to see eve
 1. **Core:** add the variant and handle it in `SessionState::apply` (`session.rs`). `apply`
    returns whether anything changed; keep that accurate. Add a unit test beside the existing
    ones in `session.rs`.
-2. **Web client:** port the same semantics to `applyEvent` in
-   `crates/mothr-remote/assets/index.html` ("JS port of mothr_core::SessionState::apply (keep
-   identical semantics)"), and render it if it's visible. No test compares the two reducers.
-3. **Driver(s):** emit it from `crates/mothr-agents/src/claude.rs` and/or `acp.rs`. If only
+2. **Driver(s):** emit it from `crates/mothr-agents/src/claude.rs` and/or `acp.rs`. If only
    one agent can produce it, that's fine; don't fake it for the others.
-4. **Desktop:** render it in `apps/desktop/src/ui/chat.rs` (or the view that owns it). The
-   `Store` already applies session events through the reducer.
-5. **Phone:** if users should see it there, map it in `crates/mothr-client/src/model.rs`
-   (`entry_view`) into a `views.rs` uniffi record/enum, then render it in
-   `apps/mobile/composeApp/src/commonMain/.../ChatScreen.kt`. New uniffi types regenerate the
-   Kotlin bindings on the next Gradle build.
-6. **Demo hub:** if it helps testing, emit it from `crates/mothr-remote/examples/demo.rs`.
+3. **Views:** render it in `crates/mothr-ui` (`transcript.rs`, or the view that owns it), which the
+   desktop, the phone and the browser share. The desktop's `Store` and `mothr-client`'s
+   (`model.rs`) already apply session events through the reducer; only what is outside the
+   transcript goes in `apps/desktop/src/ui` or `crates/mothr-pocket`.
+4. **Demo hub:** if it helps testing, emit it from `crates/mothr-remote/examples/demo.rs`.
 
 ## SessionCommand
 
@@ -53,9 +48,8 @@ Start with `codegraph explore "<the type> <variant you're touching>"` to see eve
    `AgentKind::supports_*` capability (`agent.rs`) and hide the control where unsupported.
 3. **Hub:** check whether `mothr-hub/src/lib.rs` intercepts it (queueing, edit & resend,
    persistence) before forwarding to the driver.
-4. **Callers:** desktop (`ChatView::dispatch` → `AppCommand::Session`), the web client's
-   sender in `index.html`, and `crates/mothr-client/src/lib.rs` (a method the Kotlin
-   `AppModel` calls).
+4. **Callers:** the shared view in `crates/mothr-ui` sends it through its `Host`; add a method there
+   only for something that isn't a plain command.
 
 ## AppCommand
 
@@ -65,16 +59,16 @@ Start with `codegraph explore "<the type> <variant you're touching>"` to see eve
 3. **Remote:** nothing to wire: `POST /api/command` deserializes `AppCommand` directly. Make
    sure that's acceptable for a remote caller (path checks: remote browsing can't leave a
    known repo).
-4. **Callers:** desktop through `Store::dispatch`; web client / `mothr-client` if remote users
-   need it.
+4. **Callers:** desktop through `Store::dispatch`; `mothr-pocket` through `Client::command` if the
+   phone and the browser need it.
 
 ## HubEvent
 
 1. **Core:** add it to `HubEvent`, and to `HubSnapshot` too if a late joiner needs the
    current value (the desktop resyncs from a snapshot when it lags).
 2. **Hub:** broadcast it.
-3. **Consumers:** `apps/desktop/src/store.rs::on_event`, the web client's WS handler, and
-   `crates/mothr-client/src/model.rs`.
+3. **Consumers:** `apps/desktop/src/store.rs::on_event` and `crates/mothr-client/src/model.rs`
+   (phone and browser).
 
 ## Persisted data
 
@@ -94,5 +88,5 @@ cargo test -p mothr-remote -p mothr-client -p mothr-hub
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-Then watch it end to end: the desktop app and the web client side by side (`run-mothr` skill)
+Then watch it end to end: the desktop app and the web app side by side (`run-mothr` skill)
 on the same chat, and the phone app if you touched `mothr-client`.

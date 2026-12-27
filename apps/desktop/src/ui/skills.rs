@@ -3,6 +3,8 @@
 //! repos and finds skills other agents keep on this computer; anything else (a GitHub repo, a
 //! git or SKILL.md link, a folder) goes in the box at the top.
 
+mod commands;
+
 use crate::store::Store;
 use crate::ui::kit::*;
 use crate::ui::tokens::{self, sz};

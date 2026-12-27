@@ -15,19 +15,19 @@ pub(super) const RAIL_W: f32 = 52.;
 const FINDER_KEYS: &str = if cfg!(target_os = "macos") { "⌘P" } else { "Ctrl+P" };
 
 /// A newer Mothr, offered in the sidebar.
-struct UpdateOffer {
-    label: String,
+pub(super) struct UpdateOffer {
+    pub(super) label: String,
     tooltip: String,
     icon: &'static str,
     /// Installing: shown, not clickable.
-    busy: bool,
+    pub(super) busy: bool,
     failed: bool,
     /// Clicking installs and restarts (otherwise it opens Settings → Updates).
-    can_update: bool,
+    pub(super) can_update: bool,
 }
 
 /// Chats working, or waiting on you, right now.
-struct Activity {
+pub(super) struct Activity {
     needs: Vec<(SessionId, String)>,
     working: Vec<(SessionId, String)>,
 }
@@ -37,8 +37,13 @@ impl Activity {
         self.needs.is_empty() && self.working.is_empty()
     }
 
+    /// Each of them, with whether it waits on you.
+    pub(super) fn waiting(&self) -> impl Iterator<Item = (bool, &SessionId, &str)> {
+        self.needs.iter().map(|(id, t)| (true, id, t.as_str())).chain(self.working.iter().map(|(id, t)| (false, id, t.as_str())))
+    }
+
     /// The chat to open: the first one waiting on you, else the first one working.
-    fn first(&self) -> Option<SessionId> {
+    pub(super) fn first(&self) -> Option<SessionId> {
         self.needs.first().or(self.working.first()).map(|(id, _)| *id)
     }
 
@@ -65,7 +70,7 @@ impl Activity {
 }
 
 impl Workspace {
-    fn activity(&self, cx: &App) -> Activity {
+    pub(super) fn activity(&self, cx: &App) -> Activity {
         let store = self.store.read(cx);
         let top = || store.sessions.iter().filter(|s| s.meta.parent.is_none());
         Activity {
@@ -77,7 +82,7 @@ impl Workspace {
         }
     }
 
-    fn update_offer(&self, cx: &App) -> Option<UpdateOffer> {
+    pub(super) fn update_offer(&self, cx: &App) -> Option<UpdateOffer> {
         let u = self.updater.read(cx);
         let can = u.can_install();
         let busy_chats = self.store.read(cx).sessions.iter().filter(|s| s.meta.status.is_live()).count();
@@ -120,11 +125,11 @@ impl Workspace {
         }
     }
 
-    fn click_update(&mut self, can_update: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn click_update(&mut self, can_update: bool, window: &mut Window, cx: &mut Context<Self>) {
         if can_update {
             Updater::update_now(&self.updater, cx);
         } else {
-            self.navigate(Route::Settings, window, cx);
+            self.open_settings(Some(Section::Updates), window, cx);
         }
     }
 
@@ -173,9 +178,12 @@ impl Workspace {
             .h_full()
             .w(sz(SIDEBAR_W))
             .flex_none()
-            .map(|d| if right { d.border_l_1() } else { d.border_r_1() })
-            .border_color(theme.sidebar_border)
+            .relative()
             .bg(theme.sidebar)
+            // The line to the page is no border: the tab of the page on screen opens it, so it has
+            // to be below the sidebar's rows.
+            .map(|d| if right { d.pl(px(1.)) } else { d.pr(px(1.)) })
+            .child(div().absolute().top_0().bottom_0().w(px(1.)).bg(theme.sidebar_border).map(|d| if right { d.left_0() } else { d.right_0() }))
             .child(self.render_sidebar_header(right, cx))
             .child(div().flex_1().min_h_0().child(self.sidebar.clone()))
             .when(!activity.is_empty(), |d| d.child(self.render_activity_row(&activity, cx)))
@@ -574,7 +582,7 @@ impl Workspace {
         // The card opens upwards from the footer, over the chat rather than off the window.
         let anchor = if right { Anchor::BottomRight } else { Anchor::BottomLeft };
         usage::limits_button(
-            self.store.clone(),
+            super::super::host::host(&self.store),
             current,
             self.usage_open,
             anchor,
@@ -628,7 +636,7 @@ impl Workspace {
                 .text_color(pal.success)
                 .cursor_pointer()
                 .hover(|d| d.bg(pal.success.opacity(0.18)))
-                .on_click(cx.listener(|this, _, window, cx| this.navigate(Route::Settings, window, cx)))
+                .on_click(cx.listener(|this, _, window, cx| this.open_settings(Some(Section::Remote), window, cx)))
                 .child(icon("radio-tower").size(sz(12.)))
                 .when(!compact || remote.connected_clients > 0, |d| d.child(label))
                 .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Mothr Remote is on").build(window, cx))

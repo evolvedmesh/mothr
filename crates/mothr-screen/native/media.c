@@ -66,8 +66,9 @@ static void set(AVCodecContext *ctx, const char *key, const char *value) {
 static void tune(AVCodecContext *ctx, const char *name) {
     if (!strcmp(name, "h264_nvenc")) {
         /* Ultra-low-latency tuning: no lookahead, no reordering, one frame in, one out. Capped
-         * VBR everywhere: an easy frame (typing, a cursor) costs what it needs, not the cap. */
-        set(ctx, "preset", "p3");
+         * VBR everywhere: an easy frame (typing, a cursor) costs what it needs, not the cap.
+         * p2 takes half as long as p3 (3 ms against 5.6 for 1440p on an RTX 4070) for about 1 dB. */
+        set(ctx, "preset", "p2");
         set(ctx, "tune", "ull");
         set(ctx, "rc", "vbr");
         set(ctx, "multipass", "disabled");

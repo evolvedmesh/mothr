@@ -3,7 +3,6 @@
 // A GUI app on Windows: no console window behind it. Debug builds keep the console for logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-mod assets;
 mod computers;
 mod hub_link;
 mod remote;
@@ -82,7 +81,7 @@ fn main() {
     let settings = linked.as_ref().map(|l| l.hub.settings()).unwrap_or_else(|_| Settings::load());
 
     gpui_kit::application()
-        .with_assets(assets::Assets)
+        .with_assets(mothr_ui::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
             cx.bind_keys([
@@ -94,9 +93,13 @@ fn main() {
                 KeyBinding::new("ctrl-`", ToggleTerminal, None),
                 KeyBinding::new("ctrl-~", ToggleTerminal, None),
                 KeyBinding::new("ctrl-shift-`", ToggleTerminal, None),
-                KeyBinding::new(k!("p"), OpenProjectPalette, None),
+                // The command palette, as in VS Code.
+                KeyBinding::new("f1", ui::palette::ShowCommands, None),
+                KeyBinding::new(k!("shift-p"), ui::palette::ShowCommands, None),
+                // The last binding of an action is the one shown for it.
                 KeyBinding::new(k!("k"), OpenProjectPalette, None),
-                KeyBinding::new(k!("shift-p"), OpenProjects, None),
+                KeyBinding::new(k!("p"), OpenProjectPalette, None),
+                KeyBinding::new(k!("shift-o"), OpenProjects, None),
                 KeyBinding::new(k!("b"), ToggleSidebar, None),
                 KeyBinding::new(k!(","), OpenSettings, None),
                 KeyBinding::new(k!("l"), FocusComposer, None),

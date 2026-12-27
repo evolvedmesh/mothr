@@ -10,7 +10,7 @@ use super::lightbox::{Lightbox, LightboxEvent, ViewImage};
 use super::picker::{PickerEvent, ProjectPicker};
 use super::resume::{ResumeEvent, ResumePicker};
 use super::projects::{Location, ProjectsEvent, ProjectsPage};
-use super::settings::SettingsView;
+use super::settings::{Section, SectionChanged, SettingsView};
 use super::sidebar::{DraftRow, Sidebar, SidebarEvent};
 use super::skills::SkillsPage;
 use super::split::{ChatSwitcher, DraggedChat, SwitcherEvent};
@@ -40,9 +40,11 @@ use mothr_core::*;
 use mothr_client::local::HubClient;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+mod commands;
 mod frame;
 
 /// Tags the undo toast of a deleted draft.
@@ -68,7 +70,8 @@ pub enum Route {
 enum Place {
     Home,
     Session(SessionId),
-    Settings,
+    /// One section of it.
+    Settings(Option<Section>),
     /// The gallery, or one page of a design.
     Designs(Option<(PathBuf, DesignPage)>),
     /// The list, or a folder or file of one project.
@@ -586,7 +589,7 @@ impl Workspace {
         match self.route {
             Route::Home => Place::Home,
             Route::Session(id) => Place::Session(id),
-            Route::Settings => Place::Settings,
+            Route::Settings => Place::Settings(self.settings_view.as_ref().map(|v| v.read(cx).section())),
             Route::Designs => Place::Designs(self.designs.read(cx).place(cx)),
             Route::Projects => Place::Projects(self.projects.read(cx).place(cx)),
             Route::Workspaces => Place::Workspaces,
@@ -632,7 +635,7 @@ impl Workspace {
                 self.home.update(cx, |h, cx| h.focus(window, cx));
             }
             Place::Session(id) => self.open_session(id, window, cx),
-            Place::Settings => self.navigate(Route::Settings, window, cx),
+            Place::Settings(section) => self.open_settings(section, window, cx),
             Place::Designs(p) => {
                 self.navigate(Route::Designs, window, cx);
                 self.designs.update(cx, |d, cx| d.restore(p, window, cx));
@@ -659,7 +662,10 @@ impl Workspace {
             let store = self.store.clone();
             let remote = self.remote.clone();
             let updater = self.updater.clone();
-            self.settings_view = Some(cx.new(|cx| SettingsView::new(store, remote, updater, window, cx)));
+            let view = cx.new(|cx| SettingsView::new(store, remote, updater, window, cx));
+            // Moving between its sections is history.
+            cx.subscribe(&view, |this, _, _: &SectionChanged, cx| this.queue_history_sync(cx)).detach();
+            self.settings_view = Some(view);
         }
         let active = match route {
             Route::Session(id) => Some(id),
@@ -683,6 +689,14 @@ impl Workspace {
         });
         self.refresh_drafts(cx);
         cx.notify();
+    }
+
+    /// Settings, on `section` or as it was left.
+    pub fn open_settings(&mut self, section: Option<Section>, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(Route::Settings, window, cx);
+        if let (Some(section), Some(view)) = (section, &self.settings_view) {
+            view.update(cx, |v, cx| v.show(section, cx));
+        }
     }
 
     /// The Design page, as it was left.
@@ -709,13 +723,13 @@ impl Workspace {
     }
 
     /// Screens and nearby computers.
-    fn open_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.navigate(Route::Remote, window, cx);
         self.remote_page.update(cx, |r, cx| r.focus(window, cx));
     }
 
     /// The skill library and discovery.
-    fn open_skills(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_skills(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.navigate(Route::Skills, window, cx);
         self.skills.update(cx, |s, cx| {
             s.refresh(cx);
@@ -1010,6 +1024,7 @@ impl Workspace {
                     workspace: None,
                     extra_projects: vec![],
                     worktree: (kind == "worktree").then(WorktreeRequest::default),
+                    account: None,
                 };
                 if let Some(id) = this.store.update(cx, |s, cx| s.dispatch(cmd, window, cx)) {
                     this.open_session(id, window, cx);
@@ -1037,11 +1052,14 @@ impl Workspace {
         }
         match open {
             Some("settings") => this.navigate(Route::Settings, window, cx),
-            Some("remote") => {
-                this.navigate(Route::Settings, window, cx);
-                if let Some(sv) = &this.settings_view {
-                    sv.read(cx).scroll_to_bottom();
-                }
+            // MOTHR_OPEN=settings:<section>, e.g. settings:new-chats; remote is settings:remote.
+            Some(s) if s.starts_with("settings:") => this.open_settings(Section::from_id(&s["settings:".len()..]), window, cx),
+            Some("remote") => this.open_settings(Some(Section::Remote), window, cx),
+            // MOTHR_OPEN=palette[:<text>]: the command palette, with this in its box (">" alone
+            // unless it says, e.g. palette:@theme).
+            Some(s) if s == "palette" || s.starts_with("palette:") => {
+                let text = s.strip_prefix("palette:").unwrap_or(">").to_string();
+                window.defer(cx, move |window, cx| crate::ui::palette::show(&text, window, cx));
             }
             // MOTHR_OPEN=editor: the prompt editor of the new chat, or of the open chat (with
             // MOTHR_PREFILL's text, MOTHR_EDITOR_LAYOUT=split|preview).
@@ -1315,7 +1333,7 @@ impl Workspace {
                 let id = this.store.read(cx).sessions.iter().rev().find(|s| s.meta.parent.is_none()).map(|s| s.meta.id);
                 if let Some(id) = id {
                     this.open_session(id, window, cx);
-                    super::pr::dev_form(&form[3..], this.store.clone(), id, window, cx);
+                    super::pr::dev_form(&form[3..], super::host::host(&this.store), id, window, cx);
                 }
             }
             _ => {}
@@ -1333,21 +1351,27 @@ impl Workspace {
         });
     }
 
-    /// Show an image in Mothr's viewer. In a chat you can step through all of its images.
+    /// Show an image in Mothr's viewer (`path` is on this computer). In a chat you can step
+    /// through all of its images.
     fn view_image(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let mut images: Vec<PathBuf> = match self.route {
-            Route::Session(id) => self.store.read(cx).session(id).map(|s| chat_images(&s.entries)).unwrap_or_default(),
+            Route::Session(id) => {
+                let store = self.store.read(cx);
+                store.session(id).map(|s| chat_images(&s.entries)).unwrap_or_default()
+            }
             _ => vec![],
         };
-        let index = match images.iter().position(|p| *p == path) {
-            Some(i) => i,
+        let store = self.store.clone();
+        let (index, resolve): (usize, mothr_ui::lightbox::Resolve) = match images.iter().position(|p| *p == path) {
+            // The chat names them where the hub has them; the viewer shows the copies here.
+            Some(i) => (i, Rc::new(move |p, cx| super::host::picture(store.read(cx), p, cx))),
             None => {
                 // Not part of the transcript (a composer attachment): show it on its own.
                 images = vec![path];
-                0
+                (0, Rc::new(|p, _| mothr_ui::host::Picture::File(p.to_path_buf())))
             }
         };
-        let lightbox = cx.new(|cx| Lightbox::new(images, index, cx));
+        let lightbox = cx.new(|cx| Lightbox::new(images, index, resolve, cx));
         self._subs.push(cx.subscribe_in(&lightbox, window, |this, _, ev: &LightboxEvent, window, cx| match ev {
             LightboxEvent::Close => this.close_image(window, cx),
         }));
@@ -1459,6 +1483,23 @@ impl Workspace {
         picker.update(cx, |p, cx| p.focus(window, cx));
         self.picker = Some(picker);
         cx.notify();
+    }
+
+    /// Put the keyboard in what the page is mostly for: a chat's message box, a page's search.
+    fn focus_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.route {
+            Route::Session(id) => {
+                if let Some(c) = self.chats.get(&id).cloned() {
+                    c.update(cx, |c, cx| c.focus(window, cx));
+                }
+            }
+            Route::Designs => self.designs.update(cx, |d, cx| d.focus(window, cx)),
+            Route::Projects => self.projects.update(cx, |p, cx| p.focus(window, cx)),
+            Route::Workspaces => self.workspaces.update(cx, |w, cx| w.focus(window, cx)),
+            Route::Skills => self.skills.update(cx, |s, cx| s.focus(window, cx)),
+            Route::Remote => self.remote_page.update(cx, |r, cx| r.focus(window, cx)),
+            _ => self.home.update(cx, |h, cx| h.focus(window, cx)),
+        }
     }
 
     /// Show or hide the sidebar and remember the choice for next launch.
@@ -1602,19 +1643,7 @@ impl Render for Workspace {
                     this.go_history(dir, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &FocusComposer, window, cx| match this.route {
-                Route::Session(id) => {
-                    if let Some(c) = this.chats.get(&id).cloned() {
-                        c.update(cx, |c, cx| c.focus(window, cx));
-                    }
-                }
-                Route::Designs => this.designs.update(cx, |d, cx| d.focus(window, cx)),
-                Route::Projects => this.projects.update(cx, |p, cx| p.focus(window, cx)),
-                Route::Workspaces => this.workspaces.update(cx, |w, cx| w.focus(window, cx)),
-                Route::Skills => this.skills.update(cx, |s, cx| s.focus(window, cx)),
-                Route::Remote => this.remote_page.update(cx, |r, cx| r.focus(window, cx)),
-                _ => this.home.update(cx, |h, cx| h.focus(window, cx)),
-            }))
+            .on_action(cx.listener(|this, _: &FocusComposer, window, cx| this.focus_page(window, cx)))
             // bottom leaves a strip to hold them and to drag the window by.
             .when(strip, |d| d.child(TitleBar::new()))
             .child(
@@ -1666,16 +1695,7 @@ impl Render for Workspace {
                                 .bottom(sz(8.))
                                 .map(|d| if sidebar_right { d.right(sz(side_w + 8.)) } else { d.left(sz(side_w + 8.)) })
                                 .occlude()
-                                .child(usage::panel(
-                                    store,
-                                    current.as_ref(),
-                                    cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        this.store.update(cx, |s, cx| {
-                                            s.dispatch(AppCommand::RefreshUsage, window, cx);
-                                        });
-                                    }),
-                                    cx,
-                                )),
+                                .child(usage::panel(&super::host::host(&self.store), current.as_ref(), cx)),
                         )
                     })
                     .when_some(self.picker.clone().map(|p| p.into_any_element()).or_else(|| self.resume.clone().map(|r| r.into_any_element())).or_else(|| self.switcher.clone().map(|s| s.into_any_element())), |el, picker| {
@@ -1718,7 +1738,7 @@ fn chat_images(entries: &[Entry]) -> Vec<PathBuf> {
     let mut out = vec![];
     for e in entries {
         match e {
-            Entry::User { attachments, .. } => out.extend(attachments.iter().filter(|a| super::chat::is_image(&a.path)).map(|a| a.path.clone())),
+            Entry::User { attachments, .. } => out.extend(attachments.iter().filter(|a| mothr_ui::message::is_image(&a.path)).map(|a| a.path.clone())),
             Entry::Image { path, .. } => out.push(path.clone()),
             _ => {}
         }
@@ -1756,19 +1776,19 @@ mod tests {
         let mut h = History { here: Some(Place::Home), ..Default::default() };
         h.arrive(Place::Home);
         assert!(h.back.is_empty(), "staying put isn't a step");
-        h.arrive(Place::Settings);
+        h.arrive(Place::Settings(None));
         h.arrive(Place::Projects(None));
-        assert_eq!(h.back, vec![Place::Home, Place::Settings]);
+        assert_eq!(h.back, vec![Place::Home, Place::Settings(None)]);
         h.forward.push(Place::Designs(None));
         h.arrive(Place::Home);
         assert!(h.forward.is_empty(), "a new place drops the forward steps");
-        assert_eq!(h.back, vec![Place::Home, Place::Settings, Place::Projects(None)]);
+        assert_eq!(h.back, vec![Place::Home, Place::Settings(None), Place::Projects(None)]);
     }
 
     #[test]
     fn forgetting_a_place_collapses_repeats() {
-        let mut h = History { back: vec![Place::Home, Place::Settings, Place::Home], ..Default::default() };
-        h.forget(&Place::Settings);
+        let mut h = History { back: vec![Place::Home, Place::Settings(None), Place::Home], ..Default::default() };
+        h.forget(&Place::Settings(None));
         assert_eq!(h.back, vec![Place::Home]);
     }
 }

@@ -5,15 +5,21 @@ edition.workspace = true
 license.workspace = true
 description = "Reads what an agent made (Markdown documents, slide decks, web pages) and exports it as PDF, DOCX, PPTX or self-contained HTML."
 
+[features]
+default = ["export"]
+# Making files (PDF, Word, PowerPoint, HTML). Reading Markdown and decks works without, which is
+# what the phone app and the web app need.
+export = ["dep:base64", "dep:which", "dep:zip", "dep:flate2", "dep:ttf-parser", "pulldown-cmark/html"]
+
 [dependencies]
 mothr-core.workspace = true
 anyhow.workspace = true
-base64.workspace = true
-which.workspace = true
-pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
-zip = { version = "9.8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-flate2 = "1"
-ttf-parser = "0.25"
+base64 = { workspace = true, optional = true }
+which = { workspace = true, optional = true }
+pulldown-cmark = { version = "0.13", default-features = false }
+zip = { version = "9.8", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
+flate2 = { version = "1", optional = true }
+ttf-parser = { version = "0.25", optional = true }
 
 [dev-dependencies]
 tempfile = "3"

@@ -119,13 +119,9 @@ fn head_tail(path: &Path, n: u64) -> Option<(String, String)> {
 
 // ---------------------------------------------------------------------------------- Claude
 
-fn claude_home() -> PathBuf {
-    std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".claude"))
-}
-
 /// Claude Code's sessions: one transcript per session, in a folder per project.
 pub fn claude_chats(limit: usize) -> Vec<PastChat> {
-    let root = claude_home().join("projects");
+    let root = crate::accounts::main_dir().join("projects");
     let mut files: Vec<(PathBuf, SystemTime)> = std::fs::read_dir(&root)
         .into_iter()
         .flatten()
@@ -215,7 +211,7 @@ fn user_text(content: &Value) -> Option<String> {
 
 /// The transcript file of a Claude session.
 fn claude_transcript_path(session_id: &str, cwd: &Path) -> Option<PathBuf> {
-    let root = claude_home().join("projects");
+    let root = crate::accounts::main_dir().join("projects");
     let file = format!("{session_id}.jsonl");
     // Claude names the folder after the path, every character but letters and digits a dash.
     let encoded: String = cwd.display().to_string().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();

@@ -1,7 +1,7 @@
 //! Sessions, transcript entries, the events agents emit and the reducer that applies them.
 //!
-//! The same reducer ([`SessionState::apply`]) runs in the hub, in the GPUI app and (ported
-//! to JS) in the remote web client, so every view of a session converges on the same state.
+//! The same reducer ([`SessionState::apply`]) runs in the hub, on the desktop, on the phone and
+//! in the browser, so every view of a session converges on the same state.
 
 use crate::agent::{AgentKind, PermissionMode};
 use crate::usage::ContextUsage;
@@ -326,6 +326,9 @@ pub struct SessionMeta {
     /// Design (those are Mothr design files).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub design_engine: Option<crate::DesignEngine>,
+    /// Which of the agent's accounts the chat runs on; None = its main one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<crate::AccountId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -402,6 +405,7 @@ impl SessionMeta {
             worktree: None,
             pr: None,
             design_engine: None,
+            account: None,
         }
     }
 

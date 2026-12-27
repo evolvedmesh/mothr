@@ -59,8 +59,9 @@ sed "s/@VERSION@/$version/g" "$here/Info.plist" > "$app/Contents/Info.plist"
 printf 'APPL????' > "$app/Contents/PkgInfo"
 install -m 644 "$here/Mothr.icns" "$app/Contents/Resources/Mothr.icns"
 install -m 644 "$repo/LICENSE" "$app/Contents/Resources/LICENSE"
-install -m 644 "$repo/apps/desktop/assets/fonts/OFL.txt" "$app/Contents/Resources/licenses/OFL-Geist.txt"
-install -m 644 "$repo/apps/desktop/assets/logos/NOTICE.md" "$app/Contents/Resources/licenses/NOTICE-logos.md"
+install -m 644 "$repo/crates/mothr-ui/assets/fonts/OFL.txt" "$app/Contents/Resources/licenses/OFL-Geist.txt"
+install -m 644 "$repo/crates/mothr-ui/assets/fonts/OFL-JetBrainsMono.txt" "$repo/crates/mothr-ui/assets/fonts/LICENSE-NerdFonts.txt" "$app/Contents/Resources/licenses/"
+install -m 644 "$repo/crates/mothr-ui/assets/logos/NOTICE.md" "$app/Contents/Resources/licenses/NOTICE-logos.md"
 
 if command -v plutil >/dev/null; then
     plutil -lint "$app/Contents/Info.plist"

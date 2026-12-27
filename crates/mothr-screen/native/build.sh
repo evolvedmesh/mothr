@@ -60,6 +60,18 @@ mkdir -p "$build" "$prefix/include"
 tar -xJf "$work/src/ffmpeg-$FFMPEG_VERSION.tar.xz" -C "$build"
 tar -xzf "$work/src/nv-codec-headers-$NVHEADERS_VERSION.tar.gz" -C "$build"
 
+# FFmpeg starts NVENC over, with a full frame, for every change of bitrate. NVENC follows one
+# without (resetEncoder and forceIDR are optional), and on a link that keeps changing those full
+# frames are what makes the picture pulse.
+nvenc="$build/ffmpeg-$FFMPEG_VERSION/libavcodec/nvenc.c"
+awk '/if \(reconfig_bitrate\) \{/ && !done { inside = 1 }
+     inside && /params\.(resetEncoder|forceIDR) = 1;/ { sub(/= 1;/, "= 0;"); if (++n == 2) { inside = 0; done = 1 } }
+     { print } END { exit !done }' "$nvenc" >"$nvenc.mothr" || {
+    echo "mothr-media: FFmpeg's nvenc.c changed; look at the bitrate patch in build.sh" >&2
+    exit 1
+}
+mv "$nvenc.mothr" "$nvenc"
+
 # The NVIDIA headers (loaded at run time from the driver, nothing linked).
 case "$target" in
 linux-x64 | windows-x64)

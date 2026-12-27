@@ -11,7 +11,7 @@ fn drafts_are_saved_shared_and_survive_a_restart() {
     // SAFETY: this test binary runs this one test, so nothing else reads the environment.
     unsafe { std::env::set_var("MOTHR_HOME", &home) };
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
-    let settings = Settings { project_roots: vec![home.clone()], usage_poll_secs: 3600, ..Default::default() };
+    let settings = Settings { project_roots: vec![home.clone()], usage_poll_secs: 0, ..Default::default() };
 
     let hub = Hub::start(rt.handle().clone(), settings.clone());
     let mut rx = hub.subscribe();
