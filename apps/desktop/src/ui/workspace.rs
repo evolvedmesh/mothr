@@ -1343,10 +1343,16 @@ impl Workspace {
         });
     }
 
-    /// Show an image in Mothr's viewer. In a chat you can step through all of its images.
+    /// Show an image in Mothr's viewer (`path` is on this computer). In a chat you can step
+    /// through all of its images.
     fn view_image(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let mut images: Vec<PathBuf> = match self.route {
-            Route::Session(id) => self.store.read(cx).session(id).map(|s| chat_images(&s.entries)).unwrap_or_default(),
+            Route::Session(id) => {
+                let store = self.store.read(cx);
+                let images = store.session(id).map(|s| chat_images(&s.entries)).unwrap_or_default();
+                // The chat names them where the hub has them; the viewer shows the copies here.
+                images.iter().map(|p| crate::repo::local_path(&store.hub, p, cx)).collect()
+            }
             _ => vec![],
         };
         let index = match images.iter().position(|p| *p == path) {
