@@ -85,7 +85,7 @@ pub fn card(r: &CommitRef, id: impl Into<ElementId>, pal: &tokens::Palette) -> S
         .child(
             div()
                 .flex_none()
-                .text_size(sz(tokens::text::XS))
+                .text_size(tokens::note())
                 .text_color(pal.text_faint)
                 .child(format!("{repo} · {}", r.date)),
         )

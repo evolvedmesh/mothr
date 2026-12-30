@@ -156,7 +156,7 @@ impl Render for PairPage {
                         v_flex()
                             .gap(sz(8.))
                             .child(div().text_size(sz(tokens::text::SM)).text_color(pal.text_muted).child("Pairing link"))
-                            .child(Input::new(&self.link).large())
+                            .child(Input::new(&self.link).large().tappable())
                             .when_some(self.error.clone(), |d, e| d.child(div().text_size(sz(tokens::text::SM)).text_color(pal.danger).child(e)))
                             .child(if scans { pair.outline() } else { pair.primary() }),
                     )

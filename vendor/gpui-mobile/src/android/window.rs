@@ -1378,7 +1378,8 @@ impl AndroidWindow {
     ) -> Result<gpui_wgpu::WgpuContext> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
-            flags: wgpu::InstanceFlags::default(),
+            // A debug build names what it makes, which now and then crashes the emulator's driver.
+            flags: wgpu::InstanceFlags::default() | wgpu::InstanceFlags::DISCARD_HAL_LABELS,
             backend_options: wgpu::BackendOptions::default(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
             display: Some(Box::new(raw.clone())),
@@ -1555,6 +1556,11 @@ impl PlatformWindow for AndroidPlatformWindow {
 
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
         *self.input_handler.borrow_mut() = Some(input_handler);
+        super::text_input::drawn();
+    }
+
+    fn set_text_input_configuration(&mut self, configuration: gpui::TextInputConfiguration) {
+        super::text_input::configure(configuration);
     }
 
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
@@ -1648,6 +1654,7 @@ impl PlatformWindow for AndroidPlatformWindow {
         let callback: Box<dyn FnMut(RequestFrameOptions)> = Box::new(move |options| {
             super::text_input::drain(&input_handler, &mut **input_callback.lock());
             callback(options);
+            super::text_input::sync(&input_handler);
         });
         // PlatformWindow gives us Box<dyn FnMut(...)> (not Send).
         // AndroidWindow::on_request_frame requires Send.  On Android the

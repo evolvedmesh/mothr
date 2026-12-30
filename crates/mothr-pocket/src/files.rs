@@ -5,9 +5,8 @@ use crate::platform::{File, platform};
 use crate::shell::{self, Route};
 use crate::ui::*;
 use gpui_kit::component::{
-    Sizable as _,
     h_flex,
-    input::{Editor, EditorState, Input, InputEvent, InputState},
+    input::{Editor, EditorState, InputEvent, InputState},
     text::{TextView, TextViewState},
     v_flex,
 };
@@ -52,7 +51,7 @@ pub struct FileFinder {
 
 impl FileFinder {
     pub fn new(project: PathBuf, hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a file"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a file").input_action(TextInputAction::Search));
         let sub = cx.subscribe_in(&search, window, |this, _, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.find(cx);
@@ -115,14 +114,14 @@ impl Render for FileFinder {
                             .flex_1()
                             .min_w_0()
                             .child(div().truncate().child(highlighted(&name, &names, pal.text, pal.brand)))
-                            .when(!folder.is_empty(), |d| d.child(div().truncate().text_size(sz(tokens::text::XS)).child(highlighted(&folder, &folders, pal.text_faint, pal.brand)))),
+                            .when(!folder.is_empty(), |d| d.child(div().truncate().text_size(sz(tokens::text::SM)).child(highlighted(&folder, &folders, pal.text_faint, pal.brand)))),
                     ),
             );
         }
         v_flex()
             .w_full()
             .map(|d| if finding { d.flex_1().min_h_0() } else { d.flex_none() })
-            .child(div().flex_none().px(sz(14.)).pt(sz(10.)).pb(sz(6.)).child(Input::new(&self.search).large().cleanable(true).prefix(icon("search").size(sz(15.)).text_color(pal.text_faint))))
+            .child(div().flex_none().px(sz(14.)).pt(sz(10.)).pb(sz(6.)).child(search_field(&self.search, &pal)))
             .when(finding, |d| d.child(list))
     }
 }
@@ -183,7 +182,7 @@ impl Render for FolderPage {
                             })
                             .child(icon(file_icon(&e.name, dir)).flex_none().size(sz(17.)).text_color(if dir { pal.brand } else { pal.text_muted }))
                             .child(div().flex_1().min_w_0().truncate().text_size(sz(tokens::text::READ)).child(e.name.clone()))
-                            .when(!dir, |d| d.child(div().flex_none().text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child(human(e.size)))),
+                            .when(!dir, |d| d.child(div().flex_none().text_size(sz(tokens::text::SM)).text_color(pal.text_faint).child(human(e.size)))),
                     );
                 }
                 if l.truncated {

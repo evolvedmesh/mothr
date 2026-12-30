@@ -30,6 +30,11 @@ On Android, GPUI runs on a thread that lives as long as the process, not the act
 connection service keeps the process alive after the app is swiped away, and a new activity
 attaches to the window that is already there.
 
+The on-screen keyboard edits a hidden `EditText` that mirrors the focused GPUI field, which is what
+gives it autocorrection, suggestions and the caret (`vendor/gpui-mobile/README.md`).
+`MainActivity.KeyboardMotion` passes on where the keyboard is in every frame of its animation, so
+the screen moves with it.
+
 `androidApp/src/main/java/dev/gpui/mobile` holds the few Java classes gpui-mobile finds by name
 (Apache-2.0, changed; see the README there).
 

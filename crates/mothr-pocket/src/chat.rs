@@ -4,7 +4,7 @@
 use crate::chats::{chat_menu, subagents};
 use crate::host::host;
 use crate::hub::{self, Hub};
-use crate::platform::{File, platform};
+use crate::platform::{File, Haptic, platform};
 use crate::shell::{self, Route};
 use crate::ui::*;
 use gpui_kit::component::{
@@ -115,7 +115,10 @@ impl ChatPage {
 
     fn on_composer(&mut self, ev: &ComposerEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
-            ComposerEvent::Sent => self.transcript.update(cx, |t, cx| t.scroll_to_end(cx)),
+            ComposerEvent::Sent => {
+                platform(cx).haptic(Haptic::Tick);
+                self.transcript.update(cx, |t, cx| t.scroll_to_end(cx));
+            }
             ComposerEvent::Editing => {
                 let editing = self.composer.read(cx).editing().cloned();
                 self.transcript.update(cx, |t, cx| t.set_editing(editing, cx));
@@ -188,7 +191,9 @@ impl ChatPage {
         })
         .detach();
         self.editor = Some(editor.clone());
-        shell::open_view(Route::Editor, editor.into(), window, cx);
+        shell::open_view(Route::Editor, editor.clone().into(), window, cx);
+        // Once it is on screen: the keyboard stays up between the two fields.
+        window.defer(cx, move |window, cx| editor.update(cx, |e, cx| e.focus_end(window, cx)));
     }
 
     // ------------------------------------------------------------------------------- drawing
@@ -209,7 +214,7 @@ impl ChatPage {
         let in_repo = self.host.in_repo(id, cx);
         let pr = m.pr.clone();
 
-        let mut chips = h_flex().id("about").flex_none().w_full().px(sz(14.)).pb(sz(9.)).gap(sz(7.)).items_center().overflow_x_scroll();
+        let mut chips = h_flex().id("about").flex_none().w_full().px(sz(14.)).pb(sz(10.)).gap(sz(8.)).items_center().overflow_x_scroll();
         chips = chips.child(div().flex_none().child(status_pill(&format!("chat-{id}"), &m.status, elapsed, false, cx)));
         if changed || dirty > 0 {
             let label = if changed { format!("+{added} −{removed}") } else { format!("{dirty} changed") };
@@ -226,6 +231,9 @@ impl ChatPage {
                 None => ("Commit & push".to_string(), "git-pull-request"),
             };
             chips = chips.child(chip("pr", Some(icon_name), label, pal.text_muted, &pal).on_click(move |_, window, cx| shell::open(Route::PullRequest(id), window, cx)));
+        }
+        if m.parent.is_none() {
+            chips = chips.child(chip("terminal", Some("square-terminal"), "Terminal", pal.text_muted, &pal).on_click(move |_, window, cx| shell::open(Route::Terminal(id), window, cx)));
         }
         if let Some(w) = &m.worktree {
             let label = if w.creating { "Creating worktree…".to_string() } else if w.removed { "worktree removed".to_string() } else { mothr_ui::worktree::short_branch(&w.branch).to_string() };
@@ -244,11 +252,10 @@ impl ChatPage {
             .child(
                 bar()
                     .child(back())
-                    .child(div().flex_none().pr(sz(10.)).child(agent_avatar(m.agent, 30.)))
+                    .child(div().flex_none().pr(sz(10.)).child(agent_avatar(m.agent, 34.)))
                     .child(titles(m.title.clone(), Some(format!("{who} · {}", m.projects_label())), &pal))
-                    .when(m.parent.is_none(), |d| d.child(icon_button("terminal", "square-terminal").text_color(pal.text_muted).on_click(move |_, window, cx| shell::open(Route::Terminal(id), window, cx))))
                     .child(
-                        Button::new("more").ghost().w(sz(38.)).h(sz(42.)).icon(icon("ellipsis-vertical").size(sz(19.))).dropdown_menu(move |menu, _, cx| chat_menu(menu, &hub, id, cx)),
+                        Button::new("more").ghost().w(sz(40.)).h(sz(44.)).rounded_full().icon(icon("ellipsis-vertical").size(sz(20.))).dropdown_menu(move |menu, _, cx| chat_menu(menu, &hub, id, cx)),
                     ),
             )
             .child(chips)

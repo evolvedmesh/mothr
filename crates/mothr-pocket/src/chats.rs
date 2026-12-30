@@ -22,18 +22,17 @@ use mothr_core::*;
 use mothr_ui::chats::{self, Backing, Subagents};
 use mothr_ui::kit::*;
 use mothr_ui::menus::copy_text;
-use mothr_ui::tokens::{self, Palette, sz};
+use mothr_ui::tokens::{self, sz};
 
 pub struct ChatsPage {
     hub: Entity<Hub>,
     search: Entity<InputState>,
-    searching: bool,
     _subs: Vec<Subscription>,
 }
 
 impl ChatsPage {
     pub fn new(hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats").input_action(TextInputAction::Search));
         let subs = vec![
             cx.observe(&hub, |_, _, cx| cx.notify()),
             cx.observe(&crate::updates::updates(cx), |_, _, cx| cx.notify()),
@@ -43,7 +42,7 @@ impl ChatsPage {
                 }
             }),
         ];
-        Self { hub, search, searching: false, _subs: subs }
+        Self { hub, search, _subs: subs }
     }
 
     fn render_head(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -55,20 +54,20 @@ impl ChatsPage {
             _ => pal.warning,
         };
         let name = h.name();
-        let searching = self.searching;
         // A page in a browser is about the computer it came from.
         let web = platform(cx).kind() == Kind::Web;
         let elsewhere = shell::computers(cx).map_or(0, |c| c.read(cx).waiting_elsewhere(cx));
         bar()
-            .h(sz(62.))
+            .h(sz(68.))
             .pl(sz(18.))
+            .pr(sz(14.))
             .child(
                 v_flex()
                     .id("computer")
                     .flex_1()
                     .min_w_0()
                     .when(!web, |d| d.cursor_pointer().on_click(|_, window, cx| crate::computers::open_switcher(window, cx)))
-                    .child(div().text_size(sz(tokens::text::XXL)).font_weight(FontWeight::SEMIBOLD).line_height(relative(1.15)).child("Chats"))
+                    .child(div().text_size(sz(tokens::text::XXL)).font_weight(FontWeight::BOLD).line_height(relative(1.2)).child("Chats"))
                     .child(
                         h_flex()
                             .gap(sz(6.))
@@ -81,17 +80,7 @@ impl ChatsPage {
                             .when(elsewhere > 0, |d| d.child(div().flex_none().text_color(pal.warning).child(format!("{elsewhere} waiting elsewhere")))),
                     ),
             )
-            .child(icon_button("search", if searching { "x" } else { "search" }).on_click(cx.listener(|this, _, window, cx| {
-                this.searching = !this.searching;
-                this.search.update(cx, |s, cx| {
-                    s.set_value("", window, cx);
-                    if this.searching {
-                        s.focus(window, cx);
-                    }
-                });
-                cx.notify();
-            })))
-            .child(icon_button("new-chat", "square-pen").text_color(pal.brand).on_click(|_, window, cx| shell::open_only(Route::New(Start::default()), window, cx)))
+            .child(icon_button("new-chat", "square-pen").bg(pal.text).text_color(pal.bg).on_click(|_, window, cx| shell::open_only(Route::New(Start::default()), window, cx)))
     }
 
     /// A request, with what can be answered here answered here.
@@ -109,7 +98,9 @@ impl ChatsPage {
             let (hub, command) = (self.hub.clone(), r.command.clone());
             answers = answers.child(
                 Button::new(SharedString::from(format!("{key}-{i}")))
-                    .h(sz(38.))
+                    .large()
+                    .h(sz(44.))
+                    .rounded(sz(tokens::radius::LG))
                     .flex_1()
                     .label(r.label.clone())
                     .when(r.allow, |b| b.primary())
@@ -121,13 +112,14 @@ impl ChatsPage {
         }
         v_flex()
             .id(SharedString::from(a.key.clone()))
-            .mx(sz(12.))
-            .p(sz(14.))
-            .gap(sz(6.))
-            .rounded(sz(tokens::radius::LG))
+            .mx(sz(14.))
+            .p(sz(16.))
+            .gap(sz(8.))
+            .rounded(sz(tokens::radius::XXL))
             .border_1()
-            .border_color(pal.warning.opacity(0.35))
-            .bg(pal.warning.opacity(0.06))
+            .border_color(pal.border)
+            .bg(pal.surface)
+            .shadow(tokens::shadow_sm(&pal))
             .cursor_pointer()
             .on_click(move |_, window, cx| {
                 for (i, id) in path.iter().enumerate() {
@@ -136,14 +128,27 @@ impl ChatsPage {
             })
             .child(
                 h_flex()
-                    .gap(sz(8.))
+                    .gap(sz(12.))
                     .items_center()
-                    .child(agent_avatar(a.agent, 22.))
-                    .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(a.chat_title.clone()))
-                    .child(div().flex_none().text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child(relative_time(a.at))),
+                    .child(agent_avatar(a.agent, 36.))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().text_size(sz(tokens::text::READ)).font_weight(FontWeight::SEMIBOLD).child(a.chat_title.clone()))
+                            .child(
+                                h_flex()
+                                    .gap(sz(6.))
+                                    .items_center()
+                                    .text_size(sz(tokens::text::SM))
+                                    .text_color(pal.warning)
+                                    .child(div().flex_none().size(sz(7.)).rounded_full().bg(pal.warning))
+                                    .child(div().min_w_0().truncate().child(a.title.clone())),
+                            ),
+                    )
+                    .child(div().flex_none().self_start().text_size(sz(tokens::text::SM)).text_color(pal.text_faint).child(relative_time(a.at))),
             )
-            .child(div().text_size(sz(tokens::text::SM)).text_color(pal.warning).child(a.title.clone()))
-            .child(div().max_h(sz(76.)).overflow_hidden().text_size(sz(tokens::text::BASE)).text_color(pal.text_muted).child(text))
+            .child(div().max_h(sz(84.)).overflow_hidden().text_size(sz(tokens::text::BASE)).text_color(pal.text_muted).child(text))
             .when(!a.replies.is_empty(), |d| d.child(answers))
             .into_any_element()
     }
@@ -153,38 +158,9 @@ impl ChatsPage {
         let (id, hub) = (d.id, self.hub.clone());
         let place = if d.general { "General".to_string() } else { d.project.as_ref().map(|p| p.name.clone()).unwrap_or_default() };
         let text = d.text.lines().find(|l| !l.trim().is_empty()).unwrap_or("New chat").to_string();
-        h_flex()
-            .id(SharedString::from(format!("draft-{id}")))
-            .mx_2()
-            .pl(sz(10.))
-            .pr(sz(4.))
-            .py(sz(7.))
-            .gap(sz(12.))
-            .items_center()
-            .rounded(sz(tokens::radius::MD))
-            .cursor_pointer()
-            .active(|s| s.bg(pal.surface_hover))
+        chats::draft(id, d.agent, text, &place, Backing::Own, cx)
+            .pr(px(0.))
             .on_click(move |_, window, cx| shell::open_only(Route::New(Start { draft: Some(id), ..Default::default() }), window, cx))
-            .child(
-                div()
-                    .flex_none()
-                    .size(sz(36.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(sz(tokens::radius::MD))
-                    .border_1()
-                    .border_dashed()
-                    .border_color(pal.border_strong)
-                    .child(icon("pencil").size(sz(15.)).text_color(pal.text_faint)),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().truncate().text_size(sz(tokens::text::READ)).text_color(pal.text_muted).child(text))
-                    .child(div().truncate().text_size(sz(tokens::text::SM)).text_color(pal.text_faint).child(if place.is_empty() { "Draft".to_string() } else { format!("Draft · {place}") })),
-            )
             .child(icon_button(SharedString::from(format!("drop-{id}")), "x").text_color(pal.text_faint).on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 delete_draft(&hub, id, window, cx);
@@ -313,7 +289,7 @@ pub fn ask_text(title: &'static str, value: &str, placeholder: &'static str, don
     let done = std::rc::Rc::new(done);
     window.open_dialog(cx, move |dialog, window, _| {
         let (field, input, done) = (input.clone(), input.clone(), done.clone());
-        dialog.title(title).w(mothr_ui::pr::fit(400., window)).content(move |content, _, _| content.child(Input::new(&field).large())).footer(
+        dialog.title(title).w(mothr_ui::pr::fit(400., window)).content(move |content, _, _| content.child(Input::new(&field).large().tappable())).footer(
             DialogFooter::new()
                 .gap(sz(8.))
                 .child(Button::new("cancel").ghost().tappable().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
@@ -328,10 +304,6 @@ pub fn ask_text(title: &'static str, value: &str, placeholder: &'static str, don
     });
 }
 
-fn heading(text: &'static str, pal: &Palette) -> Div {
-    div().px(sz(18.)).pt(sz(16.)).pb(sz(4.)).text_size(sz(tokens::text::SM)).font_weight(FontWeight::MEDIUM).text_color(pal.text_faint).child(text)
-}
-
 impl Render for ChatsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = tokens::p(cx);
@@ -343,7 +315,9 @@ impl Render for ChatsPage {
         let groups = store.groups(&query);
         let empty = requests.is_empty() && drafts.is_empty() && groups.is_empty();
 
-        let mut list = scroll("chats").pb(sz(20.));
+        // It scrolls away with the list, like in the phone's own lists.
+        let search = || div().flex_none().w_full().px(sz(14.)).pt(sz(4.)).child(search_field(&self.search, &pal));
+        let mut list = scroll("chats").pb(sz(24.)).child(search());
         if !requests.is_empty() {
             list = list.child(heading("Needs you", &pal)).child(v_flex().gap(sz(10.)).pt(sz(4.)).children(requests.iter().map(|a| self.render_request(a, cx))));
         }
@@ -362,7 +336,6 @@ impl Render for ChatsPage {
             .size_full()
             .child(self.render_head(cx))
             .children(crate::updates::banner(cx))
-            .when(self.searching, |d| d.child(div().flex_none().px(sz(14.)).pb(sz(8.)).child(Input::new(&self.search).large().prefix(icon("search").size(sz(15.)).text_color(pal.text_faint)))))
             .map(|d| {
                 if !empty {
                     return d.child(list);
@@ -375,7 +348,7 @@ impl Render for ChatsPage {
                     empty_state("message-square", "No chats yet", "Start one, and the agent works on your computer.", cx)
                         .child(Button::new("first-chat").primary().tappable().icon(icon("plus")).label("New chat").on_click(|_, window, cx| shell::open_only(Route::New(Start::default()), window, cx)))
                 };
-                d.child(div().flex_1().min_h_0().flex().items_center().justify_center().child(body))
+                d.when(!query.is_empty(), |d| d.child(search())).child(div().flex_1().min_h_0().flex().items_center().justify_center().child(body))
             })
     }
 }

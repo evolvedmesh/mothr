@@ -3,6 +3,7 @@
 
 use crate::chat::ChatPage;
 use crate::hub::{Computers, ComputersEvent, Hub, HubEvent};
+use crate::motion::{IN, Moving, OUT, Pull};
 use crate::platform::{self, DeviceEvent, Insets};
 use crate::prefs;
 use crate::ui::*;
@@ -90,7 +91,38 @@ struct Page {
 struct Sheet {
     title: SharedString,
     view: AnyView,
-    seq: usize,
+    /// On its way in, or out once it was closed.
+    moving: Option<Moving>,
+    closing: bool,
+    pull: Pull,
+    /// Where it was let go of, while it returns to its place.
+    from: f32,
+    scroll: ScrollHandle,
+}
+
+/// What fills the screen of a phone: a page, or the tabs under all of them.
+#[derive(Clone)]
+enum Layer {
+    Tabs,
+    Page { view: AnyView, seq: usize },
+}
+
+impl Layer {
+    fn seq(&self) -> usize {
+        match self {
+            Self::Tabs => 0,
+            Self::Page { seq, .. } => *seq,
+        }
+    }
+}
+
+/// One layer giving way to another.
+struct Turn {
+    /// What was on screen.
+    was: Layer,
+    /// The new one comes over it; otherwise it goes off the new one.
+    forward: bool,
+    moving: Moving,
 }
 
 pub struct Shell {
@@ -99,6 +131,11 @@ pub struct Shell {
     /// The tabs of the computer on screen; made again for another one.
     tabs: Option<Tabs>,
     pages: Vec<Page>,
+    /// What is on top, and how it got there while that is still to be seen.
+    top: Layer,
+    turn: Option<Turn>,
+    /// Counts the times another tab was picked, so each one eases in.
+    tab_seq: usize,
     sheet: Option<Sheet>,
     lightbox: Option<(Entity<Lightbox>, Subscription)>,
     insets: Insets,
@@ -175,7 +212,7 @@ pub fn close_chat(id: SessionId, window: &mut Window, cx: &mut App) {
 
 pub fn show_tab(tab: Tab, window: &mut Window, cx: &mut App) {
     with_shell(window, cx, move |s, _, cx| {
-        s.tab = tab;
+        s.pick_tab(tab);
         s.pages.clear();
         s.pages_changed(cx);
     });
@@ -185,15 +222,14 @@ pub fn open_sheet(title: impl Into<SharedString>, view: impl Into<AnyView>, wind
     let (title, view) = (title.into(), view.into());
     with_shell(window, cx, move |s, window, cx| {
         window.blur(cx);
-        s.seq += 1;
-        s.sheet = Some(Sheet { title, view, seq: s.seq });
+        s.sheet = Some(Sheet { title, view, moving: Some(Moving::new(IN)), closing: false, pull: Pull::default(), from: 0., scroll: ScrollHandle::new() });
         cx.notify();
     });
 }
 
 pub fn close_sheet(window: &mut Window, cx: &mut App) {
     with_shell(window, cx, |s, _, cx| {
-        s.sheet = None;
+        s.dismiss_sheet();
         cx.notify();
     });
 }
@@ -237,6 +273,9 @@ impl Shell {
             tab: Tab::Chats,
             tabs: None,
             pages: vec![],
+            top: Layer::Tabs,
+            turn: None,
+            tab_seq: 0,
             sheet: None,
             lightbox: None,
             insets: Insets::default(),
@@ -257,6 +296,8 @@ impl Shell {
     /// Another computer is on screen: its own tabs, and nothing open from the last one.
     fn switched(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pages.clear();
+        self.top = Layer::Tabs;
+        self.turn = None;
         self.sheet = None;
         self.lightbox = None;
         self.open_chats.clear();
@@ -344,6 +385,22 @@ impl Shell {
         }
     }
 
+    fn pick_tab(&mut self, tab: Tab) {
+        if self.tab != tab {
+            self.tab = tab;
+            self.tab_seq += 1;
+        }
+    }
+
+    /// Have the sheet leave. Returns whether there was one to close.
+    fn dismiss_sheet(&mut self) -> bool {
+        let Some(sheet) = self.sheet.as_mut().filter(|s| !s.closing) else { return false };
+        sheet.closing = true;
+        sheet.from = sheet.pull.by;
+        sheet.moving = Some(Moving::new(OUT));
+        true
+    }
+
     fn push(&mut self, route: Route, view: AnyView, cx: &mut Context<Self>) {
         self.seq += 1;
         self.sheet = None;
@@ -383,8 +440,15 @@ impl Shell {
         self.push(route, view, cx);
     }
 
-    /// Ask for the transcripts of the chats that are on screen.
+    /// Ask for the transcripts of the chats that are on screen, and turn to what is on top now.
     fn pages_changed(&mut self, cx: &mut Context<Self>) {
+        let top = self.pages.last().map_or(Layer::Tabs, |p| Layer::Page { view: p.view.clone(), seq: p.seq });
+        if top.seq() != self.top.seq() {
+            // Pages are numbered as they open, so a lower number was there before.
+            let forward = top.seq() > self.top.seq();
+            let was = std::mem::replace(&mut self.top, top);
+            self.turn = Some(Turn { was, forward, moving: Moving::new(if forward { IN } else { OUT }) });
+        }
         let mut ids: Vec<SessionId> = vec![];
         for id in self.pages.iter().filter_map(|p| p.route.chat()) {
             if !ids.contains(&id) {
@@ -407,13 +471,13 @@ impl Shell {
     fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if window.has_active_dialog(cx) {
             window.close_dialog(cx);
-        } else if self.lightbox.take().is_some() || self.sheet.take().is_some() {
+        } else if self.lightbox.take().is_some() || self.dismiss_sheet() {
             cx.notify();
         } else if self.pages.pop().is_some() {
             window.blur(cx);
             self.pages_changed(cx);
         } else if self.tab != Tab::Chats {
-            self.tab = Tab::Chats;
+            self.pick_tab(Tab::Chats);
             cx.notify();
         } else {
             return false;
@@ -463,7 +527,7 @@ impl Shell {
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let pal = tokens::p(cx);
         let waiting = self.hub().map_or(0, |h| h.read(cx).conn.needs_you);
-        let mut bar = h_flex().flex_none().w_full().h(sz(56.)).items_center().border_t_1().border_color(pal.border).bg(pal.chrome);
+        let mut bar = h_flex().flex_none().w_full().h(sz(60.)).items_center().border_t_1().border_color(pal.border).bg(pal.chrome);
         for tab in Tab::ALL {
             let (label, icon_name) = tab.look();
             let on = self.tab == tab;
@@ -478,17 +542,25 @@ impl Shell {
                     .gap(sz(3.))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.tab = tab;
+                        this.pick_tab(tab);
                         cx.notify();
                     }))
                     .child(
                         div()
                             .relative()
-                            .px(sz(14.))
-                            .py(sz(3.))
-                            .rounded_full()
-                            .when(on, |d| d.bg(pal.brand_soft))
-                            .child(icon(icon_name).size(sz(19.)).text_color(if on { pal.brand } else { color }))
+                            .px(sz(16.))
+                            .py(sz(4.))
+                            // The pill grows out of the picture of the tab that was picked.
+                            .when(on, |d| {
+                                let pill = div().absolute().top_0().bottom_0().rounded_full().bg(pal.brand_soft);
+                                d.child(if self.tab_seq == 0 {
+                                    pill.left_0().right_0().into_any_element()
+                                } else {
+                                    let ease = Animation::new(tokens::motion::BASE).with_easing(ease_out_quint());
+                                    pill.with_animation(("tab-pill", self.tab_seq), ease, |d, t| d.left(sz(16. * (1. - t))).right(sz(16. * (1. - t))).opacity(t)).into_any_element()
+                                })
+                            })
+                            .child(icon(icon_name).size(sz(21.)).text_color(if on { pal.brand } else { color }))
                             .when(tab == Tab::Chats && waiting > 0, |d| {
                                 d.child(
                                     div()
@@ -503,14 +575,14 @@ impl Shell {
                                         .justify_center()
                                         .rounded_full()
                                         .bg(pal.warning)
-                                        .text_size(sz(10.))
+                                        .text_size(sz(10.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.bg)
                                         .child(waiting.to_string()),
                                 )
                             }),
                     )
-                    .child(div().text_size(sz(10.5)).font_weight(FontWeight::MEDIUM).text_color(color).child(label)),
+                    .child(div().text_size(sz(tokens::text::XS)).font_weight(FontWeight::MEDIUM).text_color(color).child(label)),
             );
         }
         bar
@@ -548,57 +620,162 @@ impl Shell {
         )
     }
 
+    /// A page beside others, where there is room: it eases into its place.
     fn render_page(&self, page: &Page) -> AnyElement {
         div()
             .size_full()
             .relative()
             .child(page.view.clone())
-            .with_animation(("page", page.seq), Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()), |d, t| d.opacity(0.2 + 0.8 * t).left(px((1. - t) * 36.)))
+            .with_animation(("page", page.seq), Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()), |d, t| d.opacity(0.2 + 0.8 * t).left(px((1. - t) * 24.)))
             .into_any_element()
     }
 
-    fn render_sheet(&self, sheet: &Sheet, room: Size<Pixels>, wide: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// The room a screen has inside the system's bars.
+    fn inset(&self, ground: Hsla) -> Div {
+        let i = self.insets;
+        div().size_full().bg(ground).pt(px(i.top)).pl(px(i.left)).pr(px(i.right)).pb(px(i.bottom.max(i.keyboard)))
+    }
+
+    /// One layer of a phone's screen, edge to edge, so the strip under the status bar moves along.
+    fn render_layer(&self, layer: &Layer, cx: &mut Context<Self>) -> AnyElement {
         let pal = tokens::p(cx);
+        let link = self.render_link(cx);
+        match layer {
+            Layer::Page { view, .. } => self.inset(pal.bg).child(v_flex().size_full().children(link).child(div().flex_1().min_h_0().child(view.clone()))),
+            Layer::Tabs => {
+                let tab = div().size_full().relative().child(self.tab_view());
+                let tab = if self.tab_seq == 0 {
+                    tab.into_any_element()
+                } else {
+                    let ease = Animation::new(tokens::motion::BASE).with_easing(ease_out_quint());
+                    tab.with_animation(("tab", self.tab_seq), ease, |d, t| d.opacity(t).top(px((1. - t) * 10.))).into_any_element()
+                };
+                self.inset(pal.chrome).child(
+                    v_flex()
+                        .size_full()
+                        .children(link)
+                        .child(div().flex_1().min_h_0().child(tab))
+                        .when(self.insets.keyboard == 0., |d| d.child(self.render_tabs(cx))),
+                )
+            }
+        }
+        .into_any_element()
+    }
+
+    /// What is on top on a phone, or the turn to it.
+    fn render_layers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let step = self.turn.as_mut().and_then(|t| t.moving.step(window, cx));
+        let Some(t) = step else {
+            self.turn = None;
+            return self.render_layer(&self.top, cx);
+        };
+        let Some(Turn { was, forward, .. }) = &self.turn else { return div().into_any_element() };
+        let (under, over) = if *forward { (was, &self.top) } else { (&self.top, was) };
+        // How much of the screen the upper one covers.
+        let cover = if *forward { t } else { 1. - t };
+        let width = window.viewport_size().width;
+        let pal = tokens::p(cx);
+        let (under, over) = (self.render_layer(under, cx), self.render_layer(over, cx));
+        let place = |el: AnyElement, x: Pixels| div().absolute().top_0().left(x).size_full().child(el);
+        div()
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .child(place(under, width * -0.24 * cover))
+            .child(div().absolute().inset_0().bg(black().opacity(if pal.dark { 0.45 } else { 0.16 } * cover)))
+            .child(place(over, width * (1. - cover)))
+            // Nothing is tapped on the way.
+            .child(div().absolute().inset_0().occlude())
+            .into_any_element()
+    }
+
+    fn render_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let pal = tokens::p(cx);
+        let (room, wide) = (window.viewport_size(), wide(window));
+        let sheet = self.sheet.as_mut()?;
+        let step = sheet.moving.as_mut().and_then(|m| m.step(window, cx));
+        if step.is_none() {
+            if sheet.closing {
+                self.sheet = None;
+                return None;
+            }
+            sheet.moving = None;
+            sheet.from = 0.;
+        }
+        // How far below its place it is: a way that is as long as the sheet can be high, or back
+        // from where the finger left it.
+        let high = f32::from(room.height) * 0.86;
+        let (below, dim) = match (step, sheet.closing) {
+            (Some(t), true) => (sheet.from + (high - sheet.from) * t, 1. - t),
+            (Some(t), false) if sheet.from > 0. => (sheet.from * (1. - t), 1.),
+            (Some(t), false) => (high * (1. - t), t),
+            (None, _) => (sheet.pull.by, 1. - (sheet.pull.by / high).min(1.)),
+        };
+        let pulled = cx.listener(|this, ev: &ScrollEvent, window, cx| {
+            let Some(sheet) = this.sheet.as_mut().filter(|s| !s.closing) else { return };
+            let dy = f32::from(ev.delta.pixel_delta(window.line_height()).y);
+            let at_top = sheet.scroll.offset().y >= px(0.);
+            if ev.touch_phase == TouchPhase::Started {
+                sheet.pull.grab();
+            }
+            if sheet.pull.drag(dy, at_top) {
+                sheet.scroll.set_offset(point(px(0.), px(0.)));
+                cx.notify();
+            }
+            if !matches!(ev.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                return;
+            }
+            let go = sheet.pull.release();
+            if sheet.pull.by > 0. {
+                if go {
+                    this.dismiss_sheet();
+                } else {
+                    sheet.from = sheet.pull.by;
+                    sheet.pull = Pull::default();
+                    sheet.moving = Some(Moving::new(OUT));
+                }
+                cx.notify();
+            }
+        });
+        let bottom = self.insets.bottom.max(self.insets.keyboard);
         let card = v_flex()
             .id("sheet")
-            .occlude()
             .w_full()
             .max_h(room.height * 0.86)
             .bg(pal.raised)
             .border_color(pal.border_strong)
-            .map(|d| if wide { d.max_w(sz(460.)).rounded(sz(tokens::radius::XL)).border_1() } else { d.rounded_t(sz(tokens::radius::XXL)).border_t_1() })
+            .map(|d| if wide { d.max_w(sz(460.)).rounded(sz(tokens::radius::XL)).border_1() } else { d.rounded_t(sz(24.)).pb(px(bottom)) })
             .shadow(tokens::shadow_lg(&pal))
-            .when(!wide, |d| d.child(div().flex_none().mx_auto().mt(sz(8.)).w(sz(36.)).h(sz(4.)).rounded_full().bg(pal.border_strong)))
+            .when(!wide, |d| d.child(div().flex_none().mx_auto().mt(sz(10.)).w(sz(36.)).h(sz(5.)).rounded_full().bg(pal.border_strong)))
             .child(
                 h_flex()
                     .flex_none()
-                    .pl(sz(18.))
-                    .pr(sz(8.))
-                    .h(sz(48.))
+                    .pl(sz(20.))
+                    .pr(sz(10.))
+                    .h(sz(54.))
                     .items_center()
-                    .child(div().flex_1().min_w_0().truncate().text_size(sz(tokens::text::LG)).font_weight(FontWeight::SEMIBOLD).child(sheet.title.clone()))
-                    .child(icon_button("close-sheet", "x").on_click(|_, window, cx| close_sheet(window, cx))),
+                    .child(div().flex_1().min_w_0().truncate().text_size(sz(tokens::text::XL)).font_weight(FontWeight::SEMIBOLD).child(sheet.title.clone()))
+                    .child(icon_button("close-sheet", "x").text_color(pal.text_muted).on_click(|_, window, cx| close_sheet(window, cx))),
             )
-            .child(div().id("sheet-body").flex_1().min_h_0().overflow_y_scroll().px(sz(16.)).pb(sz(18.)).child(sheet.view.clone()));
-        div()
-            .id("sheet-backdrop")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .flex_col()
-            .map(|d| if wide { d.items_center().justify_center() } else { d.justify_end() })
-            .on_click(|_, window, cx| close_sheet(window, cx))
-            .child(
+            .child(div().id("sheet-body").flex_1().min_h_0().overflow_y_scroll().track_scroll(&sheet.scroll).px(sz(2.)).pb(sz(12.)).child(sheet.view.clone()));
+        Some(
+            div()
+                .id("sheet-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .flex_col()
+                .map(|d| if wide { d.items_center().justify_center() } else { d.justify_end() })
+                .bg(black().opacity(0.45 * dim))
+                // Here and not on the sheet: a scroll counts as where the finger came down, which the
+                // sheet leaves as it follows.
+                .when(!wide, |d| d.on_scroll(pulled))
+                .on_click(|_, window, cx| close_sheet(window, cx))
                 // A tap on the sheet is not one beside it.
-                div().id("sheet-hold").w_full().when(wide, |d| d.max_w(sz(460.))).on_click(|_, _, cx| cx.stop_propagation()).child(card).with_animation(
-                    ("sheet-in", sheet.seq),
-                    Animation::new(Duration::from_millis(240)).with_easing(ease_out_quint()),
-                    |d, t| d.relative().top(px((1. - t) * 60.)).opacity(t),
-                ),
-            )
-            .with_animation(("sheet-dim", sheet.seq), Animation::new(Duration::from_millis(180)), |d, t| d.bg(black().opacity(0.45 * t)))
-            .into_any_element()
+                .child(div().id("sheet-hold").w_full().when(wide, |d| d.max_w(sz(460.))).relative().top(px(below)).on_click(|_, _, cx| cx.stop_propagation()).child(card))
+                .into_any_element(),
+        )
     }
 }
 
@@ -624,39 +801,43 @@ fn chat_images(s: &SessionState) -> Vec<PathBuf> {
 struct FontScale(f32);
 impl Global for FontScale {}
 
+/// How much larger than on a desktop everything is at 100%: chats read at 17 points, like the
+/// text of the phone's own apps.
+const BASE_SCALE: f32 = 1.18;
+
 /// Apply the theme and the text size the user chose, on top of the device's.
 pub fn apply_look(window: &mut Window, cx: &mut App) {
     let (theme, scale) = (prefs::prefs(cx).theme, prefs::prefs(cx).scale);
     let device = cx.try_global::<FontScale>().map_or(1., |s| s.0);
-    tokens::set_scale(1.1 * scale * device);
+    tokens::set_scale(BASE_SCALE * scale * device);
     mothr_ui::theme::apply_preference(theme, window, cx);
 }
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = tokens::p(cx);
-        let room = window.viewport_size();
-        let i = self.insets;
-        let bottom = i.bottom.max(i.keyboard);
         let has_dialog = window.has_active_dialog(cx);
         platform::set_can_go_back(has_dialog || self.lightbox.is_some() || self.sheet.is_some() || !self.pages.is_empty() || self.tab != Tab::Chats, cx);
         platform::platform(cx).waiting(self.computers.read(cx).list.iter().map(|h| h.read(cx).conn.needs_you).sum());
 
         let unauthorized = self.hub().is_some_and(|h| h.read(cx).conn.state == ConnectionState::Unauthorized);
-        let link = self.render_link(cx);
         let content: AnyElement = if self.tabs.is_none() || (unauthorized && self.pages.is_empty() && self.tab == Tab::Chats) {
             // Nothing to show before a computer is paired, except what pairing opens.
+            self.turn = None;
             match self.pages.last() {
-                Some(p) => self.render_page(p),
-                None => pair::welcome(unauthorized, self.computers.clone(), cx),
+                Some(p) => self.inset(pal.bg).child(self.render_page(p)),
+                None => self.inset(pal.chrome).child(pair::welcome(unauthorized, self.computers.clone(), cx)),
             }
+            .into_any_element()
         } else if wide(window) {
+            self.turn = None;
+            let link = self.render_link(cx);
             let side = (self.pages.len() > 1 && wider(window)).then(|| self.pages.last()).flatten().filter(|p| p.route.is_side());
             let main = match side {
                 Some(_) => self.pages.get(self.pages.len() - 2),
                 None => self.pages.last(),
             };
-            h_flex()
+            let columns = h_flex()
                 .size_full()
                 .items_stretch()
                 .child(
@@ -674,31 +855,25 @@ impl Render for Shell {
                     Some(p) => self.render_page(p),
                     None => nothing_open(cx),
                 })))
-                .when_some(side, |d, p| d.child(div().flex_none().w(relative(0.40)).h_full().border_l_1().border_color(pal.border).child(self.render_page(p))))
-                .into_any_element()
+                .when_some(side, |d, p| d.child(div().flex_none().w(relative(0.40)).h_full().border_l_1().border_color(pal.border).child(self.render_page(p))));
+            self.inset(pal.chrome).child(columns).into_any_element()
         } else {
-            v_flex()
-                .size_full()
-                .children(link)
-                .map(|d| match self.pages.last() {
-                    Some(p) => d.child(div().flex_1().min_h_0().bg(pal.bg).child(self.render_page(p))),
-                    None => d.child(div().flex_1().min_h_0().child(self.tab_view())).when(i.keyboard == 0., |d| d.child(self.render_tabs(cx))),
-                })
-                .into_any_element()
+            self.render_layers(window, cx)
         };
-        let ground = if self.pages.is_empty() || wide(window) { pal.chrome } else { pal.bg };
+        let sheet = self.render_sheet(window, cx);
+        let i = self.insets;
         div()
             .size_full()
             .relative()
-            .bg(ground)
+            .bg(pal.chrome)
             .text_color(pal.text)
             .text_size(sz(tokens::text::BASE))
             .font_family(tokens::FONT_UI)
             .on_action(cx.listener(|this, a: &ViewImage, window, cx| this.show_image(a.path.clone(), window, cx)))
-            .child(div().size_full().pt(px(i.top)).pl(px(i.left)).pr(px(i.right)).pb(px(bottom)).child(content))
-            .when_some(self.sheet.as_ref(), |d, s| d.child(div().absolute().inset_0().pb(px(i.keyboard)).child(self.render_sheet(s, room, wide(window), cx))))
+            .child(content)
+            .children(sheet)
             .when_some(self.lightbox.as_ref(), |d, (l, _)| d.child(div().absolute().inset_0().pt(px(i.top)).pb(px(i.bottom)).bg(black()).child(l.clone())))
-            .when(tokens::touch(), |d| d.child(clear_hover_after_touch()))
+            .when(tokens::touch(), |d| d.child(clear_hover_after_touch()).child(hold_to_select()))
     }
 }
 

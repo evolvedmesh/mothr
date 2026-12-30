@@ -63,7 +63,8 @@ MOTHR_HOME=$(mktemp -d) MOTHR_DEMO_TOKEN=devtoken-devtoken-devtoken MOTHR_DEMO_P
 
 With `MOTHR_HOME` set, the "Wire up remote control" chat's picture is written there and served
 (without it the chat shows only the image's name). That chat also reports an unlisted model id
-with reasoning levels on the "default" entry, like Claude Code does.
+with reasoning levels on the "default" entry, like Claude Code does. `MOTHR_DEMO_LONG=80` adds a
+chat of 80 turns ("Move the hub to a background process"), to try scrolling and paging on.
 
 If the phone app is already installed from a release, `adb install -r` refuses the debug build
 (`INSTALL_FAILED_VERSION_DOWNGRADE`); add `-d`.
