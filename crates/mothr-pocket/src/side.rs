@@ -118,7 +118,7 @@ impl UsagePage {
 impl Render for UsagePage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let host = host(&self.hub);
-        v_flex().size_full().child(tab_bar("Usage").child(mothr_ui::usage::refresh_button(&host))).child(scroll("usage").px(sz(18.)).py(sz(6.)).child(mothr_ui::usage::details(&host, None, cx)))
+        v_flex().size_full().child(tab_bar("Usage").child(mothr_ui::usage::refresh_button(&host))).child(scroll("usage").px(sz(14.)).pt(sz(4.)).pb(sz(20.)).child(mothr_ui::usage::details(&host, None, cx)))
     }
 }
 

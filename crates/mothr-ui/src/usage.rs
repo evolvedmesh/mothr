@@ -111,13 +111,13 @@ pub fn details(host: &HostRef, current: Option<&SessionMeta>, cx: &App) -> Div {
                 .when_some(c.credits, |d, credits| {
                     d.child(
                         h_flex()
-                            .text_xs()
+                            .text_size(tokens::fine())
                             .child(div().flex_1().font_weight(FontWeight::MEDIUM).child("AI credits used"))
                             .child(div().text_color(theme.muted_foreground).child(format_credits(credits))),
                     )
                 })
                 .when_some(c.cost_usd, |d, cost| {
-                    d.child(div().text_xs().text_color(theme.muted_foreground).child(format!("Session cost ${cost:.2}")))
+                    d.child(div().text_size(tokens::fine()).text_color(theme.muted_foreground).child(format!("Session cost ${cost:.2}")))
                 }),
         );
     }
@@ -129,16 +129,22 @@ pub fn details(host: &HostRef, current: Option<&SessionMeta>, cx: &App) -> Div {
             continue;
         }
         any = true;
-        let mut block = v_flex().gap_2().child(
+        let mut block = v_flex()
+            .gap_2()
+            .when(tokens::touch(), |d| {
+                let pal = tokens::p(cx);
+                d.p(sz(16.)).gap(sz(14.)).rounded(sz(tokens::radius::XL)).border_1().border_color(pal.border).bg(pal.surface)
+            })
+            .child(
             h_flex()
                 .gap_2()
                 .items_center()
-                .child(agent_avatar(u.provider.agent(), 20.))
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(name(u, host.accounts(cx))))
+                .child(agent_avatar(u.provider.agent(), if tokens::touch() { 32. } else { 20. }))
+                .child(div().text_size(tokens::plain()).font_weight(FontWeight::SEMIBOLD).child(name(u, host.accounts(cx))))
                 .when_some(u.plan.clone(), |d, plan| {
                     d.child(
                         div()
-                            .text_xs()
+                            .text_size(tokens::fine())
                             .px(sz(6.))
                             .py(sz(1.))
                             .rounded(sz(4.))
@@ -148,7 +154,7 @@ pub fn details(host: &HostRef, current: Option<&SessionMeta>, cx: &App) -> Div {
                     )
                 })
                 .child(div().flex_1())
-                .child(div().text_xs().text_color(theme.muted_foreground.opacity(0.7)).child(relative_time(u.updated_at))),
+                .child(div().text_size(tokens::fine()).text_color(theme.muted_foreground.opacity(0.7)).child(relative_time(u.updated_at))),
         );
         for w in &u.windows {
             let color = level_color(w.level(), cx);
@@ -162,14 +168,14 @@ pub fn details(host: &HostRef, current: Option<&SessionMeta>, cx: &App) -> Div {
                     .gap(sz(5.))
                     .child(
                         h_flex()
-                            .text_xs()
+                            .text_size(tokens::fine())
                             .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(w.label.clone()))
                             .child(div().text_color(if w.level() >= UsageLevel::Warn { color } else { theme.muted_foreground }).child(right)),
                     )
                     .child(meter(w.used_fraction, color, cx))
                     .child(
                         h_flex()
-                            .text_xs()
+                            .text_size(tokens::fine())
                             .text_color(theme.muted_foreground.opacity(0.8))
                             .child(div().flex_1().child(reset.unwrap_or_default()))
                             .when_some(w.detail.clone(), |d, det| d.child(det)),
@@ -177,21 +183,21 @@ pub fn details(host: &HostRef, current: Option<&SessionMeta>, cx: &App) -> Div {
             );
         }
         if let Some(err) = &u.error {
-            block = block.child(div().text_xs().text_color(theme.muted_foreground).child(err.clone()));
+            block = block.child(div().text_size(tokens::fine()).text_color(theme.muted_foreground).child(err.clone()));
         }
         providers = providers.child(block);
     }
     if !any {
-        providers = providers.child(div().text_sm().text_color(theme.muted_foreground).child("No account limits reported yet. They appear once an agent is signed in."));
+        providers = providers.child(div().text_size(tokens::plain()).text_color(theme.muted_foreground).child("No account limits reported yet. They appear once an agent is signed in."));
     }
 
-    body.child(v_flex().gap_2().child(section_label("ACCOUNTS", cx)).child(providers))
+    body.child(v_flex().gap_2().when(!tokens::touch(), |d| d.child(section_label("ACCOUNTS", cx))).child(providers))
 }
 
 /// Ask the hub to read the limits again.
 pub fn refresh_button(host: &HostRef) -> Button {
     let host = host.clone();
-    Button::new("refresh-usage").ghost().small().tappable().icon(icon("refresh-cw")).tooltip("Refresh").on_click(move |_, window, cx| host.dispatch(AppCommand::RefreshUsage, window, cx))
+    Button::new("refresh-usage").ghost().small().tappable().icon(glyph("refresh-cw")).tooltip("Refresh").on_click(move |_, window, cx| host.dispatch(AppCommand::RefreshUsage, window, cx))
 }
 
 /// [`details`] as a floating panel.
@@ -228,7 +234,7 @@ pub fn context_row(c: &ContextUsage, cx: &App) -> impl IntoElement + use<> {
         .gap(sz(5.))
         .child(
             h_flex()
-                .text_xs()
+                .text_size(tokens::fine())
                 .child(div().flex_1().font_weight(FontWeight::MEDIUM).child("Context"))
                 .child(div().text_color(theme.muted_foreground).child(if c.window_tokens > 0 {
                     format!("{} / {}  {}", format_tokens(c.used_tokens), format_tokens(c.window_tokens), pct(f))

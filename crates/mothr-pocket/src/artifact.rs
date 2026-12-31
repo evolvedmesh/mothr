@@ -173,7 +173,7 @@ impl ArtifactPage {
                 v_flex()
                     .gap(sz(6.))
                     .child(div().rounded(sz(tokens::radius::MD)).border_1().border_color(pal.border).overflow_hidden().child(slide_view(s, w - 2., &picture, &pal)))
-                    .child(div().px(sz(2.)).text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child(format!("{} of {n}", i + 1)))
+                    .child(div().px(sz(2.)).text_size(sz(tokens::text::SM)).text_color(pal.text_faint).child(format!("{} of {n}", i + 1)))
                     .when_some(Some(s.notes.clone()).filter(|n| !n.trim().is_empty()), |d, notes| d.child(div().px(sz(2.)).text_size(sz(tokens::text::SM)).text_color(pal.text_muted).child(notes))),
             );
         }

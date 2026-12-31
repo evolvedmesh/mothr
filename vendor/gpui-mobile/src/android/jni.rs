@@ -1451,7 +1451,7 @@ pub fn set_system_chrome(style: &crate::SystemChromeStyle) {
 
 /// The keyboard type currently requested, or `None` when hidden.
 ///
-/// The Java-side `InputProxy` belongs to the Activity, so an Activity recreation takes
+/// The Java-side `Mirror` belongs to the Activity, so an Activity recreation takes
 /// the IME with it — while GPUI still considers the same field focused and therefore
 /// never asks for the keyboard again. Remembering the request lets a new Activity put
 /// the IME back; see [`restore_keyboard`].
@@ -1498,29 +1498,39 @@ pub(crate) fn restore_keyboard() {
     }
 }
 
-/// Show the UI-thread EditText proxy supplied by GpuiInputActivity.
-///
-/// Unlike NativeActivity's key-event-only connection, its InputConnection
-/// supports composing text, commits and Unicode surrounding-text deletion.
+/// Ask for the software keyboard. It opens after the next frame, once the text of the focused
+/// input can be read; see [`super::text_input::sync`].
 pub fn show_keyboard_android(keyboard_type: crate::KeyboardType) {
     *SHOWN_KEYBOARD.lock().expect("poisoned") = Some(keyboard_type);
     *DISMISSED_KEYBOARD.lock().expect("poisoned") = None;
-    let kind = match keyboard_type {
-        crate::KeyboardType::Default => 0,
-        crate::KeyboardType::EmailAddress => 1,
-        crate::KeyboardType::Phone => 2,
-        crate::KeyboardType::NumberPad => 3,
-        crate::KeyboardType::URL => 4,
-        crate::KeyboardType::Decimal => 5,
-    };
+    super::text_input::show(keyboard_type);
+}
+
+/// Give the keyboard's view the focused input's text, and open the keyboard for it.
+pub(super) fn show_input(
+    text: &str,
+    selection: std::ops::Range<usize>,
+    input_type: i32,
+    ime_options: i32,
+    raw: bool,
+) {
     let session = super::text_input::new_session();
     if let Err(error) = with_env(|env| {
         let activity = activity(env)?;
+        let text = env.new_string(text).map_err(|e| e.to_string())?;
         env.call_method(
             &activity,
-            jni::jni_str!("gpuiShowKeyboard"),
-            jni::jni_sig!("(IJ)V"),
-            &[JValue::Int(kind), JValue::Long(session as i64)],
+            jni::jni_str!("gpuiShowInput"),
+            jni::jni_sig!("(JLjava/lang/String;IIIIZ)V"),
+            &[
+                JValue::Long(session as i64),
+                JValue::Object(&text),
+                JValue::Int(selection.start as i32),
+                JValue::Int(selection.end as i32),
+                JValue::Int(input_type),
+                JValue::Int(ime_options),
+                JValue::Bool(raw.into()),
+            ],
         )
         .map_err(|e| e.to_string())?;
         Ok(())
@@ -1533,12 +1543,36 @@ pub fn show_keyboard_android(keyboard_type: crate::KeyboardType) {
     }
 }
 
+/// GPUI changed the focused input's text or selection: the keyboard's view follows.
+pub(super) fn update_input(text: &str, selection: std::ops::Range<usize>) {
+    let session = super::text_input::new_session();
+    let _ = with_env(|env| {
+        let activity = activity(env)?;
+        let text = env.new_string(text).map_err(|e| e.to_string())?;
+        let result = env.call_method(
+            &activity,
+            jni::jni_str!("gpuiUpdateInput"),
+            jni::jni_sig!("(JLjava/lang/String;II)V"),
+            &[
+                JValue::Long(session as i64),
+                JValue::Object(&text),
+                JValue::Int(selection.start as i32),
+                JValue::Int(selection.end as i32),
+            ],
+        );
+        env.exception_clear();
+        result.map_err(|e| e.to_string())?;
+        Ok(())
+    });
+}
+
 /// Hide the software keyboard on Android.
 ///
 /// Invalidates queued IME callbacks and clears the native composition buffer.
 pub fn hide_keyboard_android() {
     *SHOWN_KEYBOARD.lock().expect("poisoned") = None;
     *DISMISSED_KEYBOARD.lock().expect("poisoned") = None;
+    super::text_input::hidden();
     let session = super::text_input::new_session();
     let _ = with_env(|env| {
         let activity = activity(env)?;
@@ -1586,6 +1620,8 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiInputActivity_nativeIme(
     text: *mut c_void,
     start: i32,
     end: i32,
+    selection_start: i32,
+    selection_end: i32,
 ) {
     let _ = with_env(|env| {
         let text = unsafe { JObject::from_raw(env, text as jni::sys::jobject) };
@@ -1595,6 +1631,7 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiInputActivity_nativeIme(
             text: get_string(env, &text),
             start: start.max(0) as usize,
             end: end.max(0) as usize,
+            selection: selection_start.max(0) as usize..selection_end.max(0) as usize,
         });
         Ok(())
     });

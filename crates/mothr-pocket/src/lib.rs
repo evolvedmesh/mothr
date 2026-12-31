@@ -11,6 +11,7 @@ mod computers;
 mod files;
 mod host;
 mod hub;
+mod motion;
 mod new_chat;
 mod pair;
 pub mod platform;

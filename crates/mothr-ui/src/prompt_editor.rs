@@ -86,6 +86,8 @@ impl PromptEditor {
         let text = text.to_string();
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
+                .autocorrect(true)
+                .autocapitalize(Autocapitalize::Sentences)
                 .language("markdown")
                 .line_number(false)
                 .folding(false)
@@ -136,6 +138,15 @@ impl PromptEditor {
         self.editor.update(cx, |e, cx| e.focus(window, cx));
     }
 
+    /// Go on where the text ends.
+    pub fn focus_end(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |e, cx| {
+            let end = e.value().len();
+            e.set_selected_range(end..end, cx);
+            e.focus(window, cx);
+        });
+    }
+
     pub fn layout(&self) -> Layout {
         self.layout
     }
@@ -181,6 +192,7 @@ impl PromptEditor {
     fn render_header(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let pal = tokens::p(cx);
         let layout = self.shown(narrow);
+        let touch = tokens::touch();
         let can_send = !self.text(cx).trim().is_empty() || self.info.attachments > 0;
         let place = self.info.place.clone();
         let draft = self.info.save.is_some();
@@ -198,98 +210,110 @@ impl PromptEditor {
             (true, false) => "Queue",
             _ => "Send",
         };
+        let left = h_flex()
+            .gap(sz(10.))
+            .min_w_0()
+            .items_center()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                Button::new("prompt-close")
+                    .ghost()
+                    .small().tappable()
+                    .icon(icon("minimize-2"))
+                    .tooltip(back)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PromptEditorEvent::Close))),
+            )
+            // On a phone the row is only for what can be done.
+            .when(!narrow, |d| {
+                d.child(div().w(px(1.)).h(sz(16.)).bg(pal.border))
+                    .when_some(self.info.agent, |d, a| d.child(agent_logo(a).size(sz(15.))))
+                    .child(div().flex_none().text_size(sz(tokens::text::BASE)).font_weight(FontWeight::MEDIUM).child(self.info.title.clone()))
+            })
+            .when(!narrow && !place.is_empty(), |d| d.child(div().min_w_0().truncate().text_size(sz(tokens::text::BASE)).text_color(pal.text_faint).child(place)));
+        let right = h_flex()
+            .gap(sz(6.))
+            .items_center()
+            .flex_none()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                segment_track(&pal)
+                    .child(segment("prompt-write", "Write", layout == Layout::Write, &pal).on_click(cx.listener(|this, _, window, cx| this.set_layout(Layout::Write, window, cx))))
+                    .when(!narrow, |d| d.child(segment("prompt-split", "Split", layout == Layout::Split, &pal).on_click(cx.listener(|this, _, window, cx| this.set_layout(Layout::Split, window, cx)))))
+                    .child(segment("prompt-preview", "Preview", layout == Layout::Preview, &pal).on_click(cx.listener(|this, _, window, cx| this.set_layout(Layout::Preview, window, cx)))),
+            )
+            .when(draft, |d| {
+                d.child(
+                    Button::new("prompt-delete")
+                        .ghost()
+                        .small().tappable()
+                        .icon(icon("trash"))
+                        .tooltip("Delete draft")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PromptEditorEvent::Delete))),
+                )
+            })
+            // A running chat also takes the message after this turn, or right now.
+            .when(running && can_send, |d| {
+                d.when(steer, |d| {
+                    d.child(
+                        Button::new("prompt-queue")
+                            .ghost()
+                            .small().tappable()
+                            .icon(icon("list-plus"))
+                            .when(!narrow, |b| b.label("Queue"))
+                            .tooltip(format!("Send when the agent finishes this turn  ({QUEUE_KEYS})"))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(PromptEditorEvent::Queue))),
+                    )
+                })
+                .child(
+                    Button::new("prompt-now")
+                        .ghost()
+                        .small().tappable()
+                        .icon(icon("zap"))
+                        .when(!narrow, |b| b.label("Send now"))
+                        .tooltip(format!("Stop the current turn and send this immediately  ({NOW_KEYS})"))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PromptEditorEvent::SendNow))),
+                )
+            })
+            .child(
+                h_flex()
+                    .id("prompt-send")
+                    .h(sz(if touch { 40. } else { 28. }))
+                    .pl(sz(12.))
+                    .pr(sz(10.))
+                    .gap(sz(6.))
+                    .items_center()
+                    .map(|d| if touch { d.rounded_full().text_size(sz(tokens::text::BASE)) } else { d.rounded(sz(tokens::radius::MD)).text_size(sz(tokens::text::SM)) })
+                    .font_weight(FontWeight::MEDIUM)
+                    .bg(if can_send { pal.text } else { pal.surface_hover })
+                    .text_color(if can_send { pal.bg } else { pal.text_faint })
+                    .when(can_send, |d| d.cursor_pointer().hover(|d| d.opacity(0.85)))
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(send_tip.clone()).build(window, cx))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PromptEditorEvent::Send)))
+                    .child(send_label)
+                    .child(icon("arrow-up").size(sz(if touch { 17. } else { 14. }))),
+            );
+        if touch {
+            // No window to move or close there.
+            return h_flex()
+                .flex_none()
+                .w_full()
+                .h(sz(56.))
+                .px(sz(10.))
+                .justify_between()
+                .border_b_1()
+                .border_color(pal.border)
+                .child(left)
+                .child(right)
+                .into_any_element();
+        }
         TitleBar::new()
             .h(sz(tokens::layout::TITLEBAR_H + 8.))
             .bg(pal.bg)
             .border_color(pal.border)
             .pr(sz(8.))
-            .child(
-                h_flex()
-                    .gap(sz(10.))
-                    .min_w_0()
-                    .items_center()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        Button::new("prompt-close")
-                            .ghost()
-                            .small().tappable()
-                            .icon(icon("minimize-2"))
-                            .tooltip(back)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(PromptEditorEvent::Close))),
-                    )
-                    // On a phone the row is only for what can be done.
-                    .when(!narrow, |d| {
-                        d.child(div().w(px(1.)).h(sz(16.)).bg(pal.border))
-                            .when_some(self.info.agent, |d, a| d.child(agent_logo(a).size(sz(15.))))
-                            .child(div().flex_none().text_size(sz(tokens::text::BASE)).font_weight(FontWeight::MEDIUM).child(self.info.title.clone()))
-                    })
-                    .when(!narrow && !place.is_empty(), |d| d.child(div().min_w_0().truncate().text_size(sz(tokens::text::BASE)).text_color(pal.text_faint).child(place))),
-            )
-            .child(
-                h_flex()
-                    .gap(sz(6.))
-                    .items_center()
-                    .flex_none()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        segment_track(&pal)
-                            .child(segment("prompt-write", "Write", layout == Layout::Write, &pal).on_click(cx.listener(|this, _, window, cx| this.set_layout(Layout::Write, window, cx))))
-                            .when(!narrow, |d| d.child(segment("prompt-split", "Split", layout == Layout::Split, &pal).on_click(cx.listener(|this, _, window, cx| this.set_layout(Layout::Split, window, cx)))))
-                            .child(segment("prompt-preview", "Preview", layout == Layout::Preview, &pal).on_click(cx.listener(|this, _, window, cx| this.set_layout(Layout::Preview, window, cx)))),
-                    )
-                    .when(draft, |d| {
-                        d.child(
-                            Button::new("prompt-delete")
-                                .ghost()
-                                .small().tappable()
-                                .icon(icon("trash"))
-                                .tooltip("Delete draft")
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(PromptEditorEvent::Delete))),
-                        )
-                    })
-                    // A running chat also takes the message after this turn, or right now.
-                    .when(running && can_send, |d| {
-                        d.when(steer, |d| {
-                            d.child(
-                                Button::new("prompt-queue")
-                                    .ghost()
-                                    .small().tappable()
-                                    .icon(icon("list-plus"))
-                                    .when(!narrow, |b| b.label("Queue"))
-                                    .tooltip(format!("Send when the agent finishes this turn  ({QUEUE_KEYS})"))
-                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PromptEditorEvent::Queue))),
-                            )
-                        })
-                        .child(
-                            Button::new("prompt-now")
-                                .ghost()
-                                .small().tappable()
-                                .icon(icon("zap"))
-                                .when(!narrow, |b| b.label("Send now"))
-                                .tooltip(format!("Stop the current turn and send this immediately  ({NOW_KEYS})"))
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(PromptEditorEvent::SendNow))),
-                        )
-                    })
-                    .child(
-                        h_flex()
-                            .id("prompt-send")
-                            .h(sz(if tokens::touch() { 38. } else { 28. }))
-                            .pl(sz(12.))
-                            .pr(sz(10.))
-                            .gap(sz(6.))
-                            .items_center()
-                            .rounded(sz(tokens::radius::MD))
-                            .text_size(sz(tokens::text::SM))
-                            .font_weight(FontWeight::MEDIUM)
-                            .bg(if can_send { pal.text } else { pal.surface_hover })
-                            .text_color(if can_send { pal.bg } else { pal.text_faint })
-                            .when(can_send, |d| d.cursor_pointer().hover(|d| d.opacity(0.85)))
-                            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(send_tip.clone()).build(window, cx))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(PromptEditorEvent::Send)))
-                            .child(send_label)
-                            .child(icon("arrow-up").size(sz(14.))),
-                    ),
-            )
+            .child(left)
+            .child(right)
+            .into_any_element()
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -315,7 +339,7 @@ impl PromptEditor {
             .items_center()
             .border_t_1()
             .border_color(pal.border)
-            .text_size(sz(tokens::text::XS))
+            .text_size(tokens::note())
             .text_color(pal.text_faint)
             .child(div().flex_1().min_w_0().truncate().child(stats))
             .when_some(save, |d, (save_icon, save_text, save_color)| {

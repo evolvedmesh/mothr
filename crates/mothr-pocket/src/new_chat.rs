@@ -89,7 +89,7 @@ impl NewChatPage {
         };
         let available = |k: AgentKind| store.agents.iter().any(|a| a.kind == k && a.available());
         draft.agent = draft.agent.or(p.last_agent).filter(|k| available(*k)).or_else(|| store.agents.iter().find(|a| a.available()).map(|a| a.kind));
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 12).placeholder("What should it do?").default_value(draft.text.clone()));
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 8).autocorrect(true).autocapitalize(Autocapitalize::Sentences).placeholder("What should it do?").default_value(draft.text.clone()));
         input.update(cx, |i, cx| i.focus(window, cx));
         let subs = vec![
             cx.observe(&hub, |_, _, cx| cx.notify()),
@@ -277,7 +277,9 @@ impl NewChatPage {
         })
         .detach();
         self.editor = Some(editor.clone());
-        shell::open_view(Route::Editor, editor.into(), window, cx);
+        shell::open_view(Route::Editor, editor.clone().into(), window, cx);
+        // Once it is on screen: the keyboard stays up between the two fields.
+        window.defer(cx, move |window, cx| editor.update(cx, |e, cx| e.focus_end(window, cx)));
     }
 
     // ------------------------------------------------------------------------------- drawing
@@ -472,11 +474,10 @@ impl NewChatPage {
         Some(group(None, rows.collect(), &pal).into_any_element())
     }
 
-    fn render_message(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_message(&self, cx: &mut Context<Self>) -> AnyElement {
         let pal = tokens::p(cx);
         let d = &self.draft;
         let empty = d.text.trim().is_empty() && d.attachments.is_empty() && d.commits.is_empty();
-        let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
         let agent = d.agent;
         let mode = agent.map(|a| (a, self.mode(a, cx), permission_modes(a, self.hub.read(cx).store.new_chat_models(a, d.account.as_deref()), d.model.as_deref())));
         let mut files = h_flex().px(sz(12.)).pt(sz(10.)).gap(sz(6.)).flex_wrap();
@@ -491,10 +492,10 @@ impl NewChatPage {
         }
         v_flex()
             .w_full()
-            .rounded(sz(tokens::radius::XL))
+            .rounded(sz(24.))
             .border_1()
-            .border_color(if focused { pal.text_faint } else { pal.border_strong })
-            .bg(pal.surface)
+            .border_color(pal.border_strong)
+            .bg(if pal.dark { pal.raised } else { pal.surface })
             .shadow(tokens::shadow_md(&pal))
             .when(!d.commits.is_empty(), |v| {
                 v.child(commit_ref::row().px(sz(12.)).pt(sz(10.)).children(self.commits().iter().enumerate().map(|(i, r)| commit_ref::card(r, ElementId::from(("commit", i)), &pal))))
@@ -503,7 +504,7 @@ impl NewChatPage {
             .when(self.uploading > 0, |v| {
                 v.child(h_flex().px(sz(14.)).pt(sz(10.)).gap(sz(8.)).items_center().text_size(sz(tokens::text::SM)).text_color(pal.text_muted).child(Spinner::new().small()).child("Sending to the computer…"))
             })
-            .child(div().px(sz(16.)).pt(sz(12.)).pb(sz(4.)).text_size(sz(tokens::text::READ)).child(Textarea::new(&self.input).appearance(false)))
+            .child(div().px(sz(8.)).pt(sz(8.)).text_size(sz(tokens::text::READ)).child(Textarea::new(&self.input).appearance(false).tappable()))
             .child(
                 h_flex()
                     .px(sz(8.))
@@ -511,13 +512,15 @@ impl NewChatPage {
                     .gap(sz(4.))
                     .items_end()
                     .child(
+                        // One row: what doesn't fit is a swipe away.
                         h_flex()
+                            .id("new-tools")
                             .flex_1()
                             .min_w_0()
-                            .flex_wrap()
-                            .gap(sz(4.))
+                            .overflow_x_scroll()
+                            .gap(sz(2.))
                             .items_center()
-                            .child(Button::new("attach").ghost().tappable().icon(icon("paperclip")).on_click(cx.listener(|this, _, window, cx| {
+                            .child(Button::new("attach").ghost().tappable().icon(glyph("plus")).on_click(cx.listener(|this, _, window, cx| {
                                 let (up, done) = (cx.weak_entity(), cx.weak_entity());
                                 pick_files(
                                     &this.hub,
@@ -534,7 +537,7 @@ impl NewChatPage {
                                     cx,
                                 );
                             })))
-                            .child(Button::new("editor").ghost().tappable().icon(icon("maximize-2")).on_click(cx.listener(|this, _, window, cx| this.open_editor(window, cx))))
+                            .when(!d.text.trim().is_empty(), |v| v.child(Button::new("editor").ghost().tappable().icon(glyph("maximize-2")).on_click(cx.listener(|this, _, window, cx| this.open_editor(window, cx)))))
                             .children(mode.map(|(a, m, modes)| {
                                 mode_menu("new-mode", a, modes, m, Some(mode_tip(a, m)), cx.weak_entity(), |this: &mut Self, m, _, cx| {
                                     this.mode = Some(m);
@@ -545,10 +548,12 @@ impl NewChatPage {
                     )
                     .child(
                         Button::new("start")
-                            .primary()
-                            .size(sz(38.))
-                            .rounded(sz(tokens::radius::LG))
-                            .icon(icon("arrow-up").size(sz(18.)))
+                            .bg(if empty { pal.surface_hover } else { pal.text })
+                            .text_color(if empty { pal.text_faint } else { pal.bg })
+                            .border_0()
+                            .size(sz(40.))
+                            .rounded_full()
+                            .icon(icon("arrow-up").size(sz(20.)))
                             .loading(self.starting)
                             .disabled(empty || self.uploading > 0 || self.starting)
                             .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
@@ -559,7 +564,7 @@ impl NewChatPage {
 }
 
 impl Render for NewChatPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = tokens::p(cx);
         let hub = self.hub.read(cx);
         let no_agent = hub.store.loaded && !hub.store.agents.iter().any(|a| a.available());
@@ -597,6 +602,6 @@ impl Render for NewChatPage {
                             .child(self.render_place(cx)),
                     ),
             )
-            .child(v_flex().flex_none().w_full().max_w(sz(740.)).mx_auto().gap(sz(8.)).px(sz(10.)).pb(sz(10.)).children(commands).child(self.render_message(window, cx)))
+            .child(v_flex().flex_none().w_full().max_w(sz(740.)).mx_auto().gap(sz(8.)).px(sz(10.)).pb(sz(10.)).children(commands).child(self.render_message(cx)))
     }
 }

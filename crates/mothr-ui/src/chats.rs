@@ -81,7 +81,8 @@ enum Ring {
 
 /// The agent's bare logo, wearing its chat's state as a ring.
 fn mark(id: String, agent: Option<AgentKind>, ring: Ring, asleep: bool, size: f32, pal: &tokens::Palette) -> Div {
-    let logo = sz(size * if ring == Ring::None { 0.66 } else { 0.5 });
+    let touch = tokens::touch();
+    let logo = sz(size * if ring == Ring::None && !touch { 0.66 } else { 0.5 });
     let layer = || div().absolute().inset_0();
     let id = ElementId::Name(format!("mark-{id}").into());
     div()
@@ -91,6 +92,8 @@ fn mark(id: String, agent: Option<AgentKind>, ring: Ring, asleep: bool, size: f3
         .flex()
         .items_center()
         .justify_center()
+        // Rows far apart line up better on a phone when every logo stands on a disc.
+        .when_some(agent.filter(|_| touch), |d, a| d.rounded_full().bg(agent_color(a).opacity(if pal.dark { 0.14 } else { 0.1 })))
         .map(|d| match ring {
             Ring::None => d,
             Ring::Working => {
@@ -153,24 +156,25 @@ fn frame(id: String, backing: Backing, mark: Div, title: Div, beside_title: Opti
         .mx_2()
         .pl(sz(8.))
         .pr(sz(10.))
-        .py(sz(if touch { 9. } else { 6. }))
+        .py(sz(if touch { 10. } else { 6. }))
         .gap(sz(if touch { 12. } else { 9. }))
         .rounded(sz(tokens::radius::LG))
         .cursor_pointer()
         .items_center()
         .when(backing == Backing::Own, |d| d.hover(|d| d.bg(hover)))
+        .when(touch, |d| d.active(|d| d.bg(pal.surface_hover)))
         .child(mark)
         .child(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .gap(sz(1.))
+                .gap(sz(if touch { 2. } else { 1. }))
                 .child(
                     h_flex()
                         .min_w_0()
                         .gap(sz(6.))
                         .items_center()
-                        .line_height(sz(if touch { 21. } else { 19. }))
+                        .line_height(sz(if touch { 22. } else { 19. }))
                         .text_size(sz(if touch { tokens::text::READ } else { tokens::text::BASE }))
                         .child(title.flex_1().min_w_0().truncate())
                         .children(beside_title),
@@ -189,7 +193,7 @@ fn frame(id: String, backing: Backing, mark: Div, title: Div, beside_title: Opti
 }
 
 fn mark_size() -> f32 {
-    if tokens::touch() { 36. } else { 28. }
+    if tokens::touch() { 42. } else { 28. }
 }
 
 /// A chat's row.
@@ -208,17 +212,17 @@ pub fn row(m: &SessionMeta, subs: Subagents, backing: Backing, cx: &App) -> Stat
     let asleep = m.status == SessionStatus::Ended && !active;
     let unread = m.unread && !active;
     let title = div()
-        .text_color(if active || unread { pal.text } else { pal.text.opacity(0.82) })
-        .when(active || unread, |d| d.font_weight(FontWeight::MEDIUM))
+        .text_color(if active || unread || tokens::touch() { pal.text } else { pal.text.opacity(0.82) })
+        .when(active || unread || tokens::touch(), |d| d.font_weight(if unread && tokens::touch() { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }))
         .child(SharedString::from(m.title.clone()));
     let when = h_flex()
         .flex_none()
         .gap(sz(5.))
         .items_center()
-        .text_size(sz(tokens::text::XS))
+        .text_size(sz(if tokens::touch() { tokens::text::SM } else { tokens::text::XS }))
         .text_color(if unread { pal.text_muted } else { pal.text_faint })
         .when(m.pinned, |d| d.child(icon("pin").size(sz(10.)).text_color(pal.text_faint)))
-        .when(unread, |d| d.child(div().flex_none().size(sz(6.)).rounded_full().bg(pal.brand)))
+        .when(unread, |d| d.child(div().flex_none().size(sz(if tokens::touch() { 8. } else { 6. })).rounded_full().bg(pal.brand)))
         .child(relative_time(m.updated_at));
     // A chat in its own worktree says which branch, unless there is something louder to say.
     let branch = worktree::live(m).filter(|_| says.is_none()).map(|w| worktree::short_branch(&w.branch).to_string());

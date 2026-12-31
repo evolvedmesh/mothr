@@ -750,14 +750,23 @@ pub fn key(key_code: i32, action: i32, meta_state: i32) {
 /// here. Safe to call from the Java UI thread — the event is queued, not applied.
 ///
 /// `kind` matches the Java side: `0` composing, `1` commit, `2` delete-surrounding,
-/// `3` delete-in-code-points, `4` done/dismiss.
-pub fn ime_event(session: u64, kind: i32, text: String, start: usize, end: usize) {
+/// `3` delete-in-code-points, `4` done/dismiss, `5` closed by the user, `6` `start..end`
+/// became `text` with `selection` after it, `7` the action key.
+pub fn ime_event(
+    session: u64,
+    kind: i32,
+    text: String,
+    start: usize,
+    end: usize,
+    selection: std::ops::Range<usize>,
+) {
     super::text_input::enqueue(super::text_input::ImeEvent {
         session,
         kind,
         text,
         start,
         end,
+        selection,
     });
 }
 

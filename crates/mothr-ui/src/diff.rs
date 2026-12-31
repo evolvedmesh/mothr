@@ -47,7 +47,7 @@ pub fn stat_label(stats: DiffStats, pal: &tokens::Palette) -> Div {
         .flex_none()
         .gap(sz(5.))
         .font_family(tokens::FONT_MONO)
-        .text_size(sz(tokens::text::XS))
+        .text_size(tokens::note())
         .when(stats.added > 0, |d| d.child(div().text_color(pal.success).child(format!("+{}", stats.added))))
         .when(stats.removed > 0, |d| d.child(div().text_color(pal.danger).child(format!("−{}", stats.removed))))
 }

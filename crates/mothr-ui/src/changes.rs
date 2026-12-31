@@ -476,7 +476,7 @@ impl ChangesPanel {
         // the checkout's repo says changed (which may include the user's own work).
         v_flex().flex_none().child(title).when(switch, |d| {
             d.child(
-                h_flex().flex_none().h(sz(38.)).px(sz(16.)).gap(sz(10.)).items_center().border_b_1().border_color(pal.border).child(
+                h_flex().flex_none().h(sz(if tokens::touch() { 56. } else { 38. })).px(sz(16.)).gap(sz(10.)).items_center().border_b_1().border_color(pal.border).child(
                     segment_track(&pal)
                         .child(segment("changes-agent", "Agent edits", !all, &pal).on_click(cx.listener(|this, _, _, cx| this.set_all(false, cx))))
                         .child(segment("changes-all", "All changes", all, &pal).on_click(cx.listener(|this, _, _, cx| this.set_all(true, cx)))),
@@ -550,7 +550,7 @@ impl ChangesPanel {
                     }))
                     .child(icon(ic).flex_none().size(sz(13.)).text_color(color))
                     .child(div().flex_none().max_w(relative(0.6)).truncate().text_size(sz(tokens::text::SM)).child(s.name()))
-                    .child(div().flex_1().min_w_0().truncate().text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child(folder))
+                    .child(div().flex_1().min_w_0().truncate().text_size(tokens::note()).text_color(pal.text_faint).child(folder))
                     .child(stat_label(s.stats, &pal))
                     .context_menu(move |m, _, _| {
                         let (label, me, full, rel_path) = (menu_label.clone(), me.clone(), full.clone(), rel_path.clone());
@@ -601,7 +601,7 @@ impl ChangesPanel {
             .border_color(pal.border)
             .bg(pal.chrome)
             .child(icon(super::options::mode_icon(mode)).flex_none().size(sz(13.)).text_color(pal.text_faint))
-            .child(div().flex_1().min_w_0().text_size(sz(tokens::text::XS)).text_color(pal.text_muted).child(note))
+            .child(div().flex_1().min_w_0().text_size(tokens::note()).text_color(pal.text_muted).child(note))
             .when(applies_directly, |d| {
                 d.child(
                     Button::new("review-first")
@@ -816,13 +816,13 @@ impl Render for ChangesPanel {
                     .items_center()
                     .child(icon(ic).flex_none().size(sz(14.)).text_color(color))
                     .child(div().min_w_0().truncate().text_size(sz(tokens::text::BASE)).font_weight(FontWeight::MEDIUM).child(s.name()))
-                    .child(div().flex_1().min_w_0().truncate().text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child(folder))
-                    .when_some(mark.clone().filter(|m| !m.note.is_empty()), |d, m| d.child(div().min_w_0().truncate().text_size(sz(tokens::text::XS)).text_color(pal.text_muted).child(m.note)))
+                    .child(div().flex_1().min_w_0().truncate().text_size(tokens::note()).text_color(pal.text_faint).child(folder))
+                    .when_some(mark.clone().filter(|m| !m.note.is_empty()), |d, m| d.child(div().min_w_0().truncate().text_size(tokens::note()).text_color(pal.text_muted).child(m.note)))
                     .child(stat_label(s.stats, &pal))
                     .when_some(mark, |d, m| {
-                        d.child(div().flex_none().text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child(if m.by_agent { "Agent edit" } else { "Other" }))
+                        d.child(div().flex_none().text_size(tokens::note()).text_color(pal.text_faint).child(if m.by_agent { "Agent edit" } else { "Other" }))
                     })
-                    .when(!actions && s.repo.is_none(), |d| d.child(div().flex_none().text_size(sz(tokens::text::XS)).text_color(color).child(state_label(&s.state))))
+                    .when(!actions && s.repo.is_none(), |d| d.child(div().flex_none().text_size(tokens::note()).text_color(color).child(state_label(&s.state))))
                     .when_some(reject, |d, choice| {
                         d.child(Button::new(ElementId::Name(format!("reject-{key}").into())).ghost().xsmall().tappable().label("Reject").on_click(move |_, window, cx| {
                             cx.stop_propagation();
@@ -860,7 +860,7 @@ impl Render for ChangesPanel {
                         .py(sz(6.))
                         .border_t_1()
                         .border_color(pal.border)
-                        .text_size(sz(tokens::text::XS))
+                        .text_size(tokens::note())
                         .text_color(pal.text_faint)
                         .child(format!("{omitted} more changed file{} aren't shown.", if omitted == 1 { "" } else { "s" })),
                 )

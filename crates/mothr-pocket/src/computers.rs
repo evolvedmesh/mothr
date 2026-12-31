@@ -52,11 +52,11 @@ fn rows(computers: &Entity<Computers>, manage: bool, pal: &Palette, cx: &App) ->
                     if manage { shell::back(window, cx) } else { shell::close_sheet(window, cx) }
                 }
             };
-            row(("computer", i), None, name.clone(), None, pal)
+            row(("computer", i), Some("monitor"), name.clone(), Some(sub), pal)
                 .cursor_pointer()
                 .active(|d| d.opacity(0.7))
                 .on_click(move |_, window, cx| go(window, cx))
-                .child(h_flex().flex_none().max_w(sz(190.)).gap(sz(6.)).items_center().text_size(sz(tokens::text::SM)).text_color(pal.text_muted).child(div().flex_none().size(sz(7.)).rounded_full().bg(color)).child(div().truncate().child(sub)))
+                .child(div().flex_none().size(sz(9.)).rounded_full().bg(color))
                 .when(on, |d| d.child(icon("check").flex_none().size(sz(17.)).text_color(pal.brand)))
                 .when(manage, |d| {
                     let computers = computers.clone();

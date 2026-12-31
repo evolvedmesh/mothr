@@ -75,8 +75,17 @@ The user can recolor and rearrange Mothr (Settings → Appearance; on the phone,
 The presets live in `mothr_core::{Accent, Tone}` and the phone and web apps use them too.
 
 The phone and the browser draw with the same components (`crates/mothr-ui`). On a touch screen
-what you tap is at least 38 px high, menus and segments grow with it, and there is no hover: an
-action shown on hover on the desktop is in a menu or on a long press.
+what you tap is at least 40 px high, menus and segments grow with it, and there is no hover: an
+action shown on hover on the desktop is in a menu, on a long press, or under a message once it is
+tapped. There it also:
+
+- starts from a scale of 1.18, so chat text and the text being typed are about 17 pt, both
+  `READ`. Reading text has a leading of 1.5, for the shorter lines, and what is `XS` on the
+  desktop is `SM` (`tokens::note`, `fine`, `plain` and `leading` pick by device);
+- rounds the message box (24) and makes its button a circle; chips are fills without an outline;
+- moves screens like the phone does (`mothr-pocket/src/motion.rs`): a page slides over the one
+  before it in 320 ms and off it in 240, a sheet rises and can be pulled down, tabs ease in. All
+  of it is off when the system asks for less motion.
 
 ## Typography
 

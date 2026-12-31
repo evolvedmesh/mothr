@@ -38,7 +38,7 @@ pub fn turn_started(s: &SessionState) -> Option<Instant> {
 
 pub fn shimmer_text(text: &'static str, id: impl Into<ElementId>, cx: &App) -> impl IntoElement {
     div()
-        .text_sm()
+        .text_size(tokens::plain())
         .text_color(cx.theme().muted_foreground)
         .child(text)
         .with_animation(id, Animation::new(Duration::from_millis(1600)).repeat().with_easing(pulsating_between(0.45, 1.0)), |d, t| d.opacity(t))
@@ -55,7 +55,7 @@ pub fn file_chip(path: &std::path::Path, cx: &App) -> impl IntoElement + use<> {
         .rounded(sz(6.))
         .border_1()
         .border_color(theme.border)
-        .text_xs()
+        .text_size(tokens::fine())
         .items_center()
         .child(icon(if image { "image" } else { "file" }).size(sz(12.)).text_color(theme.muted_foreground))
         .child(name)
@@ -71,7 +71,7 @@ pub fn image_view(path: &std::path::Path, picture: &Picture, id: String, max_w: 
     let theme = cx.theme();
     let open = path.to_path_buf();
     let (menu_path, menu_picture) = (path.to_path_buf(), picture.clone());
-    let note = |text: String| div().p_2().text_xs().text_color(theme.muted_foreground).child(text).into_any_element();
+    let note = |text: String| div().p_2().text_size(tokens::fine()).text_color(theme.muted_foreground).child(text).into_any_element();
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     div()
         .id(ElementId::Name(id.into()))
@@ -86,7 +86,7 @@ pub fn image_view(path: &std::path::Path, picture: &Picture, id: String, max_w: 
                 .max_w(sz(max_w))
                 .max_h(sz(max_h))
                 .object_fit(ObjectFit::Contain)
-                .with_fallback(move || div().p_2().text_xs().child(format!("Can't preview {name}")).into_any_element())
+                .with_fallback(move || div().p_2().text_size(tokens::fine()).child(format!("Can't preview {name}")).into_any_element())
                 .into_any_element(),
             (Picture::Loading, None) => note("Loading image…".into()),
             (_, None) => note(format!("Can't preview {name}")),
@@ -216,7 +216,7 @@ pub fn code_block_actions(group: SharedString) -> impl Fn(&gpui_kit::base::text:
             .gap(sz(4.))
             .items_center()
             .children(block.lang().filter(|l| !l.is_empty()).map(|lang| {
-                div().font_family(tokens::FONT_UI).text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child(lang)
+                div().font_family(tokens::FONT_UI).text_size(tokens::note()).text_color(pal.text_faint).child(lang)
             }))
             .child(button)
     }
@@ -224,7 +224,8 @@ pub fn code_block_actions(group: SharedString) -> impl Fn(&gpui_kit::base::text:
 
 /// The row of [`msg_action`]s under a message: there on hover, or always where nothing hovers.
 pub fn msg_actions(group: SharedString) -> Div {
-    h_flex().gap(sz(2.)).when(!tokens::touch(), |d| d.invisible().group_hover(group, |d| d.visible()))
+    // A finger's larger targets hang out, so the pictures in them line up with the text.
+    h_flex().gap(sz(2.)).map(|d| if tokens::touch() { d.mx(sz(-8.)) } else { d.invisible().group_hover(group, |d| d.visible()) })
 }
 
 /// Small icon button shown under a message.

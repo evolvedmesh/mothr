@@ -6,10 +6,9 @@ use crate::new_chat::Start;
 use crate::shell::{self, Route};
 use crate::ui::*;
 use gpui_kit::component::{
-    Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{InputEvent, InputState},
     menu::ContextMenuExt as _,
     v_flex,
 };
@@ -40,7 +39,7 @@ pub struct ProjectList {
 
 impl ProjectList {
     pub fn new(hub: Entity<Hub>, pick: impl Fn(Option<ProjectRef>, &mut Window, &mut App) + 'static, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a project"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a project").input_action(TextInputAction::Search));
         let subs = vec![
             cx.observe(&hub, |_, _, cx| cx.notify()),
             cx.subscribe_in(&search, window, |this, _, ev: &InputEvent, _, cx| {
@@ -101,10 +100,10 @@ impl ProjectList {
                     .flex_1()
                     .min_w_0()
                     .child(div().truncate().text_size(sz(tokens::text::READ)).child(highlighted(&p.name, &names, pal.text, pal.brand)))
-                    .child(div().truncate().text_size(sz(tokens::text::XS)).child(highlighted(&path, &paths, pal.text_faint, pal.brand))),
+                    .child(div().truncate().text_size(sz(tokens::text::SM)).child(highlighted(&path, &paths, pal.text_faint, pal.brand))),
             )
             .when_some(p.git_branch.clone(), |d, b| {
-                d.child(h_flex().flex_none().max_w(sz(120.)).gap(sz(4.)).items_center().text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child(icon("git-branch").flex_none().size(sz(11.))).child(div().truncate().child(b)))
+                d.child(h_flex().flex_none().max_w(sz(120.)).gap(sz(4.)).items_center().text_size(sz(tokens::text::SM)).text_color(pal.text_faint).child(icon("git-branch").flex_none().size(sz(11.))).child(div().truncate().child(b)))
             })
             .when(p.pinned, |d| d.child(icon("pin").flex_none().size(sz(13.)).text_color(pal.text_faint)))
             .context_menu(move |menu, _, _| {
@@ -116,10 +115,6 @@ impl ProjectList {
             })
             .into_any_element()
     }
-}
-
-fn heading(text: &'static str, pal: &tokens::Palette) -> Div {
-    div().px(sz(18.)).pt(sz(14.)).pb(sz(4.)).text_size(sz(tokens::text::SM)).font_weight(FontWeight::MEDIUM).text_color(pal.text_faint).child(text)
 }
 
 impl Render for ProjectList {
@@ -155,7 +150,7 @@ impl Render for ProjectList {
         }
         v_flex()
             .size_full()
-            .child(div().flex_none().px(sz(14.)).py(sz(6.)).child(Input::new(&self.search).large().cleanable(true).prefix(icon("search").size(sz(15.)).text_color(pal.text_faint))))
+            .child(div().flex_none().px(sz(14.)).py(sz(6.)).child(search_field(&self.search, &pal)))
             .child(list)
     }
 }

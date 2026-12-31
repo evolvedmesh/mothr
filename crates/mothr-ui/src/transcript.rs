@@ -3,6 +3,11 @@
 //!
 //! It draws and answers by itself through its [`Host`]; what leads out of the transcript is a
 //! [`TranscriptEvent`] for the view it sits in.
+//!
+//! It is a column of [`Row`]s. Under a finger only the rows on screen are laid out, in a [`list`]
+//! that remembers the heights of the others: a phone has to draw a frame of a fling in a few
+//! milliseconds however long the chat is, and older pages come by themselves on the way up. With
+//! a mouse the newest rows are all laid out, so a selection can run on through what scrolled away.
 
 use super::artifact;
 use super::commit_ref;
@@ -26,12 +31,21 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use mothr_core::*;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash as _, Hasher as _};
 use std::time::Duration;
 use web_time::Instant;
 
 /// Newest entries a chat builds at first, and how many more "Show earlier" adds.
 const INITIAL_SHOWN: usize = 120;
 const EARLIER_STEP: usize = 200;
+
+/// How far beyond the screen rows are measured. A row that was never measured counts as nothing
+/// high, so this is also how far a fling can go in one frame.
+const OVERDRAW: f32 = 1600.;
+
+/// The page before is fetched when this many rows are left above the screen, a few screens
+/// early: at a normal pace it is there before the user is.
+const ROWS_AHEAD: usize = 14;
 
 /// How long an entry that arrives while the chat is open takes to rise and fade into place.
 const ENTRY_IN: Duration = Duration::from_millis(260);
@@ -50,10 +64,56 @@ pub enum TranscriptEvent {
 
 impl EventEmitter<TranscriptEvent> for Transcript {}
 
+/// One line of the transcript: an entry, or a run of finished steps folded into a line.
+struct Row {
+    /// The id of the entry or of the run; what a row is known by from one frame to the next.
+    key: EntryId,
+    /// The id of the last entry it stands for: a run gets another key when it grows upwards.
+    last: EntryId,
+    what: What,
+    /// A step of the opened run above it.
+    nested: bool,
+    /// The last words of a turn, which carry the actions for the reply on a phone.
+    closing: bool,
+    /// Changes when the row may have another height.
+    print: u64,
+}
+
+enum What {
+    /// The entry at this index.
+    Entry(usize),
+    Steps(Steps, DiffStats),
+    Working,
+}
+
+/// What of the app's state the rows were made from, besides the entries.
+#[derive(PartialEq, Clone, Copy)]
+struct Basis {
+    style: ChatStyle,
+    entries: usize,
+    status: u64,
+    scale: f32,
+}
+
 pub struct Transcript {
     id: SessionId,
     host: HostRef,
+    /// The rows as last laid out.
+    rows: Vec<Row>,
+    basis: Option<Basis>,
+    /// The chat, or what is unfolded, changed since the rows were made.
+    stale: bool,
+    /// The rows under a finger: where they are scrolled to and how high each one is.
+    list: ListState,
+    /// How much of the screen the rows had when last drawn.
+    high: Pixels,
+    /// The end is being scrolled to since then.
+    gliding: bool,
+    /// The user message whose actions are shown, on a phone.
+    acting: Option<EntryId>,
     markdown: HashMap<EntryId, (Entity<TextViewState>, usize)>,
+    /// Long replies are parsed in the background and get their height then.
+    _parsed: HashMap<EntryId, Subscription>,
     /// Every entry this view has seen; the ones it has not seen yet arrived since the last frame.
     known: HashSet<EntryId>,
     /// Entries that arrived while the chat was open, and when: they ease in ([`ENTRY_IN`]).
@@ -79,9 +139,31 @@ impl Transcript {
         let known = host.session(id, cx).map(|s| s.entries.iter().map(|e| e.id().to_string()).collect()).unwrap_or_default();
         let scroll = ScrollHandle::new();
         scroll.scroll_to_bottom();
+        let list = ListState::new(0, ListAlignment::Top, px(OVERDRAW));
+        list.set_follow_mode(FollowMode::Tail);
+        let me = cx.weak_entity();
+        list.set_scroll_handler(move |_, window, cx| {
+            // The list is borrowed while it tells.
+            let me = me.clone();
+            window.defer(cx, move |_, cx| {
+                me.update(cx, |this, cx| {
+                    this.gliding = false;
+                    this.load_ahead(cx);
+                })
+                .ok();
+            });
+        });
         Self {
             id,
             host,
+            rows: vec![],
+            basis: None,
+            stale: true,
+            list,
+            high: px(0.),
+            gliding: false,
+            acting: None,
+            _parsed: HashMap::new(),
             markdown: HashMap::new(),
             known,
             arrived: HashMap::new(),
@@ -107,6 +189,7 @@ impl Transcript {
         if self.follow {
             self.scroll.scroll_to_bottom();
         }
+        self.stale = true;
         cx.notify();
     }
 
@@ -114,18 +197,94 @@ impl Transcript {
     pub fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
         self.follow = true;
         self.scroll.scroll_to_bottom();
+        self.list.set_follow_mode(FollowMode::Tail);
         cx.notify();
     }
 
     pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
         self.follow = false;
         self.scroll.set_offset(point(px(0.), px(0.)));
+        self.list.scroll_to(ListOffset::default());
+        cx.notify();
+    }
+
+    /// Scroll to the newest entry the way a finger would, and follow the chat from there.
+    fn glide_to_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if cx.reduce_motion() {
+            return self.scroll_to_end(cx);
+        }
+        let screen = self.list.viewport_bounds().size.height;
+        let left = self.left_below();
+        // From far up only the last stretch is worth watching.
+        if left > screen * 2. {
+            self.list.scroll_by(left - screen * 2.);
+        }
+        self.gliding = true;
+        self.glide(window, cx);
+    }
+
+    fn left_below(&self) -> Pixels {
+        self.list.max_offset_for_scrollbar().y + self.list.scroll_px_offset_for_scrollbar().y
+    }
+
+    fn glide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        cx.on_next_frame(window, |this, window, cx| {
+            if !this.gliding {
+                return; // A finger took over.
+            }
+            let left = this.left_below();
+            if left <= px(2.) {
+                this.gliding = false;
+                return this.scroll_to_end(cx);
+            }
+            this.list.scroll_by((left * 0.2).max(px(1.)));
+            this.glide(window, cx);
+        });
+    }
+
+    /// Fetch the page before the rows held once the user gets near it.
+    fn load_ahead(&mut self, cx: &mut Context<Self>) {
+        let paging = self.host.paging(self.id, cx);
+        if paging.has_earlier && !paging.loading_earlier && !paging.loading && self.list.logical_scroll_top().item_ix < ROWS_AHEAD {
+            self.host.load_earlier(self.id, cx);
+        }
+    }
+
+    /// A row may have another height than when it was last on screen.
+    fn remeasure(&self, key: &str) {
+        if let Some(i) = self.rows.iter().rposition(|r| r.key == key) {
+            self.list.remeasure_items(i..i + 1);
+        }
+    }
+
+    /// Show what can be done with a message of the user's, or put it away again.
+    fn act_on(&mut self, id: &str, cx: &mut Context<Self>) {
+        let before = self.acting.take();
+        if before.as_deref() != Some(id) {
+            self.acting = Some(id.to_string());
+        }
+        for key in before.iter().chain(self.acting.iter()) {
+            self.remeasure(key);
+        }
+        self.list.pause_following_tail();
+        cx.notify();
+    }
+
+    /// Open or close a step, a run of steps or a thought.
+    fn toggle(&mut self, key: &str, cx: &mut Context<Self>) {
+        if !self.expanded.remove(key) {
+            self.expanded.insert(key.to_string());
+        }
+        self.stale = true;
+        // What was tapped stays where it is; the end moves instead.
+        self.list.pause_following_tail();
         cx.notify();
     }
 
     /// Whether steps before the ones on screen can be shown.
     pub fn has_earlier(&self, cx: &App) -> bool {
-        self.host.paging(self.id, cx).has_earlier || self.host.session(self.id, cx).is_some_and(|s| s.entries.len() > self.shown)
+        self.host.paging(self.id, cx).has_earlier || (!tokens::touch() && self.host.session(self.id, cx).is_some_and(|s| s.entries.len() > self.shown))
     }
 
     /// Show the steps before the ones on screen, fetching them when they aren't here yet.
@@ -147,11 +306,13 @@ impl Transcript {
             Fold::Entry(_) => None,
         }));
         self.expanded.extend(keys);
+        self.stale = true;
         cx.notify();
     }
 
     pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
         self.expanded.clear();
+        self.stale = true;
         cx.notify();
     }
 
@@ -280,10 +441,21 @@ impl Transcript {
             cx.new(|cx| TextViewState::markdown(&t, cx).selectable(true))
         };
         self.markdown.insert(id.to_string(), (state.clone(), t.len()));
+        if !tokens::touch() {
+            return state;
+        }
+        let key = id.to_string();
+        self._parsed.insert(
+            key.clone(),
+            cx.observe(&state, move |this, _, cx| {
+                this.remeasure(&key);
+                cx.notify();
+            }),
+        );
         state
     }
 
-    fn render_entry(&mut self, e: &Entry, live: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_entry(&mut self, e: &Entry, live: bool, closing: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         match e {
             Entry::User { id, text, attachments, agent_ref, .. } => {
@@ -294,6 +466,9 @@ impl Transcript {
                 let edit_text = text.clone();
                 let eid = id.clone();
                 let being_edited = self.editing.as_deref() == Some(id.as_str());
+                let (touch, tapped) = (tokens::touch(), id.clone());
+                // Nothing hovers under a finger: a tap on the message brings its actions.
+                let actions = !touch || self.acting.as_deref() == Some(id.as_str());
                 v_flex()
                     .group(group.clone())
                     .w_full()
@@ -319,18 +494,24 @@ impl Transcript {
                                     let (menu, links) = (self.message_menu_listener(id, cx), self.link_clicks(id, cx));
                                     d.child(
                                         div()
+                                            .id(ElementId::Name(format!("bubble-{id}").into()))
                                             .on_mouse_up(MouseButton::Right, menu)
+                                            .when(touch, |d| d.on_click(cx.listener(move |this, _, _, cx| this.act_on(&tapped, cx))))
                                             .max_w_full()
                                             .min_w_0()
                                             .px(sz(16.))
                                             .py(sz(10.))
-                                            .rounded(sz(tokens::radius::XL))
+                                            .map(|d| if touch { d.rounded(sz(tokens::radius::XXL)) } else { d.rounded(sz(tokens::radius::XL)) })
                                             .rounded_br(sz(tokens::radius::SM))
                                             .bg(pal.surface_hover)
                                             .border_1()
-                                            .border_color(if being_edited { pal.warning.opacity(0.6) } else { pal.border })
+                                            .border_color(match being_edited {
+                                                true => pal.warning.opacity(0.6),
+                                                false if touch => pal.surface_hover,
+                                                false => pal.border,
+                                            })
                                             .text_size(sz(tokens::text::READ))
-                                            .line_height(relative(1.55))
+                                            .line_height(relative(if touch { 1.45 } else { 1.55 }))
                                             .child(TextView::new(&state).selectable(true).style(markdown_style(cx)).code_block_actions(code_block_actions(group.clone())).on_link_click(links)),
                                     )
                                 };
@@ -348,7 +529,7 @@ impl Transcript {
                             }),
                         ),
                     )
-                    .child(
+                    .when(actions, |d| d.child(
                         msg_actions(group)
                             .child(msg_action(ElementId::Name(format!("copy-{id}").into()), "copy", "Copy", &pal).on_click(move |_, window, cx| {
                                 menus::copy_text(copy_text.clone(), window, cx)
@@ -360,7 +541,7 @@ impl Transcript {
                                     )),
                                 )
                             }),
-                    )
+                    ))
                     .into_any_element()
             }
             Entry::Assistant { id, text, streaming } => {
@@ -378,7 +559,7 @@ impl Transcript {
                             .on_mouse_up(MouseButton::Right, menu)
                             .w_full()
                             .text_size(sz(tokens::text::READ))
-                            .line_height(relative(tokens::text::READ_LEADING))
+                            .line_height(tokens::leading())
                             .child(
                                 TextView::new(&state)
                                     .selectable(true)
@@ -388,7 +569,7 @@ impl Transcript {
                                     .on_link_click(links),
                             ),
                     )
-                    .when(!*streaming, |d| {
+                    .when(if tokens::touch() { closing } else { !*streaming }, |d| {
                         d.child(
                             msg_actions(group)
                                 .child(msg_action(ElementId::Name(format!("copy-{id}").into()), "copy", "Copy", &pal).on_click(move |_, window, cx| {
@@ -409,15 +590,10 @@ impl Transcript {
                             .id(ElementId::Name(format!("think-{id}").into()))
                             .gap_1()
                             .items_center()
-                            .text_xs()
+                            .text_size(tokens::fine())
                             .text_color(theme.muted_foreground)
                             .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if !this.expanded.remove(&key) {
-                                    this.expanded.insert(key.clone());
-                                }
-                                cx.notify();
-                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle(&key, cx)))
                             .child(icon("brain").size(sz(13.)))
                             .child(if *streaming && live {
                                 shimmer_text("Thinking…", ElementId::Name(format!("tsh-{id}").into()), cx).into_any_element()
@@ -431,13 +607,7 @@ impl Transcript {
                                 move |m, _, _| {
                                     let (text, key, me) = (text.clone(), key.clone(), me.clone());
                                     m.item(super::menus::item(if open { "Hide thinking" } else { "Show thinking" }).icon(icon(if open { "chevrons-down-up" } else { "brain" })).on_click(move |_, _, cx| {
-                                        me.update(cx, |this, cx| {
-                                            if !this.expanded.remove(&key) {
-                                                this.expanded.insert(key.clone());
-                                            }
-                                            cx.notify();
-                                        })
-                                        .ok();
+                                        me.update(cx, |this, cx| this.toggle(&key, cx)).ok();
                                     }))
                                     .item(super::menus::item("Copy thinking").icon(icon("copy")).on_click(move |_, window, cx| menus::copy_text(text.clone(), window, cx)))
                                 }
@@ -450,7 +620,7 @@ impl Transcript {
                                 .pl_3()
                                 .border_l_2()
                                 .border_color(theme.border)
-                                .text_xs()
+                                .text_size(tokens::fine())
                                 .text_color(theme.muted_foreground)
                                 .line_height(relative(1.55))
                                 .child(text.clone()),
@@ -490,8 +660,8 @@ impl Transcript {
                                     .gap_2()
                                     .items_center()
                                     .child(icon("list-checks").size(sz(15.)).text_color(theme.primary))
-                                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).flex_1().child("Plan"))
-                                    .child(div().text_xs().text_color(theme.muted_foreground).child(format!("{done}/{}", items.len()))),
+                                    .child(div().text_size(tokens::plain()).font_weight(FontWeight::SEMIBOLD).flex_1().child("Plan"))
+                                    .child(div().text_size(tokens::fine()).text_color(theme.muted_foreground).child(format!("{done}/{}", items.len()))),
                             )
                             .child(meter(if items.is_empty() { 0.0 } else { done as f32 / items.len() as f32 }, theme.primary, cx))
                             .children(items.iter().map(|it| {
@@ -503,7 +673,7 @@ impl Transcript {
                                 h_flex()
                                     .gap_2()
                                     .items_start()
-                                    .text_sm()
+                                    .text_size(tokens::plain())
                                     .child(div().pt(sz(2.)).child(icon(ic).size(sz(14.)).text_color(color)))
                                     .child(
                                         div()
@@ -531,7 +701,7 @@ impl Transcript {
                     .py_2()
                     .rounded(sz(8.))
                     .bg(color.opacity(0.08))
-                    .text_xs()
+                    .text_size(tokens::fine())
                     .text_color(color)
                     .items_start()
                     .child(icon(ic).size(sz(14.)))
@@ -554,7 +724,7 @@ impl Transcript {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .text_xs()
+                    .text_size(tokens::fine())
                     .text_color(theme.muted_foreground.opacity(0.7))
                     .child(div().h(sz(1.)).w(sz(18.)).bg(theme.border))
                     .child(parts.join(" · "))
@@ -587,31 +757,18 @@ impl Transcript {
     }
 
     /// A run of finished tool calls folded into one line (Settings → Chats → Chat detail: Compact).
-    fn render_steps(&mut self, steps: &Steps, members: &[Entry], open: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_steps(&self, steps: &Steps, stats: DiffStats, open: bool, cx: &mut Context<Self>) -> AnyElement {
         let pal = tokens::p(cx);
-        let mut stats = DiffStats::default();
-        for e in members {
-            if let Entry::Tool(t) = e
-                && !t.diffs.is_empty()
-            {
-                stats.add(self.diffs.stats(&t.diffs));
-            }
-        }
         let key = steps.id.clone();
         h_flex()
             .id(ElementId::Name(steps.id.clone().into()))
             .gap(sz(6.))
             .items_center()
-            .text_size(sz(tokens::text::XS))
+            .text_size(tokens::note())
             .text_color(pal.text_muted)
             .cursor_pointer()
             .hover(|d| d.text_color(pal.text))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.expanded.remove(&key) {
-                    this.expanded.insert(key.clone());
-                }
-                cx.notify();
-            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(&key, cx)))
             .child(icon("list-collapse").flex_none().size(sz(13.)))
             .child(div().min_w_0().truncate().child(steps.counts.label()))
             .when(stats.added + stats.removed > 0, |d| d.child(stat_label(stats, &pal)))
@@ -658,20 +815,15 @@ impl Transcript {
                     .gap_2()
                     .items_center()
                     .when(has_body, |d| d.cursor_pointer().hover(|d| d.bg(theme.list_hover)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.expanded.remove(&key) {
-                            this.expanded.insert(key.clone());
-                        }
-                        cx.notify();
-                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(&key, cx)))
                     .child(icon(ic).size(sz(14.)).text_color(theme.muted_foreground))
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).flex_none().max_w(relative(0.7)).truncate().child(t.title.clone()))
+                    .child(div().text_size(tokens::plain()).font_weight(FontWeight::MEDIUM).flex_none().max_w(relative(0.7)).truncate().child(t.title.clone()))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_xs()
+                            .text_size(tokens::fine())
                             .font_family(theme.mono_font_family.clone())
                             .text_color(theme.muted_foreground)
                             .child(t.input.clone().unwrap_or_default()),
@@ -719,7 +871,7 @@ impl Transcript {
                                         .max_h(sz(320.))
                                         .overflow_y_scroll()
                                         .p_3()
-                                        .text_xs()
+                                        .text_size(tokens::fine())
                                         .font_family(theme.mono_font_family.clone())
                                         .text_color(theme.muted_foreground)
                                         .child(shown),
@@ -794,7 +946,7 @@ impl Transcript {
                         .child(icon("file-pen").flex_none().size(sz(15.)).text_color(pal.warning))
                         .child(div().flex_none().text_size(sz(tokens::text::BASE)).font_weight(FontWeight::MEDIUM).child(if is_new { "Create" } else { "Edit" }))
                         .child(div().flex_none().max_w(relative(0.45)).truncate().font_family(tokens::FONT_MONO).text_size(sz(tokens::text::SM)).child(name))
-                        .child(div().flex_1().min_w_0().truncate().text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child(first.path.parent().map(tildify).unwrap_or_default()))
+                        .child(div().flex_1().min_w_0().truncate().text_size(tokens::note()).text_color(pal.text_faint).child(first.path.parent().map(tildify).unwrap_or_default()))
                         .child(stat_label(stats, &pal))
                         .when(has_panel, |d| {
                             d.child(
@@ -816,7 +968,7 @@ impl Transcript {
                         .items_center()
                         .border_t_1()
                         .border_color(pal.border)
-                        .child(div().flex_1().min_w_0().text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child("Nothing is written until you accept."))
+                        .child(div().flex_1().min_w_0().text_size(tokens::note()).text_color(pal.text_faint).child("Nothing is written until you accept."))
                         .child(buttons),
                 ),
         )
@@ -841,7 +993,7 @@ impl Transcript {
             return h_flex()
                 .gap_2()
                 .items_center()
-                .text_xs()
+                .text_size(tokens::fine())
                 .text_color(theme.muted_foreground)
                 .child(icon(if allowed { "shield-check" } else { "shield-alert" }).size(sz(13.)).text_color(if allowed { theme.success } else { theme.danger }))
                 .child(format!("{} — {}", p.title, label))
@@ -876,8 +1028,8 @@ impl Transcript {
                         .gap_2()
                         .items_center()
                         .child(icon("shield-alert").size(sz(16.)).text_color(amber))
-                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Permission needed"))
-                        .child(div().text_sm().text_color(theme.muted_foreground).child(p.title.clone())),
+                        .child(div().text_size(tokens::plain()).font_weight(FontWeight::SEMIBOLD).child("Permission needed"))
+                        .child(div().text_size(tokens::plain()).text_color(theme.muted_foreground).child(p.title.clone())),
                 )
                 .when_some(p.detail.clone(), |d, detail| {
                     let long = detail.len() > 300 || detail.lines().count() > 6;
@@ -891,7 +1043,7 @@ impl Transcript {
                             .bg(theme.background)
                             .border_1()
                             .border_color(theme.border)
-                            .text_xs()
+                            .text_size(tokens::fine())
                             .when(!long, |d| d.font_family(theme.mono_font_family.clone()))
                             .child(detail),
                     )
@@ -919,7 +1071,7 @@ impl Transcript {
                         h_flex()
                             .gap_2()
                             .items_start()
-                            .text_xs()
+                            .text_size(tokens::fine())
                             .text_color(theme.muted_foreground)
                             .child(div().flex_none().pt(sz(1.)).child(icon("circle-question-mark").size(sz(13.))))
                             .child(div().min_w_0().flex_1().child(qq.question.clone())),
@@ -929,7 +1081,7 @@ impl Transcript {
                             .pl(sz(21.))
                             .w_full()
                             .min_w_0()
-                            .text_sm()
+                            .text_size(tokens::plain())
                             .text_color(theme.foreground)
                             .font_weight(FontWeight::MEDIUM)
                             .child(if a.is_empty() { "—".to_string() } else { a.join(", ") }),
@@ -940,206 +1092,403 @@ impl Transcript {
 }
 
 
-impl Render for Transcript {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Only the recent tail is built each frame: a long agent run has thousands of entries and
-        // laying all of them out (and cloning them) on every streamed token made the app crawl.
-        let (s, hidden) = {
-            let Some(full) = self.host.session(self.id, cx) else {
-                return div().size_full().child(empty_state("message-square", "Chat not found", "It may have been deleted.", cx)).into_any_element();
-            };
-            // New entries land at the end; stop at the first one already seen. A batch larger
-            // than a turn produces at once is a transcript loading, and shows as it is.
-            let now = Instant::now();
-            let fresh: Vec<EntryId> = full.entries.iter().rev().take_while(|e| !self.known.contains(e.id())).map(|e| e.id().to_string()).collect();
-            let animate = fresh.len() <= 8;
-            for id in fresh {
-                if animate {
-                    self.arrived.insert(id.clone(), now);
-                }
-                self.known.insert(id);
-            }
-            self.arrived.retain(|_, at| now.duration_since(*at) < ENTRY_IN);
-            let total = full.entries.len();
-            let mut start = total.saturating_sub(self.shown);
-            // A question or permission waiting on you is never tucked away.
-            if let Some(p) = full.entries.iter().position(Entry::is_pending_input) {
-                start = start.min(p);
-            }
-            let s = SessionState {
-                meta: full.meta.clone(),
-                entries: full.entries[start..].to_vec(),
-                models: full.models.clone(),
-                modes: full.modes.clone(),
-                commands: full.commands.clone(),
-            };
-            (s, start)
-        };
-        let theme = cx.theme().clone();
-        let live = s.meta.status.is_live();
-        let mut transcript = v_flex().gap_4().w_full().max_w(sz(860.)).mx_auto().px(sz(if tokens::touch() { 16. } else { 24. })).py(sz(24.));
-        // Another computer's chats come a page at a time.
-        let Paging { loading, has_earlier, loading_earlier } = self.host.paging(self.id, cx);
-        if loading && s.entries.is_empty() {
-            transcript = transcript.child(
-                v_flex().items_center().pt(sz(80.)).gap_3().child(Spinner::new()).child(div().text_sm().text_color(theme.muted_foreground).child("Loading the chat…")),
-            );
-        } else if s.entries.is_empty() {
-            transcript = transcript.child(
-                v_flex().items_center().pt(sz(80.)).child(match s.meta.status {
-                    SessionStatus::Starting => v_flex()
-                        .items_center()
-                        .gap_3()
-                        .child(Spinner::new())
-                        .child(div().text_sm().text_color(theme.muted_foreground).child(if s.meta.worktree.as_ref().is_some_and(|w| w.creating) {
-                            "Creating worktree…".to_string()
-                        } else {
-                            format!("Starting {}…", s.meta.agent.display_name())
-                        }))
-                        .into_any_element(),
-                    SessionStatus::Error(ref e) => empty_state("circle-x", "The agent couldn't start", e.clone(), cx).into_any_element(),
-                    _ if s.meta.is_subagent() => empty_state("network", "Subagent starting", "Its steps will appear here as it works.", cx).into_any_element(),
-                    _ => empty_state(
-                        if s.meta.kind == SessionKind::Design { "palette" } else { "message-square" },
-                        "Say hello",
-                        format!("{} is ready in {}", s.meta.agent.display_name(), s.meta.project_name()),
-                        cx,
-                    )
-                    .into_any_element(),
-                }),
-            );
-        }
+impl Transcript {
+    /// The rows of `s` from its entry `start` on.
+    fn rows_of(&mut self, s: &SessionState, start: usize, style: ChatStyle, children: &HashSet<String>) -> Vec<Row> {
+        let entries = &s.entries;
         // An edit under review is shown by its review card alone.
-        let under_review: HashSet<&str> = s
-            .entries
+        let under_review: HashSet<&str> = entries[start..]
             .iter()
             .filter_map(|e| match e {
                 Entry::Permission(p) if p.resolved.is_none() && p.kind == ToolKind::Edit && !p.diffs.is_empty() => p.tool_call_id.as_deref(),
                 _ => None,
             })
             .collect();
-        let ChatStyle { thinking: show_thinking, detail: chat_detail } = self.host.chat_style(cx);
-        if hidden == 0 && has_earlier {
-            let id = self.id;
-            transcript = transcript.child(
-                h_flex().w_full().justify_center().child(
-                    Button::new("load-earlier")
-                        .small().tappable()
-                        .ghost()
-                        .icon(icon("chevrons-up"))
-                        .label(if loading_earlier { "Loading earlier steps…" } else { "Load earlier steps" })
-                        .disabled(loading_earlier)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.host.load_earlier(id, cx);
-                            // What arrives goes above what is built: let it all show.
-                            this.shown += EARLIER_STEP;
-                            cx.notify();
-                        })),
-                ),
-            );
-        }
-        if hidden > 0 {
-            let step = hidden.min(EARLIER_STEP);
-            transcript = transcript.child(
-                h_flex().w_full().justify_center().child(
-                    Button::new("show-earlier")
-                        .small().tappable()
-                        .ghost()
-                        .icon(icon("chevrons-up"))
-                        .label(format!("Show {step} earlier of {hidden} hidden steps"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.shown += EARLIER_STEP;
-                            cx.notify();
-                        })),
-                ),
-            );
-        }
-        let shown = |e: &Entry| !matches!(e, Entry::Tool(t) if under_review.contains(t.id.as_str())) && (show_thinking || !matches!(e, Entry::Thinking { .. }));
-        let folds = match chat_detail {
-            ChatDetail::Compact => fold_steps(&s.entries),
-            ChatDetail::Full => (0..s.entries.len()).map(Fold::Entry).collect(),
+        let shown = |e: &Entry| match e {
+            Entry::Tool(t) => !under_review.contains(t.id.as_str()),
+            Entry::Thinking { .. } => style.thinking,
+            // Asked where the composer is; here it is only the answer.
+            Entry::Question(q) => q.answers.is_some(),
+            _ => true,
         };
+        let live = s.meta.status.is_live();
+        let entry = |i: usize, nested: bool, expanded: &HashSet<EntryId>| {
+            let e = &entries[i];
+            let closing = matches!(e, Entry::Assistant { streaming: false, .. })
+                && match entries[i + 1..].iter().find(|e| !matches!(e, Entry::TurnEnd { .. } | Entry::Notice { .. })) {
+                    Some(next) => matches!(next, Entry::User { .. }),
+                    None => !s.meta.status.is_busy(),
+                };
+            Row {
+                key: e.id().to_string(),
+                last: e.id().to_string(),
+                print: print_of(e, live, closing, expanded.contains(e.id()), children.contains(e.id())),
+                what: What::Entry(i),
+                nested,
+                closing,
+            }
+        };
+        let folds = match style.detail {
+            ChatDetail::Compact => fold_steps(&entries[start..]),
+            ChatDetail::Full => (0..entries.len() - start).map(Fold::Entry).collect(),
+        };
+        let mut rows = Vec::with_capacity(folds.len() + 1);
         for f in folds {
             match f {
                 Fold::Entry(i) => {
-                    let e = &s.entries[i];
-                    if shown(e) {
-                        let el = self.render_entry(e, live, cx);
-                        transcript = transcript.child(self.arriving(e.id(), el, window, cx));
+                    if shown(&entries[start + i]) {
+                        rows.push(entry(start + i, false, &self.expanded));
                     }
                 }
-                Fold::Steps(steps) => {
-                    let members = &s.entries[steps.entries.clone()];
-                    let open = self.expanded.contains(&steps.id);
-                    let mut group = v_flex().gap_2().child(self.render_steps(&steps, members, open, cx));
-                    if open {
-                        let mut list = v_flex().gap_2().ml(sz(6.)).pl(sz(12.)).border_l_1().border_color(tokens::p(cx).border);
-                        for e in members.iter().filter(|e| shown(e)) {
-                            list = list.child(self.render_entry(e, live, cx));
+                Fold::Steps(mut steps) => {
+                    steps.entries = steps.entries.start + start..steps.entries.end + start;
+                    let members = &entries[steps.entries.clone()];
+                    let mut stats = DiffStats::default();
+                    for e in members {
+                        if let Entry::Tool(t) = e
+                            && !t.diffs.is_empty()
+                        {
+                            stats.add(self.diffs.stats(&t.diffs));
                         }
-                        group = group.child(list);
                     }
-                    let el = group.into_any_element();
-                    transcript = transcript.child(self.arriving(&steps.id, el, window, cx));
+                    let (open, range) = (self.expanded.contains(&steps.id), steps.entries.clone());
+                    rows.push(Row {
+                        key: steps.id.clone(),
+                        last: members.last().map(|e| e.id().to_string()).unwrap_or_default(),
+                        print: 0, // Always one line.
+                        what: What::Steps(steps, stats),
+                        nested: false,
+                        closing: false,
+                    });
+                    if open {
+                        rows.extend(range.filter(|i| shown(&entries[*i])).map(|i| entry(i, true, &self.expanded)));
+                    }
                 }
             }
         }
-        if s.meta.status == SessionStatus::Working {
-            let streaming_text = s.entries.last().is_some_and(|e| matches!(e, Entry::Assistant { streaming: true, .. }));
-            if !streaming_text {
-                transcript = transcript.child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(working_dots("working", tokens::p(cx).brand))
-                        .child(shimmer_text("Working…", "working-shimmer", cx)),
-                );
-            }
+        if s.meta.status == SessionStatus::Working && !matches!(entries.last(), Some(Entry::Assistant { streaming: true, .. })) {
+            rows.push(Row { key: WORKING.into(), last: WORKING.into(), what: What::Working, nested: false, closing: false, print: 0 });
         }
-        v_flex()
-                .size_full()
-                .min_h_0()
-                .child(
-                    div()
-                        .id("transcript")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll)
-                        .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, _| {
-                            let dy = ev.delta.pixel_delta(window.line_height()).y;
-                            if dy > sz(0.) {
-                                this.follow = false;
-                            } else {
-                                let max = this.scroll.max_offset().y;
-                                if -this.scroll.offset().y >= max - sz(40.) {
-                                    this.follow = true;
-                                }
-                            }
-                        }))
-                        .child(transcript),
-                )
-                .when(!self.follow, |d| {
+        rows
+    }
+
+    /// Bring the list to `rows`: the heights of the rows that stayed the same are kept, and so is
+    /// what is on screen when a page arrives above it.
+    fn set_rows(&mut self, rows: Vec<Row>) {
+        let old = &self.rows;
+        let head = old.iter().zip(&rows).take_while(|(a, b)| a.key == b.key).count();
+        let tail = old[head..].iter().rev().zip(rows[head..].iter().rev()).take_while(|(a, b)| a.key == b.key).count();
+        let (was, is) = (head..old.len() - tail, head..rows.len() - tail);
+        // The run of steps on top goes on in the page above it, under another key.
+        let top = self.list.logical_scroll_top();
+        let kept = (was.contains(&top.item_ix) && !self.list.is_following_tail())
+            .then(|| rows[is.clone()].iter().position(|r| r.last == old[top.item_ix].last))
+            .flatten();
+        let changed: Vec<usize> = (0..head)
+            .map(|i| (i, i))
+            .chain((0..tail).map(|i| (old.len() - tail + i, rows.len() - tail + i)))
+            .filter(|(a, b)| old[*a].print != rows[*b].print)
+            .map(|(_, b)| b)
+            .collect();
+        if !was.is_empty() || !is.is_empty() {
+            self.list.splice(was, is.len());
+        }
+        if let Some(i) = kept {
+            self.list.scroll_to(ListOffset { item_ix: is.start + i, offset_in_item: top.offset_in_item });
+        }
+        for i in changed {
+            self.list.remeasure_items(i..i + 1);
+        }
+        self.rows = rows;
+    }
+
+    /// The space above a row.
+    fn gap(&self, ix: usize) -> AbsoluteLength {
+        let (Some(row), Some(before)) = (self.rows.get(ix), ix.checked_sub(1).and_then(|i| self.rows.get(i))) else { return px(0.).into() };
+        if row.nested {
+            rems(0.5).into()
+        } else if tokens::touch() && (row.key.as_str() == WORKING || before.closing) {
+            // A turn is set apart from the next.
+            sz(20.).into()
+        } else {
+            rems(1.).into()
+        }
+    }
+
+    fn render_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(row) = self.rows.get(ix) else { return div().into_any_element() };
+        let (key, nested, closing) = (row.key.clone(), row.nested, row.closing);
+        let body = match &row.what {
+            What::Working => h_flex()
+                .gap_2()
+                .items_center()
+                .child(working_dots("working", tokens::p(cx).brand))
+                .child(shimmer_text("Working…", "working-shimmer", cx))
+                .into_any_element(),
+            What::Steps(steps, stats) => self.render_steps(steps, *stats, self.expanded.contains(&key), cx),
+            What::Entry(i) => {
+                let found = self.host.session(self.id, cx).and_then(|s| Some((s.entries.get(*i).filter(|e| e.id() == key)?.clone(), s.meta.status.is_live())));
+                let Some((entry, live)) = found else { return div().into_any_element() };
+                self.render_entry(&entry, live, closing, cx)
+            }
+        };
+        let gap = self.gap(ix);
+        let el = if nested {
+            div().ml(sz(6.)).pl(sz(12.)).pt(gap).border_l_1().border_color(tokens::p(cx).border).child(body).into_any_element()
+        } else {
+            div().pt(gap).child(body).into_any_element()
+        };
+        div()
+            .w_full()
+            .max_w(sz(860.))
+            .mx_auto()
+            .px(sz(if tokens::touch() { 16. } else { 24. }))
+            .child(self.arriving(&key, el, window, cx))
+            .into_any_element()
+    }
+
+    /// What stands in for a transcript with nothing in it.
+    fn render_empty(&self, m: &SessionMeta, loading: bool, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let waiting = |text: String| {
+            v_flex().items_center().gap_3().child(Spinner::new()).child(div().text_size(tokens::plain()).text_color(theme.muted_foreground).child(text)).into_any_element()
+        };
+        // Another computer's chats come a page at a time.
+        let what = match &m.status {
+            _ if loading => waiting("Loading the chat…".into()),
+            SessionStatus::Starting if m.worktree.as_ref().is_some_and(|w| w.creating) => waiting("Creating worktree…".into()),
+            SessionStatus::Starting => waiting(format!("Starting {}…", m.agent.display_name())),
+            SessionStatus::Error(e) => empty_state("circle-x", "The agent couldn't start", e.clone(), cx).into_any_element(),
+            _ if m.is_subagent() => empty_state("network", "Subagent starting", "Its steps will appear here as it works.", cx).into_any_element(),
+            _ => empty_state(
+                if m.kind == SessionKind::Design { "palette" } else { "message-square" },
+                "Say hello",
+                format!("{} is ready in {}", m.agent.display_name(), m.project_name()),
+                cx,
+            )
+            .into_any_element(),
+        };
+        v_flex().w_full().items_center().pt(sz(104.)).child(what).into_any_element()
+    }
+
+    /// All the newest rows in a column that scrolls, and buttons for the ones before.
+    fn render_column(&mut self, hidden: usize, paging: Paging, empty: Option<AnyElement>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let earlier = |id: &'static str| Button::new(id).small().tappable().ghost().icon(icon("chevrons-up"));
+        let more = if hidden > 0 {
+            let step = hidden.min(EARLIER_STEP);
+            Some(earlier("show-earlier").label(format!("Show {step} earlier of {hidden} hidden steps")))
+        } else {
+            paging.has_earlier.then(|| {
+                earlier("load-earlier").label(if paging.loading_earlier { "Loading earlier steps…" } else { "Load earlier steps" }).disabled(paging.loading_earlier)
+            })
+        };
+        let rows: Vec<AnyElement> = (0..self.rows.len()).map(|i| self.render_row(i, window, cx)).collect();
+        div()
+            .id("transcript")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, _| {
+                let dy = ev.delta.pixel_delta(window.line_height()).y;
+                if dy > sz(0.) {
+                    this.follow = false;
+                } else {
+                    let max = this.scroll.max_offset().y;
+                    if -this.scroll.offset().y >= max - sz(40.) {
+                        this.follow = true;
+                    }
+                }
+            }))
+            .child(
+                v_flex()
+                    .w_full()
+                    .py(sz(24.))
+                    .children(empty)
+                    .when_some(more, |d, b| d.child(h_flex().w_full().justify_center().pb(rems(1.)).child(b.on_click(cx.listener(|this, _, _, cx| this.show_earlier(cx))))))
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+
+    /// The rows on screen, under a finger.
+    fn render_list(&mut self, paging: Paging, cx: &mut Context<Self>) -> AnyElement {
+        let pal = tokens::p(cx);
+        let rows = list(self.list.clone(), cx.processor(|this, ix, window, cx| this.render_row(ix, window, cx))).size_full().pt(sz(18.)).pb(sz(20.));
+        let near_top = self.list.logical_scroll_top().item_ix < 3;
+        let me = cx.weak_entity();
+        // Outside the drawing of this view, which has it borrowed.
+        let watch = canvas(
+            move |bounds, window, cx| {
+                let me = me.clone();
+                window.defer(cx, move |_, cx| drop(me.update(cx, |this, cx| this.resized(bounds.size.height, cx))));
+            },
+            |_, _, _, _| (),
+        );
+        div()
+            .size_full()
+            .relative()
+            .child(watch.absolute().size_full())
+            // The transcript scrolls itself, so what scrolls inside it (long output) still can.
+            .child(gpui_kit::base::ScrollBounce::new("transcript-bounce", &self.list, rows).scroll_wheel(false))
+            .when(paging.loading_earlier && near_top, |d| {
+                // Over the rows rather than among them: nothing moves when the page is there.
                 d.child(
-                    div().relative().child(
-                        div().absolute().bottom(sz(8.)).left_0().right_0().flex().justify_center().child(
-                            Button::new("jump-bottom")
-                                .small().tappable()
-                                .outline()
-                                .bg(tokens::p(cx).raised)
-                                .icon(icon("arrow-down"))
-                                .label("Latest")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.follow = true;
-                                    this.scroll.scroll_to_bottom();
-                                    cx.notify();
-                                })),
-                        ),
+                    div().absolute().top(sz(10.)).left_0().right_0().flex().justify_center().child(
+                        div().p(sz(8.)).rounded_full().bg(pal.raised).border_1().border_color(pal.border).shadow(tokens::shadow_sm(&pal)).child(Spinner::new().small()),
                     ),
                 )
             })
-                .children(self.menu.element(window))
+            .into_any_element()
+    }
+
+    /// The keyboard came or went, or the message being written grew: what stood above it still does.
+    fn resized(&mut self, high: Pixels, cx: &mut Context<Self>) {
+        let before = std::mem::replace(&mut self.high, high);
+        if before > px(0.) && before != high && !self.list.is_following_tail() {
+            self.list.scroll_by(before - high);
+            cx.notify();
+        }
+    }
+
+    /// The way back to the newest entry.
+    fn render_jump(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pal = tokens::p(cx);
+        let button = if tokens::touch() {
+            let round = div()
+                .id("jump-bottom")
+                .size(sz(40.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(pal.raised)
+                .border_1()
+                .border_color(pal.border_strong)
+                .shadow(tokens::shadow_md(&pal))
+                .text_color(pal.text_muted)
+                .active(|d| d.opacity(0.7))
+                .child(icon("arrow-down").size(sz(18.)))
+                .on_click(cx.listener(|this, _, window, cx| this.glide_to_end(window, cx)));
+            appear("jump-in", round).into_any_element()
+        } else {
+            Button::new("jump-bottom")
+                .small()
+                .outline()
+                .bg(pal.raised)
+                .icon(icon("arrow-down"))
+                .label("Latest")
+                .on_click(cx.listener(|this, _, _, cx| this.scroll_to_end(cx)))
                 .into_any_element()
+        };
+        div()
+            .relative()
+            .child(
+                div()
+                    .absolute()
+                    .bottom(sz(8.))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .map(|d| if tokens::touch() { d.justify_end().pr(sz(14.)) } else { d.justify_center() })
+                    .child(button),
+            )
+            .into_any_element()
+    }
+}
+
+/// The key of the line that says the agent is working.
+const WORKING: &str = "working-row";
+
+/// What decides how high an entry's row is, so that one off screen is measured again only when
+/// it has to be.
+fn print_of(e: &Entry, live: bool, closing: bool, open: bool, child: bool) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (closing, open, child).hash(&mut h);
+    match e {
+        Entry::User { text, attachments, .. } => (text.len(), attachments.len()).hash(&mut h),
+        Entry::Assistant { text, streaming, .. } => (text.len(), streaming).hash(&mut h),
+        Entry::Thinking { text, streaming, .. } => (open.then_some(text.len()), *streaming && live).hash(&mut h),
+        Entry::Tool(t) => {
+            (t.status as u8, t.title.len(), t.input.as_ref().map(String::len), t.output.as_ref().map(|o| if open { o.len() } else { 0 })).hash(&mut h);
+            t.diffs.iter().map(|d| d.new_text.len() + d.old_text.as_ref().map_or(0, String::len)).collect::<Vec<_>>().hash(&mut h);
+        }
+        Entry::Plan { items, .. } => items.iter().for_each(|i| (i.content.len(), i.status as u8).hash(&mut h)),
+        Entry::Permission(p) => (&p.resolved, p.diffs.len()).hash(&mut h),
+        Entry::Question(q) => q.answers.hash(&mut h),
+        Entry::Artifact { versions, title, .. } => (versions.len(), title.len()).hash(&mut h),
+        Entry::Notice { text, .. } => text.len().hash(&mut h),
+        Entry::Image { .. } | Entry::TurnEnd { .. } => {}
+    }
+    h.finish()
+}
+
+impl Render for Transcript {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let touch = tokens::touch();
+        let host = self.host.clone();
+        let Some(s) = host.session(self.id, cx) else {
+            return div().size_full().child(empty_state("message-square", "Chat not found", "It may have been deleted.", cx)).into_any_element();
+        };
+        // New entries land at the end; stop at the first one already seen. A batch larger
+        // than a turn produces at once is a transcript loading, and shows as it is.
+        let now = Instant::now();
+        let fresh: Vec<EntryId> = s.entries.iter().rev().take_while(|e| !self.known.contains(e.id())).map(|e| e.id().to_string()).collect();
+        let animate = fresh.len() <= 8;
+        for id in fresh {
+            if animate {
+                self.arrived.insert(id.clone(), now);
+            }
+            self.known.insert(id);
+        }
+        self.arrived.retain(|_, at| now.duration_since(*at) < ENTRY_IN);
+
+        // With a mouse only the recent tail is built: a long agent run has thousands of entries.
+        let start = if touch {
+            0
+        } else {
+            let start = s.entries.len().saturating_sub(self.shown);
+            // A question or permission waiting on you is never tucked away.
+            s.entries.iter().position(Entry::is_pending_input).map_or(start, |p| start.min(p))
+        };
+        let status = {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            std::mem::discriminant(&s.meta.status).hash(&mut h);
+            h.finish()
+        };
+        let basis = Basis { style: host.chat_style(cx), entries: s.entries.len(), status, scale: tokens::scale() };
+        if !touch || self.stale || self.basis != Some(basis) {
+            let children = host.children(self.id, cx).iter().filter_map(|c| c.meta.subagent.as_ref().map(|i| i.tool_use_id.clone())).collect();
+            let rows = self.rows_of(s, start, basis.style, &children);
+            if touch {
+                let resized = self.basis.is_some_and(|b| b.scale != basis.scale);
+                self.set_rows(rows);
+                if resized {
+                    self.list.remeasure();
+                }
+                // Once these are laid out: they may not even fill the screen.
+                cx.on_next_frame(window, |this, _, cx| this.load_ahead(cx));
+            } else {
+                self.rows = rows;
+            }
+            self.basis = Some(basis);
+            self.stale = false;
+        }
+        let paging = host.paging(self.id, cx);
+        let bare = s.entries.is_empty().then(|| s.meta.clone());
+        let empty = bare.map(|m| self.render_empty(&m, paging.loading, cx));
+        let away = if touch { !self.list.is_following_tail() && empty.is_none() } else { !self.follow };
+        let body = match empty {
+            Some(empty) if touch => empty,
+            empty if !touch => self.render_column(start, paging, empty, window, cx),
+            _ => self.render_list(paging, cx),
+        };
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .child(div().flex_1().min_h_0().w_full().child(body))
+            .when(away, |d| d.child(self.render_jump(cx)))
+            .children(self.menu.element(window))
+            .into_any_element()
     }
 }
 
@@ -1149,13 +1498,7 @@ fn tool_menu(menu: gpui_kit::component::menu::PopupMenu, t: &ToolCall, open: boo
     if has_body {
         let key = t.id.clone();
         menu = menu.item(super::menus::item(if open { "Collapse" } else { "Expand" }).icon(icon(if open { "chevrons-down-up" } else { "chevrons-up-down" })).on_click(move |_, _, cx| {
-            me.update(cx, |this, cx| {
-                if !this.expanded.remove(&key) {
-                    this.expanded.insert(key.clone());
-                }
-                cx.notify();
-            })
-            .ok();
+            me.update(cx, |this, cx| this.toggle(&key, cx)).ok();
         }));
     }
     if let Some(input) = t.input.clone().filter(|i| !i.trim().is_empty()) {

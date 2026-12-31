@@ -141,9 +141,11 @@ pub fn status_pill(id: &str, status: &SessionStatus, elapsed: Option<Duration>, 
         .gap(sz(7.))
         .items_center()
         .rounded_full()
-        .border_1()
-        .border_color(tint.map_or(pal.border, |c| c.opacity(0.32)))
-        .when_some(tint, |d, c| d.bg(c.opacity(0.11)))
+        .map(|d| match tint {
+            // A phone's chips are fills without an outline, so the one with a state stands out.
+            _ if super::tokens::touch() => d.h(sz(34.)).bg(tint.map_or(pal.surface_hover, |c| c.opacity(0.13))),
+            _ => d.border_1().border_color(tint.map_or(pal.border, |c| c.opacity(0.32))).when_some(tint, |d, c| d.bg(c.opacity(0.11))),
+        })
         .text_size(sz(super::tokens::text::SM))
         .font_weight(FontWeight::MEDIUM)
         .text_color(tint.unwrap_or(pal.text_muted))
@@ -171,7 +173,7 @@ pub fn level_color(level: UsageLevel, cx: &App) -> Hsla {
 pub fn meter(fraction: f32, color: Hsla, cx: &App) -> Div {
     let f = fraction.clamp(0.0, 1.0);
     div()
-        .h(sz(5.))
+        .h(sz(if super::tokens::touch() { 7. } else { 5. }))
         .w_full()
         .rounded_full()
         .bg(cx.theme().muted)
@@ -193,7 +195,7 @@ pub fn relative_time(t: chrono::DateTime<chrono::Utc>) -> String {
 /// A section label (small caps style).
 pub fn section_label(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
-        .text_xs()
+        .text_size(super::tokens::fine())
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
@@ -245,7 +247,7 @@ pub fn kbd_hint(text: &'static str, cx: &App) -> Div {
         .rounded(sz(4.))
         .border_1()
         .border_color(cx.theme().border)
-        .text_xs()
+        .text_size(super::tokens::fine())
         .text_color(cx.theme().muted_foreground)
         .child(text)
 }
@@ -266,7 +268,7 @@ pub fn empty_state(icon_name: &'static str, title: &'static str, body: impl Into
                 .child(icon(icon_name).size(sz(22.)).text_color(cx.theme().muted_foreground)),
         )
         .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-        .child(div().text_sm().text_color(cx.theme().muted_foreground).text_center().child(body.into()))
+        .child(div().text_size(super::tokens::plain()).text_color(cx.theme().muted_foreground).text_center().child(body.into()))
 }
 
 /// Mothr's mark: the app icon, a dark rounded tile with the "M" monogram and its violet dot. The
@@ -357,8 +359,35 @@ pub trait Tappable {
 
 impl Tappable for gpui_kit::component::button::Button {
     fn tappable(self) -> Self {
-        if super::tokens::touch() { self.h(sz(38.)).min_w(sz(38.)).px(sz(12.)).rounded(sz(super::tokens::radius::MD)) } else { self }
+        use gpui_kit::component::Sizable as _;
+        // The label takes its size from the button's, the rest from here.
+        if super::tokens::touch() { self.large().h(sz(40.)).min_w(sz(40.)).px(sz(12.)).rounded(sz(super::tokens::radius::LG)) } else { self }
     }
+}
+
+/// What is typed into a field reads like the messages around it. The component library sets fields
+/// a size smaller than the rest of the text.
+impl Tappable for gpui_kit::component::input::Input {
+    fn tappable(self) -> Self {
+        if super::tokens::touch() {
+            // Its own `h` is for text of several lines only.
+            Styled::h(self, sz(46.)).px(sz(14.)).rounded(sz(super::tokens::radius::LG)).text_size(sz(super::tokens::text::READ)).line_height(sz(20.))
+        } else {
+            self
+        }
+    }
+}
+
+impl Tappable for gpui_kit::component::input::Textarea {
+    fn tappable(self) -> Self {
+        if super::tokens::touch() { self.text_size(sz(super::tokens::text::READ)).line_height(sz(20.)) } else { self }
+    }
+}
+
+/// The picture of a button in a bar: larger where a finger has to find it.
+pub fn glyph(name: &'static str) -> gpui_kit::component::Icon {
+    let i = icon(name);
+    if super::tokens::touch() { i.size(sz(19.)) } else { i }
 }
 
 #[cfg(test)]

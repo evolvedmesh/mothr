@@ -21,5 +21,13 @@ Emoji come from the phone's own font through `crates/mothr-emoji`, instead of a 
 The Java half (`dev.gpui.mobile.*`) is in `apps/mobile/androidApp/src/main/java`; its class and
 method names are looked up from here over JNI, so change both together.
 
+Typing is changed from upstream, which sent the keyboard's text on and told it nothing back, so there
+was no autocorrection, no suggestion and no correct caret. Here the hidden `EditText`
+(`GpuiInputActivity`) holds the same text and selection as the focused GPUI field, both ways
+(`src/android/text_input.rs`): what the keyboard changes arrives as an edit with the selection after
+it, and what GPUI changes is pushed after each frame. A field's `autocorrect`, `autocapitalize` and
+`input_action` become the `inputType` and `imeOptions`. A view without a document of its own (the
+terminal) gets raw keys: `text_for_range` returns `None`.
+
 To update: copy `src/` from upstream again, drop the packages listed above, and go back to a plain
 dependency once upstream follows the GPUI release the desktop uses.
