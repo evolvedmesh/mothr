@@ -127,8 +127,11 @@ window's rem size, so text, buttons, menus and spacing grow together.
 - **Layout**:
   - the sidebar is 272 px
   - the reading column is capped at 780 px
-  - the Changes panel takes 52% of a chat's width
-  - the Design viewer has a 228 px page list and a 420 px chat; a narrow window drops the list
+  - the Changes panel takes 52% of a chat's width until its edge is dragged; one width for every
+    panel beside a chat
+  - the hairline between two chats, or a chat and its panel, drags: it turns into a 2 px accent
+    line under the pointer
+  - the Design viewer has a 228 px page list and a 420 px chat (its edge drags); a narrow window drops the list
     while the chat is open
 
 ## Components

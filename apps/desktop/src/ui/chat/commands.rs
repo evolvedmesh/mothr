@@ -90,6 +90,17 @@ impl ChatView {
 
         // The panels on screen.
         let v = this.read(cx);
+        if let Some((_, usual, _)) = v.side_panel(cx).filter(|_| !v.graph_full) {
+            let share = tokens::appearance().side_share(usual);
+            for (title, to) in [("Make the Side Panel Wider", share + 0.08), ("Make the Side Panel Narrower", share - 0.08)] {
+                let store = store.clone();
+                out.add("View", title, move |_, cx| set_side_share(&store, Some(to.clamp(0.2, 0.8)), cx)).alias("Resize Side Panel");
+            }
+            if tokens::appearance().side_panel.is_some() {
+                let store = store.clone();
+                out.add("View", "Reset the Side Panel Width", move |_, cx| set_side_share(&store, None, cx)).alias("Resize Side Panel");
+            }
+        }
         let (panel, artifact) = (v.changes.clone().filter(|_| v.changes_open), v.artifact.clone().filter(|_| v.artifact_open));
         let (graph, map, terminal) = (v.graph.clone().filter(|_| v.graph_open), v.agent_map.clone().filter(|_| v.agents_open), v.terminal.clone().filter(|_| v.terminal_open));
         if let Some(p) = panel {

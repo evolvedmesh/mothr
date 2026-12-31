@@ -399,6 +399,9 @@ pub struct Appearance {
     pub sidebar_side: Side,
     /// Where a chat's terminal sits.
     pub terminal_dock: Dock,
+    /// How much of a chat's width the panel beside it takes (git graph, changes, artifact), once
+    /// its edge was dragged. `None`: what each panel takes by itself.
+    pub side_panel: Option<f32>,
 }
 
 impl Default for Appearance {
@@ -409,11 +412,17 @@ impl Default for Appearance {
             tone: Tone::Graphite,
             sidebar_side: Side::Left,
             terminal_dock: Dock::Bottom,
+            side_panel: None,
         }
     }
 }
 
 impl Appearance {
+    /// The part of a chat's width the panel beside it takes; `usual` until it was dragged.
+    pub fn side_share(&self, usual: f32) -> f32 {
+        self.side_panel.filter(|s| s.is_finite()).unwrap_or(usual).clamp(0.1, 0.9)
+    }
+
     /// The accent as 0xRRGGBB for a dark or light background.
     pub fn accent_hex(&self, dark: bool) -> u32 {
         match self.accent {
@@ -920,6 +929,20 @@ mod tests {
         assert_eq!(old.appearance, Appearance::default());
         assert_eq!(parse_hex_color("#87f"), Some(0x8877FF));
         assert_eq!(parse_hex_color("nope"), None);
+    }
+
+    #[test]
+    fn the_side_panel_keeps_the_width_it_was_dragged_to() {
+        let mut s = Settings::default();
+        assert_eq!(s.appearance.side_share(0.52), 0.52);
+        s.appearance.side_panel = Some(0.4);
+        let back: Settings = toml::from_str(&toml::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.appearance.side_share(0.52), 0.4);
+        // A hand-edited file can't push either side off the screen.
+        for (set, want) in [(7., 0.9), (-1., 0.1), (f32::NAN, 0.52)] {
+            s.appearance.side_panel = Some(set);
+            assert_eq!(s.appearance.side_share(0.52), want);
+        }
     }
 
     #[test]
