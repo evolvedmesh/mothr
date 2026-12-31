@@ -2,7 +2,7 @@
 //! conversations the agents keep on their own.
 
 use crate::host::host;
-use crate::hub::{self, Hub};
+use crate::hub::{self, Hub, HubEvent};
 use crate::shell::{self, Route};
 use crate::ui::*;
 use gpui_kit::component::{h_flex, v_flex};
@@ -10,6 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use mothr_core::*;
 use mothr_ui::changes::{ChangesEvent, ChangesPanel};
+use mothr_ui::files::{FilesEvent, FilesPanel};
 use mothr_ui::kit::*;
 use mothr_ui::tokens::{self, sz};
 use std::rc::Rc;
@@ -29,6 +30,31 @@ impl ChangesPage {
 }
 
 impl Render for ChangesPage {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.0.clone())
+    }
+}
+
+/// Everything a chat made for the user.
+pub struct FilesPage(Entity<FilesPanel>);
+
+impl FilesPage {
+    pub fn new(id: SessionId, hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let panel = cx.new(|cx| FilesPanel::new(id, host(&hub), window, cx));
+        cx.subscribe_in(&panel, window, move |_, _, ev, window, cx| match ev {
+            FilesEvent::Close => shell::back(window, cx),
+            FilesEvent::Open(file) => crate::artifact::open(&hub, file.session, file.entry.clone(), window, cx),
+            FilesEvent::Mention(path) => {
+                hub.update(cx, |_, cx| cx.emit(HubEvent::Mention(id, path.clone())));
+                shell::open(Route::Chat(id), window, cx);
+            }
+        })
+        .detach();
+        Self(panel)
+    }
+}
+
+impl Render for FilesPage {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().size_full().child(self.0.clone())
     }

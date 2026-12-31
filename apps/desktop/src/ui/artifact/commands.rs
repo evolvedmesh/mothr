@@ -19,6 +19,7 @@ impl ArtifactPanel {
             WebPane::commands(web, out, cx);
         }
         out.on(this, "Artifact", "Close Artifact", |_, _, cx| cx.emit(ArtifactEvent::Close));
+        out.on(this, "Artifact", "Back to All Files", |_, _, cx| cx.emit(ArtifactEvent::Files));
         if shown.kind == ArtifactKind::Link {
             return;
         }
@@ -28,6 +29,12 @@ impl ArtifactPanel {
             out.add("Artifact", "Copy Markdown", move |window, cx| copy_source(&target, window, cx));
         }
         out.pick("Artifact", "Export…", format!("Save “{}” as", shown.title), move |out, _, _| export_commands(out, kind, &target)).alias("Download Artifact").about("pdf word powerpoint docx pptx html markdown");
+        let shares = &p.store.read(cx).shares;
+        let share = shares.of(p.session, &p.entry);
+        out.on(this, "Artifact", if share.is_some() { "Change the Public Link…" } else { "Share With a Link…" }, |p, window, cx| p.share(window, cx)).id("artifact.share").about("public url publish");
+        if let Some(url) = share.and_then(|s| shares.url(s)) {
+            out.copy("Artifact", "Copy the Public Link", url);
+        }
         out.on(this, "Artifact", "Open the File", |p, _, cx| p.open_file(cx)).detail(file_label(&shown.path));
         if p.hub.is_local() {
             out.on(this, "Artifact", "Show in Folder", |p, _, cx| {

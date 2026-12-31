@@ -575,7 +575,7 @@ pub fn fit(width: f32, window: &Window) -> Pixels {
 }
 
 /// A dialog around a form view; the form brings its own buttons.
-fn open_form<V: Render + 'static>(title: &'static str, width: f32, form: Entity<V>, window: &mut Window, cx: &mut App) {
+pub(crate) fn open_form<V: Render + 'static>(title: &'static str, width: f32, form: Entity<V>, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, window, _| {
         let form = form.clone();
         dialog.title(title).w(fit(width, window)).content(move |content: DialogContent, _: &mut Window, _: &mut App| content.child(form.clone()))
@@ -583,7 +583,7 @@ fn open_form<V: Render + 'static>(title: &'static str, width: f32, form: Entity<
 }
 
 /// Let a form hear from the host while it's open.
-fn hear<V: 'static>(host: &HostRef, window: &Window, cx: &mut Context<V>, f: impl Fn(&mut V, &HostEvent, &mut Window, &mut Context<V>) + 'static) -> Subscription {
+pub(crate) fn hear<V: 'static>(host: &HostRef, window: &Window, cx: &mut Context<V>, f: impl Fn(&mut V, &HostEvent, &mut Window, &mut Context<V>) + 'static) -> Subscription {
     let (view, window) = (cx.weak_entity(), window.window_handle());
     host.observe(
         Rc::new(move |ev, cx| {
@@ -593,7 +593,7 @@ fn hear<V: 'static>(host: &HostRef, window: &Window, cx: &mut Context<V>, f: imp
     )
 }
 
-fn hint(text: impl Into<SharedString>, tone: Hsla) -> Div {
+pub(crate) fn hint(text: impl Into<SharedString>, tone: Hsla) -> Div {
     div().text_size(sz(tokens::text::SM)).text_color(tone).child(text.into())
 }
 

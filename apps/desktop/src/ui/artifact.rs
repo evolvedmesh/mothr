@@ -4,7 +4,7 @@
 
 use super::kit::*;
 pub use mothr_ui::artifact::Shown;
-use mothr_ui::artifact::{file_label, find_in, kind_icon, source_of};
+use mothr_ui::artifact::{file_label, kind_icon, source_of};
 use super::tokens::{self, sz};
 use super::web_pane::{Target as WebTarget, WebPane};
 use crate::store::Store;
@@ -32,6 +32,8 @@ use mothr_client::local::HubClient;
 
 pub enum ArtifactEvent {
     Close,
+    /// Show the list of everything the chat made in its place.
+    Files,
 }
 
 mod commands;
@@ -39,9 +41,9 @@ pub use commands::export_commands;
 
 impl EventEmitter<ArtifactEvent> for ArtifactPanel {}
 
-/// The artifact `entry` of chat `session`.
+/// The artifact `entry` of chat `session`, or a file it only wrote.
 pub fn find(store: &Store, session: SessionId, entry: &str) -> Option<Shown> {
-    find_in(store.session(session)?, entry)
+    store.chat_file(session, entry).as_ref().map(Shown::of)
 }
 
 // ------------------------------------------------------------------ export
@@ -127,6 +129,45 @@ pub fn save_as(t: &Target, format: Format, window: &mut Window, cx: &mut App) {
         .detach();
 }
 
+/// Open the file at `path` on the hub's computer with this computer's app for it. Another
+/// computer's comes here first.
+pub fn open_with_system(hub: &Arc<HubClient>, path: &Path, window: &mut Window, cx: &mut App) {
+    if hub.is_local() {
+        return cx.open_with_system(path);
+    }
+    let (hub, path) = (hub.clone(), path.to_path_buf());
+    window
+        .spawn(cx, async move |cx| {
+            let got = cx.background_executor().spawn(async move { crate::repo::fetch_now(&hub, &path) }).await;
+            let _ = cx.update(|window, cx| match got {
+                Ok(local) => cx.open_with_system(&local),
+                Err(e) => window.push_notification(Notification::error(format!("Couldn't get the file: {e:#}")), cx),
+            });
+        })
+        .detach();
+}
+
+/// Ask where to save, and put every file of chat `id` there as one zip.
+pub fn save_all(store: &Entity<Store>, id: SessionId, window: &mut Window, cx: &mut App) {
+    let s = store.read(cx);
+    let title = s.session(id).map(|s| s.meta.title.clone()).unwrap_or_default();
+    let hub = s.hub.clone();
+    let name = mothr_artifacts::file_name(&format!("{title} files"), Format::Source, Path::new("files.zip"));
+    let downloads = home_dir().join("Downloads");
+    let rx = cx.prompt_for_new_path(&if downloads.is_dir() { downloads } else { home_dir() }, Some(&name));
+    window
+        .spawn(cx, async move |cx| {
+            let Ok(Ok(Some(target))) = rx.await else { return };
+            let out = target.clone();
+            let made = cx.background_executor().spawn(async move { anyhow::Ok(std::fs::write(&out, hub.chat_files_zip(id)?)?) }).await;
+            let _ = cx.update(|window, cx| match made {
+                Ok(()) => window.push_notification(Notification::info(format!("Saved {}", file_label(&target))), cx),
+                Err(e) => window.push_notification(Notification::error(format!("Couldn't save the files: {e:#}")), cx),
+            });
+        })
+        .detach();
+}
+
 // ------------------------------------------------------------------ panel
 
 enum Body {
@@ -203,10 +244,11 @@ impl ArtifactPanel {
         this
     }
 
-    /// Show another artifact of the chat.
-    pub fn show(&mut self, entry: EntryId, cx: &mut Context<Self>) {
-        if self.entry != entry {
-            self.entry = entry;
+    /// Show another artifact of the chat, or of one of its subagents.
+    pub fn show(&mut self, session: SessionId, entry: EntryId, cx: &mut Context<Self>) {
+        if (self.session, &self.entry) != (session, &entry) {
+            (self.session, self.entry) = (session, entry);
+            self.shown = None;
             self.version = None;
             self.slide = 0;
             self.stamp = None;
@@ -362,6 +404,22 @@ impl ArtifactPanel {
         }
     }
 
+    /// The way back to everything the chat made.
+    fn back_to_files(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("artifact-files").ghost().small().icon(icon("arrow-left")).tooltip("All files of this chat").on_click(cx.listener(|_, _, _, cx| cx.emit(ArtifactEvent::Files)))
+    }
+
+    /// Its public link: made, shown and ended in a dialog.
+    fn share(&self, window: &mut Window, cx: &mut App) {
+        if let Some(file) = self.store.read(cx).chat_file(self.session, &self.entry) {
+            mothr_ui::share::open(super::host::host(&self.store), file, window, cx);
+        }
+    }
+
+    fn is_shared(&self, cx: &App) -> bool {
+        self.store.read(cx).shares.of(self.session, &self.entry).is_some()
+    }
+
     fn render_header(&self, shown: &Shown, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let pal = tokens::p(cx);
         let kind = shown.kind;
@@ -372,13 +430,13 @@ impl ArtifactPanel {
         h_flex()
             .flex_none()
             .h(sz(48.))
-            .pl(sz(16.))
-            .pr(sz(8.))
-            .gap(sz(8.))
+            .px(sz(8.))
+            .gap(sz(6.))
             .items_center()
             .border_b_1()
             .border_color(pal.border)
-            .child(icon(kind_icon(kind)).size(sz(16.)).text_color(pal.text_muted))
+            .child(self.back_to_files(cx))
+            .child(icon(kind_icon(kind)).flex_none().size(sz(16.)).text_color(pal.text_muted))
             .child(div().min_w_0().truncate().text_size(sz(tokens::text::LG)).font_weight(FontWeight::SEMIBOLD).child(shown.title.clone()))
             .child(div().flex_none().text_size(sz(tokens::text::SM)).text_color(pal.text_faint).child(kind.label()))
             .child(div().flex_1())
@@ -402,6 +460,15 @@ impl ArtifactPanel {
                     }
                     menu
                 }))
+            })
+            .child({
+                let shared = self.is_shared(cx);
+                Button::new("artifact-share")
+                    .ghost()
+                    .small()
+                    .icon(icon(if shared { "globe" } else { "link" }).when(shared, |i| i.text_color(pal.brand)))
+                    .tooltip(if shared { "Shared with a link" } else { "Share with a link" })
+                    .on_click(cx.listener(|this, _, window, cx| this.share(window, cx)))
             })
             .child(Button::new("artifact-export").small().icon(icon("download")).label("Export").dropdown_menu(move |menu, _, _| export_items(menu, kind, target.clone())))
             .child(Button::new("artifact-open").ghost().small().icon(icon("external-link")).tooltip("Open the file").on_click(cx.listener(|this, _, _, cx| this.open_file(cx))))
@@ -596,12 +663,12 @@ impl Render for ArtifactPanel {
                     h_flex()
                         .flex_none()
                         .h(sz(48.))
-                        .pl(sz(16.))
-                        .pr(sz(8.))
+                        .px(sz(8.))
                         .gap(sz(8.))
                         .items_center()
                         .border_b_1()
                         .border_color(pal.border)
+                        .child(self.back_to_files(cx))
                         .child(div().min_w_0().truncate().text_size(sz(tokens::text::LG)).font_weight(FontWeight::SEMIBOLD).child(shown.title.clone()))
                         .child(div().flex_none().text_size(sz(tokens::text::SM)).text_color(pal.text_faint).child("On claude.ai"))
                         .child(div().flex_1())

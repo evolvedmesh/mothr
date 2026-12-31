@@ -17,6 +17,30 @@ pub fn no_window(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+/// Have the system end `cmd` when this process goes, however it goes: a tunnel must not go on
+/// pointing at a port that is no longer ours. Only Linux can; elsewhere it does nothing.
+pub fn ends_with_us(cmd: &mut Command) -> &mut Command {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt as _;
+        let us = std::process::id();
+        // SAFETY: only async-signal-safe calls between fork and exec.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // It may have gone in the meantime.
+                if libc::getppid() as u32 != us {
+                    return Err(std::io::Error::other("the parent is gone"));
+                }
+                Ok(())
+            })
+        };
+    }
+    cmd
+}
+
 /// Start `program` as a background service that outlives this process, with its output appended
 /// to `log`. `key` tells services apart (the hub of one profile from another's).
 ///

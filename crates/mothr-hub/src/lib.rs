@@ -20,9 +20,11 @@ use tokio::sync::{broadcast, mpsc};
 mod accounts;
 mod github;
 mod pr;
+mod shares;
 mod skills;
 
 pub use mothr_skills::{POPULAR as POPULAR_SKILLS, SkillCatalog};
+pub use shares::ShareDemand;
 
 /// The longest draft the hub keeps.
 const MAX_DRAFT_BYTES: usize = 1 << 20;
@@ -120,6 +122,8 @@ pub struct Hub {
     github_wake: tokio::sync::Notify,
     /// Things to tell whoever connects first: what went wrong before anyone was there to see it.
     notices: parking_lot::Mutex<Vec<(NoticeLevel, String)>>,
+    /// Files with a public link.
+    shares: shares::ShareStore,
 }
 
 impl Hub {
@@ -147,6 +151,7 @@ impl Hub {
             terminals_dirty,
             github_wake: tokio::sync::Notify::new(),
             notices: Default::default(),
+            shares: Default::default(),
         });
         hub.load_sessions();
         hub.load_models();
@@ -154,6 +159,7 @@ impl Hub {
         hub.load_accounts();
         hub.load_usage();
         hub.load_workspaces();
+        hub.load_shares();
         hub.state.write().skills = hub.skills.load();
         hub.state.write().drafts = DraftStore::default().load_all();
         let h = hub.clone();
@@ -226,6 +232,10 @@ impl Hub {
         }
         if old.agents != new.agents {
             self.rescan_agents();
+        }
+        if old.sharing != new.sharing {
+            self.want_sharing(false);
+            self.broadcast_shares();
         }
         let modes = new.new_chat_modes();
         if modes != old.new_chat_modes() {
@@ -717,6 +727,7 @@ impl Hub {
         loop {
             tokio::time::sleep(Duration::from_millis(1500)).await;
             self.flush(&dir);
+            self.tend_shares();
         }
     }
 
@@ -784,6 +795,7 @@ impl Hub {
             st.dirty.extend(all);
         }
         self.flush(&sessions_dir());
+        self.tend_shares();
         self.terminals.close_all();
     }
 
@@ -1656,6 +1668,7 @@ impl Hub {
             pull_requests: st.pr.snapshot(),
             drafts: st.drafts.clone(),
             new_chat_modes: self.settings.read().new_chat_modes(),
+            shares: self.shares(),
         }
     }
 }
@@ -1844,6 +1857,7 @@ impl HubApi for Hub {
                 if let Some(tx) = tx {
                     let _ = tx.send(SessionCommand::Shutdown);
                 }
+                self.end_shares(|s| s.session == id);
                 let _ = std::fs::remove_file(sessions_dir().join(format!("{id}.json")));
                 if self.terminals.close(id) {
                     self.broadcast(HubEvent::TerminalClosed { id });
@@ -1918,8 +1932,29 @@ impl HubApi for Hub {
             AppCommand::GithubCancelAuth => self.github_cancel_auth(),
             AppCommand::SaveDraft { draft } => self.save_draft(draft)?,
             AppCommand::DeleteDraft { id } => self.delete_draft(id)?,
+            AppCommand::ShareFile { id, entry, expiry, password, downloads } => self.share_file(id, entry, expiry, password, downloads)?,
+            AppCommand::ChangeShare { share, expiry, password, downloads } => self.change_share(&share, expiry, password, downloads)?,
+            AppCommand::StopShare { share } => {
+                self.end_shares(|s| s.id == share);
+            }
+            AppCommand::StopAllShares => {
+                self.end_shares(|_| true);
+            }
+            AppCommand::RetrySharing => self.want_sharing(true),
         }
         Ok(None)
+    }
+
+    fn chat_files(&self, id: SessionId) -> anyhow::Result<Vec<ChatFile>> {
+        let files = {
+            let st = self.state.read();
+            anyhow::ensure!(st.session(id).is_some(), "no such session");
+            // The chat's own first: the same file counts as its, not a subagent's.
+            let mut chats: Vec<&SessionState> = st.sessions.iter().filter(|s| s.meta.id == id || s.meta.parent == Some(id)).collect();
+            chats.sort_by_key(|s| s.meta.id != id);
+            chats.into_iter().flat_map(SessionState::files).collect()
+        };
+        Ok(look_at_files(files))
     }
 
     fn search_projects(&self, query: &str, limit: usize) -> Vec<ProjectHit> {

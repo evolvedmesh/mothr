@@ -52,6 +52,7 @@ pub enum Route {
     Chat(SessionId),
     New(new_chat::Start),
     Changes(SessionId),
+    Files(SessionId),
     PullRequest(SessionId),
     Terminal(SessionId),
     Artifact(SessionId, EntryId),
@@ -70,14 +71,14 @@ impl Route {
     /// The chat whose transcript it needs.
     fn chat(&self) -> Option<SessionId> {
         match self {
-            Self::Chat(id) | Self::Changes(id) | Self::PullRequest(id) | Self::Terminal(id) | Self::Artifact(id, _) | Self::Subagents(id) => Some(*id),
+            Self::Chat(id) | Self::Changes(id) | Self::Files(id) | Self::PullRequest(id) | Self::Terminal(id) | Self::Artifact(id, _) | Self::Subagents(id) => Some(*id),
             _ => None,
         }
     }
 
     /// It belongs beside its chat where there is room.
     fn is_side(&self) -> bool {
-        matches!(self, Self::Changes(_) | Self::PullRequest(_) | Self::Terminal(_) | Self::Artifact(..) | Self::Subagents(_))
+        matches!(self, Self::Changes(_) | Self::Files(_) | Self::PullRequest(_) | Self::Terminal(_) | Self::Artifact(..) | Self::Subagents(_))
     }
 }
 
@@ -427,6 +428,7 @@ impl Shell {
             (Route::Chat(id), Some(hub)) => cx.new(|cx| ChatPage::new(*id, hub, window, cx)).into(),
             (Route::New(start), Some(hub)) => cx.new(|cx| new_chat::NewChatPage::new(start.clone(), hub, window, cx)).into(),
             (Route::Changes(id), Some(hub)) => cx.new(|cx| side::ChangesPage::new(*id, hub, window, cx)).into(),
+            (Route::Files(id), Some(hub)) => cx.new(|cx| side::FilesPage::new(*id, hub, window, cx)).into(),
             (Route::PullRequest(id), Some(hub)) => cx.new(|cx| side::PrPage::new(*id, hub, window, cx)).into(),
             (Route::Terminal(id), Some(hub)) => cx.new(|cx| terminal::TerminalPage::new(*id, hub, window, cx)).into(),
             (Route::Artifact(id, entry), Some(hub)) => cx.new(|cx| artifact::ArtifactPage::new(*id, entry.clone(), hub, cx)).into(),

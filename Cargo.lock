@@ -5115,6 +5115,7 @@ version = "0.7.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "chrono",
  "flate2",
  "mothr-core",
  "pulldown-cmark",
@@ -5232,8 +5233,10 @@ name = "mothr-hub"
 version = "0.7.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "mothr-agents",
+ "mothr-artifacts",
  "mothr-core",
  "mothr-design",
  "mothr-git",
@@ -5243,8 +5246,11 @@ dependencies = [
  "mothr-terminal",
  "mothr-usage",
  "parking_lot",
+ "pbkdf2",
+ "rand 0.9.5",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tracing",
 ]

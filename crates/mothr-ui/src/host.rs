@@ -110,8 +110,20 @@ pub trait Host: 'static {
     /// What the hub knows of a chat's pull request and checkout.
     fn pull_request<'a>(&self, id: SessionId, cx: &'a App) -> Option<&'a PrStatus>;
 
-    /// The export formats of an artifact, added to its card's menu.
+    /// What can be done with an artifact (export, share), added to its card's menu.
     fn artifact_menu(&self, id: SessionId, entry: &str, menu: PopupMenu, cx: &mut App) -> PopupMenu;
+
+    /// Every file the chat and its subagents made for the user, as last read; `None` until
+    /// [`Host::load_files`] was asked for them.
+    fn files<'a>(&self, id: SessionId, cx: &'a App) -> Option<&'a [ChatFile]>;
+    /// Read the chat's files, and again whenever the chat may have changed them.
+    fn load_files(&self, id: SessionId, cx: &mut App);
+    /// What this app can do with one of them: export it, save it, show its folder.
+    fn file_menu(&self, file: &ChatFile, menu: PopupMenu, cx: &mut App) -> PopupMenu;
+    /// Save all of the chat's files as one zip.
+    fn save_files(&self, id: SessionId, window: &mut Window, cx: &mut App);
+    /// The files with a public link.
+    fn shares<'a>(&self, cx: &'a App) -> &'a Shares;
 
     /// Send a message. Returns whether the composer can let go of it. Files are named by their
     /// path where [`Host::take_pasted`] or the app's own picker put them.

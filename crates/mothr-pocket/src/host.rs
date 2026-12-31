@@ -104,8 +104,29 @@ impl Host for HubHost {
     }
 
     fn artifact_menu(&self, id: SessionId, entry: &str, menu: PopupMenu, cx: &mut App) -> PopupMenu {
-        let Some(shown) = self.session(id, cx).and_then(|s| mothr_ui::artifact::find_in(s, entry)) else { return menu };
-        export_items(menu, &self.0, id, entry, shown.kind, None)
+        let Some(file) = self.0.read(cx).chat_file(id, entry) else { return menu };
+        mothr_ui::share::items(export_items(menu, &self.0, id, entry, file.kind, None).separator(), &host(&self.0), &file, cx)
+    }
+
+    fn files<'a>(&self, id: SessionId, cx: &'a App) -> Option<&'a [ChatFile]> {
+        self.0.read(cx).chat_files(id)
+    }
+
+    fn load_files(&self, id: SessionId, cx: &mut App) {
+        self.0.update(cx, |h, cx| h.load_files(id, cx));
+    }
+
+    fn file_menu(&self, file: &ChatFile, menu: PopupMenu, _: &mut App) -> PopupMenu {
+        export_items(menu, &self.0, file.session, &file.entry, file.kind, None).separator()
+    }
+
+    fn save_files(&self, id: SessionId, window: &mut Window, cx: &mut App) {
+        let answer = self.0.read(cx).client.chat_files_zip(id);
+        hand_over(answer, false, window, cx);
+    }
+
+    fn shares<'a>(&self, cx: &'a App) -> &'a Shares {
+        &self.0.read(cx).store.shares
     }
 
     fn send(&self, id: SessionId, text: String, files: Vec<PathBuf>, delivery: Delivery, window: &mut Window, cx: &mut App) -> bool {

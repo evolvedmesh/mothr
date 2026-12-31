@@ -21,18 +21,107 @@ pub fn mime_for(path: &Path) -> &'static str {
     }
 }
 
-/// A local picture as a `data:` URI; `None` for web addresses, missing files or big pictures.
+/// The largest file put inside a page.
+const MAX_INLINE_BYTES: u64 = 8 * 1024 * 1024;
+
+fn encode(mime: &str, path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_INLINE_BYTES {
+        return None;
+    }
+    Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(std::fs::read(path).ok()?)))
+}
+
+/// A local picture as a `data:` URI; `None` for web addresses, missing files, big pictures and
+/// anything that isn't a picture: a document must not carry other files of the computer along.
 fn data_uri(base: &Path, src: &str) -> Option<String> {
     if src.contains("://") || src.starts_with("data:") {
         return None;
     }
     let src = src.split(['?', '#']).next().unwrap_or(src);
     let path = if Path::new(src).is_absolute() { src.into() } else { base.join(src) };
-    if std::fs::metadata(&path).ok()?.len() > 8 * 1024 * 1024 {
+    // Where a link in the folder leads counts, not what it is called.
+    let path = std::fs::canonicalize(path).ok()?;
+    let mime = mime_for(&path);
+    mime.starts_with("image/").then(|| encode(mime, &path)).flatten()
+}
+
+/// A file a page loads from its own folder (or one inside it), as a `data:` URI.
+fn page_file(base: &Path, src: &str) -> Option<String> {
+    let src = src.split(['?', '#']).next().unwrap_or(src).trim();
+    if src.is_empty() || src.contains(':') || src.starts_with('/') || src.starts_with('\\') {
         return None;
     }
-    let bytes = std::fs::read(&path).ok()?;
-    Some(format!("data:{};base64,{}", mime_for(&path), base64::engine::general_purpose::STANDARD.encode(bytes)))
+    let (root, path) = (std::fs::canonicalize(base).ok()?, std::fs::canonicalize(base.join(src)).ok()?);
+    if !path.starts_with(&root) {
+        return None;
+    }
+    let mime = match mothr_core::extension(&path).as_str() {
+        "css" => "text/css",
+        "js" | "mjs" => "text/javascript",
+        _ => Some(mime_for(&path)).filter(|m| m.starts_with("image/"))?,
+    };
+    encode(mime, &path)
+}
+
+/// A web page with the pictures, styles and scripts it loads from its own folder put inside it.
+/// Everything else (addresses on the web, files elsewhere) is left as it is.
+pub fn inline_files(html: &str, base: &Path) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let name: String = rest[1..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+        let attribute = match name.as_str() {
+            "img" | "script" | "source" => "src",
+            "link" => "href",
+            _ => {
+                out.push('<');
+                rest = &rest[1..];
+                continue;
+            }
+        };
+        let end = tag_end(rest);
+        let (tag, after) = rest.split_at(end);
+        out.push_str(&with_inlined(tag, attribute, base).unwrap_or_else(|| tag.to_string()));
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Where the tag `s` starts with ends, minding `>` inside quotes.
+fn tag_end(s: &str) -> usize {
+    let mut quote = None;
+    for (i, c) in s.char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '>') => return i + 1,
+            _ => {}
+        }
+    }
+    s.len()
+}
+
+/// `tag` with the file its quoted `attribute` names inside it.
+fn with_inlined(tag: &str, attribute: &str, base: &Path) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find(attribute).map(|i| i + from) {
+        from = at + attribute.len();
+        if !lower[..at].ends_with(|c: char| c.is_ascii_whitespace()) {
+            continue;
+        }
+        let Some(value) = tag[from..].trim_start().strip_prefix('=').map(str::trim_start) else { continue };
+        let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let start = tag.len() - value.len() + 1;
+        let end = start + tag[start..].find(quote)?;
+        let data = page_file(base, &tag[start..end])?;
+        return Some(format!("{}{data}{}", &tag[..start], &tag[end..]));
+    }
+    None
 }
 
 /// Markdown as an HTML fragment. Pictures next to the file are embedded; `<script>` is shown as
@@ -119,6 +208,20 @@ mod tests {
         assert!(html.contains("src=\"https://x.y/a.png\""));
         assert!(!html.contains("<script>alert"));
         assert!(html.contains("&lt;script&gt;alert(1)"));
+    }
+
+    #[test]
+    fn a_document_embeds_pictures_only() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("id_rsa"), "SECRET").unwrap();
+        let key = dir.path().join("id_rsa");
+        let html = document(&format!("![k](id_rsa) ![k]({})\n", key.display()), dir.path(), "x");
+        assert!(!html.contains("data:"), "{html}");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&key, dir.path().join("fake.png")).unwrap();
+            assert!(!document("![k](fake.png)\n", dir.path(), "x").contains("data:"));
+        }
     }
 
     #[test]

@@ -206,7 +206,81 @@ impl SettingsView {
                 cx,
             ),
         ];
-        groups().child(rows(main, cx)).child(group("Who can connect", "", rows(access, cx), cx)).into_any_element()
+        let shared = self.render_sharing(s, cx);
+        groups()
+            .child(rows(main, cx))
+            .child(group("Who can connect", "", rows(access, cx), cx))
+            .child(group("Shared files", "Public links to files your chats made. People with a link see that file and nothing else.", shared, cx))
+            .into_any_element()
+    }
+
+    /// How files get a public link, and the ones that have one.
+    fn render_sharing(&self, s: &Settings, cx: &mut Context<Self>) -> Div {
+        let pal = tokens::p(cx);
+        let mut via = segment_track(&pal);
+        for v in ShareVia::ALL {
+            let there = v == ShareVia::Auto || !mothr_remote::share::usable(v, &self.tunnels).is_empty();
+            if there || s.sharing.via == v {
+                via = via.child(segment(SharedString::from(format!("share-via-{v:?}")), v.label(), s.sharing.via == v, &pal).on_click(cx.listener(move |this, _, _, cx| this.update(cx, |s| s.sharing.via = v))));
+            }
+        }
+        let mut expiry = segment_track(&pal);
+        for e in ShareExpiry::ALL {
+            expiry = expiry.child(segment(SharedString::from(format!("share-expiry-{e:?}")), e.label(), s.sharing.expiry == e, &pal).on_click(cx.listener(move |this, _, _, cx| this.update(cx, |s| s.sharing.expiry = e))));
+        }
+        let through = if mothr_remote::share::usable(ShareVia::Auto, &self.tunnels).is_empty() {
+            "Install Tailscale or cloudflared on this computer to make links."
+        } else {
+            "Runs only while something is shared. Tailscale Funnel keeps the same address; the others get a new one each time they start."
+        };
+        let mut items = vec![row("Goes through", through, via, cx), row("New links work for", "You can choose another end for each link.", expiry, cx)];
+        let shares = self.store.read(cx).shares.clone();
+        let store = self.store.clone();
+        let send = move |command: AppCommand, window: &mut Window, cx: &mut App| {
+            store.update(cx, |s, cx| {
+                s.dispatch(command, window, cx);
+            })
+        };
+        if !shares.list.is_empty() {
+            let (color, state) = match shares.status.phase {
+                SharingPhase::Online => (pal.success, format!("Online through {}", shares.status.via.map_or("a tunnel", ShareVia::label))),
+                SharingPhase::Failed => (pal.danger, "Not reachable".to_string()),
+                SharingPhase::Off | SharingPhase::Starting => (pal.warning, "Getting a public address…".to_string()),
+            };
+            let (retry, stop) = (send.clone(), send.clone());
+            items.push(row_with(
+                h_flex()
+                    .gap(sz(9.))
+                    .items_start()
+                    .child(div().flex_none().mt(sz(6.)).size(sz(8.)).rounded_full().bg(color))
+                    .child(label(state, shares.status.error.clone().unwrap_or_default(), cx)),
+                h_flex()
+                    .gap(sz(6.))
+                    .when(shares.status.phase == SharingPhase::Failed, |d| {
+                        d.child(Button::new("sharing-retry").small().label("Try again").on_click(move |_, window, cx| retry(AppCommand::RetrySharing, window, cx)))
+                    })
+                    .child(Button::new("sharing-stop-all").ghost().small().text_color(pal.danger).label("Stop all").on_click(move |_, window, cx| stop(AppCommand::StopAllShares, window, cx))),
+            ));
+        }
+        for share in &shares.list {
+            let mut about = vec![share.ends(chrono::Utc::now()), share.opened()];
+            if share.password {
+                about.push("Password".into());
+            }
+            let (id, send) = (share.id.clone(), send.clone());
+            items.push(row(
+                share.title.clone(),
+                about.join(" · "),
+                h_flex()
+                    .gap(sz(4.))
+                    .when_some(shares.url(share), |d, url| {
+                        d.child(Button::new(SharedString::from(format!("share-copy-{id}"))).ghost().small().icon(icon("copy")).label("Copy link").on_click(move |_, window, cx| mothr_ui::menus::copy_text(url.clone(), window, cx)))
+                    })
+                    .child(Button::new(SharedString::from(format!("share-stop-{id}"))).ghost().small().label("Stop").tooltip("The link stops working at once").on_click(move |_, window, cx| send(AppCommand::StopShare { share: id.clone() }, window, cx))),
+                cx,
+            ));
+        }
+        rows(items, cx)
     }
 
     pub(super) fn render_screen(&mut self, s: &Settings, cx: &mut Context<Self>) -> AnyElement {

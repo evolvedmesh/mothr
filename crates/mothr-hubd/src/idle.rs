@@ -14,11 +14,13 @@ pub struct Activity {
     pub clients: usize,
     /// The phone / web server is on: pairing has to keep working with the desktop closed.
     pub remote_running: bool,
+    /// Files have a public link, which works only while the hub runs.
+    pub sharing: bool,
 }
 
 impl Activity {
     pub fn is_idle(&self) -> bool {
-        self.busy_chats == 0 && self.clients == 0 && !self.remote_running
+        self.busy_chats == 0 && self.clients == 0 && !self.remote_running && !self.sharing
     }
 }
 
@@ -43,7 +45,7 @@ impl IdleClock {
 mod tests {
     use super::*;
 
-    const IDLE: Activity = Activity { busy_chats: 0, clients: 0, remote_running: false };
+    const IDLE: Activity = Activity { busy_chats: 0, clients: 0, remote_running: false, sharing: false };
 
     #[test]
     fn it_exits_after_the_timeout_of_doing_nothing() {
@@ -68,11 +70,11 @@ mod tests {
     }
 
     #[test]
-    fn a_connected_desktop_or_the_phone_server_keeps_it_alive() {
+    fn a_connected_desktop_the_phone_server_or_a_shared_file_keeps_it_alive() {
         let t0 = Instant::now();
         let limit = Duration::from_secs(1);
         let mut clock = IdleClock::default();
-        for busy in [Activity { clients: 1, ..IDLE }, Activity { remote_running: true, ..IDLE }] {
+        for busy in [Activity { clients: 1, ..IDLE }, Activity { remote_running: true, ..IDLE }, Activity { sharing: true, ..IDLE }] {
             assert!(!clock.should_exit(t0, busy, limit));
             assert!(!clock.should_exit(t0 + Duration::from_secs(3600), busy, limit));
         }

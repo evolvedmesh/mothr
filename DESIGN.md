@@ -148,6 +148,8 @@ window's rem size, so text, buttons, menus and spacing grow together.
 | Folded steps | Compact chats only. A run of two or more finished tool calls (with the reasoning between them) as one quiet line: list icon, "Ran 3 commands · Edited 2 files", the +/- line count, a chevron. Opens to the cards under a hairline rule. Running, failed and subagent calls never fold. |
 | Permission card | Amber frame, the exact command or path, and the Allow / Always allow / Deny choices. When resolved it shrinks to a single line. |
 | Edit review card | A permission card for a file edit: amber frame, the diff, and Reject / Accept. Replaces the tool card while it waits. |
+| Files panel | Everything a chat made for the user, newest first: what it showed, then what it only wrote. A violet globe marks a file with a public link, amber once the file changed since. |
+| Share dialog | Says who can see the file before there is a link, and what the link depends on once there is one. The link shows only when it can be opened. |
 | Changes panel | Every edit in a chat, waiting ones first, with a state per file. Rejected and failed edits start collapsed. The footer says what the permission mode means for edits. |
 | Design card | A design introduced by its own tokens: its surface, type, a real component, palette and first screen. |
 | Design viewer | Storybook layout: page list, a page per foundation, component and screen, Export at the top right, chat on demand. |

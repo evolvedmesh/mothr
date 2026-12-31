@@ -519,6 +519,8 @@ pub struct Settings {
     pub screen: crate::screen::ScreenSettings,
     /// What the git graph shows, and how.
     pub git_graph: GitGraphSettings,
+    /// Public links to files chats made.
+    pub sharing: crate::share::SharingSettings,
 }
 
 impl Default for Settings {
@@ -568,6 +570,7 @@ impl Default for Settings {
             computers: vec![],
             screen: Default::default(),
             git_graph: GitGraphSettings::default(),
+            sharing: Default::default(),
         }
     }
 }

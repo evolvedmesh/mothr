@@ -4,7 +4,7 @@
 use super::*;
 use crate::ui::artifact::{Target, export_commands};
 use crate::ui::commands::options::{mode_command, setting_commands};
-use crate::ui::commands::{changes, pr, prompt_editor};
+use crate::ui::commands::{changes, files, pr, prompt_editor};
 use crate::ui::host::host;
 use crate::ui::palette::{Commands, not_empty};
 use crate::ui::{accounts, worktree};
@@ -105,6 +105,9 @@ impl ChatView {
         let (graph, map, terminal) = (v.graph.clone().filter(|_| v.graph_open), v.agent_map.clone().filter(|_| v.agents_open), v.terminal.clone().filter(|_| v.terminal_open));
         if let Some(p) = panel {
             changes::commands(&p, store.read(cx).hub.is_local(), out, cx);
+        }
+        if let Some((p, _)) = &v.files {
+            files::commands(p, out, cx);
         }
         if let Some(p) = artifact {
             ArtifactPanel::commands(&p, out, cx);
@@ -314,6 +317,29 @@ impl ChatView {
             let open = v.changes_open;
             out.on(this, "View", if open { "Hide Changes" } else { "Show Changes" }, move |v, _, cx| v.set_changes_open(!open, cx)).id("view.changes").alias("Toggle Changes").alias("Review Edits").about("diff files");
         }
+        let made = store.read(cx).chat_files(id).unwrap_or_default().to_vec();
+        let open = v.files.is_some();
+        if !made.is_empty() || open {
+            out.on(this, "View", if open { "Hide Files" } else { "Show Files" }, move |v, window, cx| v.set_files_open(!open, window, cx))
+                .id("view.files")
+                .alias("Toggle Files")
+                .alias("Show Artifacts")
+                .about("documents slides pages pictures made");
+        }
+        if !made.is_empty() {
+            let (me, list) = (this.clone(), made.clone());
+            out.pick("Files", "Open a File This Chat Made…", "Which file", move |out, _, _| {
+                for f in list.iter().filter(|f| !f.missing) {
+                    let file = f.clone();
+                    out.item(&me, f.title.clone(), move |v, window, cx| v.show_artifact(file.session, file.entry.clone(), window, cx)).detail(f.name());
+                }
+            })
+            .id("files.open")
+            .alias("Open Artifact")
+            .about("document slides page picture");
+            let host = crate::ui::host::host(&store);
+            files::share_commands(&host, made, out, cx);
+        }
         if is_repo {
             let open = v.graph_open;
             out.on(this, "View", if open { "Hide Git Graph" } else { "Show Git Graph" }, move |v, window, cx| v.set_graph_open(!open, window, cx)).id("view.graph").alias("Toggle Git Graph").about("commits history log");
@@ -480,22 +506,11 @@ impl ChatView {
                 }
             });
         }
-        if !artifacts.is_empty() {
-            let (me, list) = (this.clone(), artifacts.clone());
-            out.pick("Artifact", "Open…", "Which of the things the agent made", move |out, _, _| {
-                for (entry, title, kind) in &list {
-                    let entry = entry.clone();
-                    out.item(&me, title.clone(), move |v, window, cx| v.open_artifact(entry.clone(), window, cx)).detail(kind.label());
-                }
-            })
-            .alias("Open Artifact")
-            .about("document slides page picture");
-            if let Some((entry, title, kind)) = artifacts.into_iter().find(|a| a.2 != ArtifactKind::Link)
-                && !this.read(cx).artifact_open
-            {
-                let target = Target { store: this.read(cx).store.clone(), session: s.meta.id, entry, version: None };
-                out.pick("Artifact", format!("Export “{title}”…"), "Save it as", move |out, _, _| export_commands(out, kind, &target)).id("artifact.export-last").alias("Download Artifact").about("pdf word powerpoint");
-            }
+        if let Some((entry, title, kind)) = artifacts.into_iter().find(|a| a.2 != ArtifactKind::Link)
+            && !this.read(cx).artifact_open
+        {
+            let target = Target { store: this.read(cx).store.clone(), session: s.meta.id, entry, version: None };
+            out.pick("Artifact", format!("Export “{title}”…"), "Save it as", move |out, _, _| export_commands(out, kind, &target)).id("artifact.export-last").alias("Download Artifact").about("pdf word powerpoint");
         }
         // Folded steps and reasoning, all at once.
         out.on(&shown, "Chat", "Expand All Steps", |v, _, cx| v.expand_all(cx));

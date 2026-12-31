@@ -7,7 +7,7 @@ use crate::pages::Pages;
 use chrono::{DateTime, Local, Utc};
 use mothr_core::{
     AccountId, AgentAccount, AgentInstall, AgentKind, ChoiceInfo, CommandInfo, Draft, Entry, GithubSnapshot, HubEvent, HubSnapshot, ModelInfo, NoticeLevel, PermissionMode, PrDraftKind, PrStatus, ProjectRef,
-    ProviderUsage, SessionId, SessionMeta, SessionState, SessionStatus, Skill, SkillSource, TerminalScreen, Unloaded, Workspace, WorkspaceId,
+    ProviderUsage, SessionId, SessionMeta, SessionState, SessionStatus, Shares, Skill, SkillSource, TerminalScreen, Unloaded, Workspace, WorkspaceId,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
@@ -168,6 +168,8 @@ pub struct Store {
     pub pull_requests: HashMap<SessionId, Arc<PrStatus>>,
     /// The last commit message or pull request text the hub drafted for each chat.
     pub pr_drafts: HashMap<SessionId, PrDraftText>,
+    /// The files with a public link.
+    pub shares: Arc<Shares>,
     /// Which transcripts are held, when the hub sends chats as outlines.
     pages: Pages,
 }
@@ -190,6 +192,7 @@ impl Store {
         self.terminals = snap.terminals.into_iter().map(|t| (t.id, Arc::new(t))).collect();
         self.drafts = snap.drafts;
         self.pull_requests = snap.pull_requests.into_iter().map(|p| (p.chat, Arc::new(p))).collect();
+        self.shares = Arc::new(snap.shares);
         self.loaded = true;
     }
 
@@ -325,6 +328,7 @@ impl Store {
                 self.drafts.retain(|d| d.id != draft.id);
                 self.drafts.insert(0, draft);
             }
+            HubEvent::Shares { shares } => self.shares = Arc::new(shares),
             HubEvent::DraftRemoved { id } => self.drafts.retain(|d| d.id != id),
             HubEvent::Terminal { screen } => {
                 self.terminals.insert(screen.id, Arc::from(screen));

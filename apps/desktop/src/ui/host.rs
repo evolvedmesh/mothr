@@ -5,10 +5,15 @@ use super::artifact;
 use super::clip;
 use super::options::Pick;
 use crate::store::{Store, StoreEvent};
-use gpui_kit::component::{WindowExt as _, menu::PopupMenu, notification::Notification};
+use gpui_kit::component::{
+    WindowExt as _,
+    menu::{PopupMenu, PopupMenuItem},
+    notification::Notification,
+};
 use gpui_kit::*;
 use mothr_core::*;
 use mothr_ui::host::{ChatStyle, Hear, Host, HostEvent, HostRef, Paging, Picture, Watching};
+use mothr_ui::kit::icon;
 use mothr_ui::message::mime_for;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -119,8 +124,37 @@ impl Host for StoreHost {
     }
 
     fn artifact_menu(&self, id: SessionId, entry: &str, menu: PopupMenu, cx: &mut App) -> PopupMenu {
-        let Some(shown) = artifact::find(self.0.read(cx), id, entry) else { return menu };
-        artifact::export_items(menu, shown.kind, artifact::Target { store: self.0.clone(), session: id, entry: entry.to_string(), version: None })
+        let Some(file) = self.0.read(cx).chat_file(id, entry) else { return menu };
+        let menu = artifact::export_items(menu, file.kind, artifact::Target { store: self.0.clone(), session: id, entry: entry.to_string(), version: None });
+        mothr_ui::share::items(menu.separator(), &host(&self.0), &file, cx)
+    }
+
+    fn files<'a>(&self, id: SessionId, cx: &'a App) -> Option<&'a [ChatFile]> {
+        self.0.read(cx).chat_files(id)
+    }
+
+    fn load_files(&self, id: SessionId, cx: &mut App) {
+        self.0.update(cx, |s, cx| s.load_files(id, cx));
+    }
+
+    fn file_menu(&self, file: &ChatFile, menu: PopupMenu, cx: &mut App) -> PopupMenu {
+        let target = artifact::Target { store: self.0.clone(), session: file.session, entry: file.entry.clone(), version: None };
+        let hub = self.0.read(cx).hub.clone();
+        let (open, reveal) = (file.path.clone(), file.path.clone());
+        let local = hub.is_local();
+        let menu = artifact::export_items(menu.label("Save as"), file.kind, target)
+            .separator()
+            .item(PopupMenuItem::new("Open in default app").icon(icon("external-link")).on_click(move |_, window, cx| artifact::open_with_system(&hub, &open, window, cx)));
+        // The file is on the hub's computer: only a hub on this one can show it.
+        if local { menu.item(PopupMenuItem::new("Show in folder").icon(icon("folder-open")).on_click(move |_, _, cx| cx.reveal_path(&reveal))) } else { menu }
+    }
+
+    fn save_files(&self, id: SessionId, window: &mut Window, cx: &mut App) {
+        artifact::save_all(&self.0, id, window, cx);
+    }
+
+    fn shares<'a>(&self, cx: &'a App) -> &'a Shares {
+        &self.0.read(cx).shares
     }
 
     fn send(&self, id: SessionId, text: String, files: Vec<PathBuf>, delivery: Delivery, window: &mut Window, cx: &mut App) -> bool {
