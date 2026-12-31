@@ -8,8 +8,10 @@ use super::diff::stat_label;
 use super::git_graph::{GitGraph, GitGraphEvent};
 use super::host;
 use super::kit::*;
+use super::panes::Panes;
 use super::prompt_editor::{EditorInfo, PromptEditor, PromptEditorEvent};
 use super::terminal::{TerminalEvent, TerminalView, docked};
+use super::theme::edit_appearance;
 use super::tokens::{self, sz};
 use crate::store::{Store, StoreEvent};
 use gpui_kit::component::{
@@ -145,6 +147,11 @@ impl ChatTools {
     fn count(&self) -> usize {
         self.buttons.len()
     }
+}
+
+/// Keep how much of a chat the panel beside it takes, for every chat; `None` is the usual width.
+fn set_side_share(store: &Entity<Store>, share: Option<f32>, cx: &mut App) {
+    edit_appearance(store, |a| a.side_panel = share, cx);
 }
 
 /// The hairline island the tools sit in.
@@ -552,6 +559,18 @@ impl ChatView {
             }
             None => self.open_artifact(entry, window, cx),
         }
+    }
+
+    /// The panel beside the chat, the part of the width it usually takes, and its smallest width.
+    fn side_panel(&self, cx: &App) -> Option<(AnyView, f32, f32)> {
+        if let Some(graph) = self.graph.clone().filter(|_| self.graph_open) {
+            return Some((graph.into(), 0.55, 420.));
+        }
+        if let Some(artifact) = self.artifact.clone().filter(|_| self.artifact_open) {
+            return Some((artifact.into(), 0.52, 380.));
+        }
+        let chat = self.store.read(cx).session(self.id).is_some_and(|s| s.meta.kind == SessionKind::Chat);
+        self.changes.clone().filter(|_| self.changes_open && chat).map(|changes| (changes.into(), 0.52, 380.))
     }
 
     // ------------------------------------------------------------------ header
@@ -1033,30 +1052,18 @@ impl Render for ChatView {
             Some(t) => docked(&format!("chat-terminal-{}", self.id), chat_column.into_any_element(), t.into_any_element(), window),
             None => chat_column.into_any_element(),
         };
-        if let Some(graph) = self.graph.clone().filter(|_| self.graph_open) {
-            return if self.graph_full {
-                div().size_full().child(graph).into_any_element()
-            } else {
-                h_flex()
-                    .size_full()
-                    .child(div().flex_1().min_w(sz(360.)).h_full().child(content))
-                    .child(div().w(relative(0.55)).min_w(sz(420.)).h_full().flex_none().border_l_1().border_color(theme.border).child(graph))
-                    .into_any_element()
-            };
+        if let Some(graph) = self.graph.clone().filter(|_| self.graph_open && self.graph_full) {
+            return div().size_full().child(graph).into_any_element();
         }
-        if let Some(panel) = self.artifact.clone().filter(|_| self.artifact_open) {
-            return h_flex()
-                .size_full()
-                .child(div().flex_1().min_w(sz(360.)).h_full().child(content))
-                .child(div().w(relative(0.52)).min_w(sz(380.)).h_full().flex_none().border_l_1().border_color(theme.border).child(panel))
-                .into_any_element();
-        }
-        match self.changes.clone().filter(|_| self.changes_open && s.meta.kind == SessionKind::Chat) {
-            Some(panel) => h_flex()
-                .size_full()
-                .child(div().flex_1().min_w(sz(360.)).h_full().child(content))
-                .child(div().w(relative(0.52)).min_w(sz(380.)).h_full().flex_none().border_l_1().border_color(theme.border).child(panel))
-                .into_any_element(),
+        match self.side_panel(cx) {
+            Some((panel, usual, min)) => {
+                let share = tokens::appearance().side_share(usual);
+                let store = self.store.clone();
+                Panes::new(SharedString::from(format!("chat-side-{}", self.id)), theme.border, move |shares, _, cx| set_side_share(&store, shares.and_then(|s| s.last().copied()), cx))
+                .pane(1. - share, sz(360.), content)
+                .pane(share, sz(min), panel)
+                .into_any_element()
+            }
             None => content,
         }
     }

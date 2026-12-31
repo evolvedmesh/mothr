@@ -17,6 +17,7 @@ pub mod home;
 pub mod host;
 pub mod hub_gate;
 pub mod palette;
+pub mod panes;
 pub mod picker;
 pub mod projects;
 pub mod remote;

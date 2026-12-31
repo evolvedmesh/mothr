@@ -7,6 +7,7 @@ use super::detached;
 use super::home::{Home, HomeEvent};
 use super::kit::*;
 use super::lightbox::{Lightbox, LightboxEvent, ViewImage};
+use super::panes::Panes;
 use super::picker::{PickerEvent, ProjectPicker};
 use super::resume::{ResumeEvent, ResumePicker};
 use super::projects::{Location, ProjectsEvent, ProjectsPage};
@@ -136,6 +137,8 @@ pub struct Workspace {
     chats: HashMap<SessionId, Entity<ChatView>>,
     /// Chats shown in side panes beside the main one, left to right.
     split: Vec<SessionId>,
+    /// How wide the chats on screen are against each other, the main one first; empty is evenly.
+    pane_shares: Vec<f32>,
     /// The chat switcher (Ctrl+\), for opening a chat beside the one on screen.
     switcher: Option<Entity<ChatSwitcher>>,
     settings_view: Option<Entity<SettingsView>>,
@@ -274,7 +277,7 @@ impl Workspace {
             }
             StoreEvent::Removed(id) => {
                 this.chats.remove(id);
-                this.split.retain(|s| s != id);
+                this.unsplit(*id);
                 this.history.forget(&Place::Session(*id));
                 if this.route == Route::Session(*id) {
                     this.navigate(Route::Home, window, cx);
@@ -333,6 +336,7 @@ impl Workspace {
             workspace_chats: HashMap::new(),
             chats: HashMap::new(),
             split: vec![],
+            pane_shares: vec![],
             switcher: None,
             settings_view: None,
             picker: None,
@@ -839,9 +843,7 @@ impl Workspace {
         }
         self.ensure_chat(id, window, cx);
         // A chat opened from a side pane takes the main place.
-        if self.split.contains(&id) {
-            self.split.retain(|s| *s != id);
-        }
+        self.unsplit(id);
         if let Some(c) = self.chats.get(&id) {
             c.update(cx, |c, cx| c.set_pane(false, cx));
         }
@@ -890,6 +892,46 @@ impl Workspace {
         }
     }
 
+    /// The share of each chat on screen. One without a width yet gets an average one.
+    fn shares(&self) -> Vec<f32> {
+        let mut shares = self.pane_shares.clone();
+        let usual = if shares.is_empty() { 1. } else { shares.iter().sum::<f32>() / shares.len() as f32 };
+        shares.resize(self.split.len() + 1, usual);
+        shares
+    }
+
+    /// Take chat `id` out of the side panes; the others share its room.
+    fn unsplit(&mut self, id: SessionId) {
+        if let Some(i) = self.split.iter().position(|s| *s == id) {
+            self.split.remove(i);
+            self.drop_share(i + 1);
+        }
+    }
+
+    /// The first side pane, to take the main chat's place at its own width.
+    fn take_first_pane(&mut self) -> Option<SessionId> {
+        (!self.split.is_empty()).then(|| {
+            self.drop_share(0);
+            self.split.remove(0)
+        })
+    }
+
+    fn drop_share(&mut self, pane: usize) {
+        if pane < self.pane_shares.len() {
+            self.pane_shares.remove(pane);
+        }
+    }
+
+    /// Give pane `id` more of the room (`by` above 1) or less.
+    fn scale_pane(&mut self, id: SessionId, by: f32, cx: &mut Context<Self>) {
+        let Some(i) = self.visible_chats().iter().position(|v| *v == id) else { return };
+        let mut shares = self.shares();
+        let total: f32 = shares.iter().sum();
+        shares[i] = (shares[i] * by).clamp(total * 0.1, total * 4.);
+        self.pane_shares = shares;
+        cx.notify();
+    }
+
     /// Open chat `id` beside the one on screen (as a side pane). Anywhere but a chat, it just opens.
     fn add_pane(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
         let main = match self.route {
@@ -920,12 +962,12 @@ impl Workspace {
     fn close_pane(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
         if self.route == Route::Session(id) {
             // The main chat goes: the first pane takes its place.
-            if let Some(next) = (!self.split.is_empty()).then(|| self.split.remove(0)) {
+            if let Some(next) = self.take_first_pane() {
                 self.open_session(next, window, cx);
             }
             return;
         }
-        self.split.retain(|s| *s != id);
+        self.unsplit(id);
         if let Some(c) = self.chats.get(&id) {
             c.update(cx, |c, cx| c.set_pane(false, cx));
         }
@@ -958,7 +1000,7 @@ impl Workspace {
     fn detach(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
         detached::open(self.store.clone(), id, cx);
         if self.route == Route::Session(id) {
-            match (!self.split.is_empty()).then(|| self.split.remove(0)) {
+            match self.take_first_pane() {
                 Some(next) => self.open_session(next, window, cx),
                 None => self.navigate(Route::Home, window, cx),
             }
@@ -1553,14 +1595,23 @@ impl Render for Workspace {
                 Some(c) if chat_writing.is_some() || self.split.is_empty() => c.clone().into_any_element(),
                 Some(c) => {
                     let pal = tokens::p(cx);
-                    let mut row = h_flex().id("panes").size_full().overflow_x_scroll();
-                    row = row.child(div().flex_1().min_w(sz(360.)).h_full().child(c.clone()));
-                    for sid in &self.split {
+                    let shares = self.shares();
+                    let this = cx.weak_entity();
+                    let mut panes = Panes::new("panes", pal.border_strong, move |shares, _, cx| {
+                        let shares = shares.map(<[f32]>::to_vec).unwrap_or_default();
+                        this.update(cx, |this, cx| {
+                            this.pane_shares = shares;
+                            cx.notify();
+                        })
+                        .ok();
+                    })
+                    .pane(shares[0], sz(360.), c.clone());
+                    for (sid, share) in self.split.iter().zip(&shares[1..]) {
                         if let Some(ch) = self.chats.get(sid) {
-                            row = row.child(div().flex_1().min_w(sz(360.)).h_full().border_l_1().border_color(pal.border_strong).child(ch.clone()));
+                            panes = panes.pane(*share, sz(360.), ch.clone());
                         }
                     }
-                    row.into_any_element()
+                    panes.into_any_element()
                 }
                 None => self.home.clone().into_any_element(),
             },

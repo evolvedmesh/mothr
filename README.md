@@ -350,7 +350,8 @@ ready to install.
 - **Git graph.** A repo's history as lanes and commits, laid out like VS Code's Git Graph: the
   same lanes and colors, the same menus in the same order, the same double-clicks. A chat's
   header has a git graph button (repos only) that opens it beside the chat, with a button to
-  take the whole area; the Repos page has one too.
+  take the whole area; the Repos page has one too. Drag its edge to resize it: Mothr keeps the
+  width for every panel beside a chat (changes and artifacts too), and a double-click resets it.
   - *Labels.* A local branch and its copies on the remotes at the same commit are one label
     (`main | origin`); each part has its own menu. A branch that isn't level with its remote
     shows how many commits it is behind and ahead. Tags and stashes have labels too, and the
@@ -385,7 +386,8 @@ ready to install.
   checkouts, fetches, edits). Desktop only.
 - **Chats side by side.** Drag a chat from the sidebar onto the main area (or right-click →
   Open beside, or `Ctrl+\` and pick one) to open it in a pane next to the one you're in, as
-  many as you like (the area scrolls sideways when they get narrow). Each pane is a full chat
+  many as you like (the area scrolls sideways when they get narrow). Drag the edge between two
+  panes to resize them; double-click it to make them all the same width. Each pane is a full chat
   with its own composer; its X closes it, the chat stays in the sidebar. A chat's menu (or
   `Ctrl+Alt+O`) moves it to a window of its own that shows only the chat. Panes aren't
   remembered across restarts, and the web app and phone don't have them.
