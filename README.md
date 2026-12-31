@@ -197,6 +197,23 @@ ready to install.
     PowerPoint files yet, only their alt text.
   - The phone app and the web app open them full screen (web pages run in a sandboxed frame)
     and share or save an export.
+- **Every file a chat made, in one list.** The Files button in a chat's header (a chip on the
+  phone and the web; "Show Files" in the command palette) lists what the agent showed and the
+  documents, pages, pictures and office files it only wrote, its subagents' too, with claude.ai
+  artifacts among them. It works for older chats as well: the list comes from the transcript.
+  - Open a file, export it, copy its path, show it in its folder, or **Ask for a change**, which
+    names it in your next message. **Download all** saves them as one zip.
+  - **Share with a link** gives a file a public address. Anyone with the link sees that file and
+    nothing else: the address holds a 192-bit secret, and a separate small server that knows only
+    the shared copies answers it. You choose when it ends (7 days unless you change it), whether
+    it asks for a password and whether the file can be downloaded, see how often it was opened,
+    and stop it at any time. People see a copy from when you shared; when the file changes you
+    decide whether to update the link. Web pages an agent made run in a sandboxed frame.
+  - Links need [Tailscale](https://tailscale.com/download) (with Funnel), `cloudflared` or
+    `devtunnel` on the chat's computer, and work while it is on and running Mothr. The tunnel runs
+    only while something is shared. With Tailscale the address stays the same; the other two get a
+    new one each time they start, so links sent before stop working. Settings → Remote → Shared
+    files picks which one, how long new links work, and lists every link.
 - **Each agent's own permission modes**, under its own names, and nothing else: Claude Code
   has Manual, Accept edits, Plan, Auto and Bypass Permissions; Copilot has Agent, Plan, Assisted,
   Allow All and Autopilot; Codex has Read Only, Default and Full Access; OpenCode has Build and
@@ -668,7 +685,7 @@ crates/
   mothr-ui         the GPUI components the desktop, phone and web apps share
   mothr-pocket     the phone's and the browser's screens, on mothr-ui and mothr-client
   mothr-remote     axum server + the embedded web app, tunnels, QR; the hub's own endpoint for
-                   the desktop app
+                   the desktop app; the separate server behind public links to files
   mothr-hubd       the background hub: `mothr-hubd` runs the hub and the remote server in a
                    process of its own (no GPU or display libraries needed)
   mothr-client     remote-API client of the phone and web apps; `local` is the
@@ -816,6 +833,8 @@ The workflows' headers list the secrets they need; the `release` skill has the d
   opens Discover on the Skills page, browsing a popular repo; `skills:search:<query>` searches.
 - `MOTHR_DESIGN_PAGE=overview|color|type|space|elevation|component:<n>|screen:<n>`: the page a
   design opens on. `MOTHR_DESIGN_EXPORT=menu|html|storybook` opens the export menu or exports.
+- `MOTHR_OPEN=files|files:share|files:shared`: the newest chat with its Files panel open, and the
+  share dialog of its first file that isn't shared, or is.
 - `MOTHR_OPEN=artifact:<document|slides|html|image>:<path>`: a chat whose agent made that file,
   with the Artifact panel open on it. `MOTHR_DEV_SLIDE=<n>` starts a deck on slide n.
   `MOTHR_WEBVIEW=<path>` names the `mothr-webview` helper (otherwise the one next to `mothr`).

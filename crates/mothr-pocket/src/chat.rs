@@ -59,8 +59,16 @@ impl ChatPage {
                 }
             }),
             cx.subscribe_in(&transcript, window, |this, _, ev, window, cx| this.on_transcript(ev, window, cx)),
+            cx.subscribe_in(&hub, window, |this, _, ev, window, cx| {
+                if let hub::HubEvent::Mention(id, path) = ev
+                    && *id == this.id
+                {
+                    this.composer.update(cx, |c, cx| c.mention(path, window, cx));
+                }
+            }),
             cx.subscribe_in(&composer, window, |this, _, ev, window, cx| this.on_composer(ev, window, cx)),
         ];
+        hub.update(cx, |h, cx| h.load_files(id, cx));
         let mut this = Self { id, hub: hub.clone(), host, transcript, composer, question, seen: None, paging: Default::default(), stats: (0, DiffStats::default()), editor: None, _subs: subs };
         this.look(cx);
         // The computer reads a checkout's state only when somebody looks at it.
@@ -219,6 +227,10 @@ impl ChatPage {
         if changed || dirty > 0 {
             let label = if changed { format!("+{added} −{removed}") } else { format!("{dirty} changed") };
             chips = chips.child(chip("changes", Some("file-diff"), label, pal.text_muted, &pal).on_click(move |_, window, cx| shell::open(Route::Changes(id), window, cx)));
+        }
+        let files = self.hub.read(cx).chat_files(id).map_or(0, <[ChatFile]>::len);
+        if files > 0 {
+            chips = chips.child(chip("files", Some("files"), mothr_ui::files::count(files), pal.text_muted, &pal).on_click(move |_, window, cx| shell::open(Route::Files(id), window, cx)));
         }
         if subs.total > 0 {
             let label = if subs.waiting > 0 { format!("{} waiting", subs.waiting) } else if subs.running > 0 { format!("{} of {} running", subs.running, subs.total) } else { format!("{} subagents", subs.total) };

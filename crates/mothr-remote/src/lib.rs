@@ -9,11 +9,15 @@
 //! `Authorization: Bearer <token>`, a `?token=<token>` query parameter or the `mothr_token`
 //! cookie. Opening `/?token=<token>` in a browser sets that cookie (HttpOnly, SameSite=Strict)
 //! and redirects to `/`, which is what the pairing QR code encodes.
+//!
+//! [`share`] is a second server, for public links to files: it shares no route, token or state
+//! with this one.
 
 mod auth;
 pub mod door;
 pub mod nearby;
 mod server;
+pub mod share;
 mod web;
 mod tailnet;
 mod tunnel;
@@ -28,6 +32,7 @@ use tokio::task::JoinHandle;
 
 pub use door::Door;
 pub use nearby::Discovery;
+pub use share::ShareServer;
 pub use tunnel::{TunnelAvailability, detect_tunnels};
 
 pub use mothr_core::RemoteStatus;

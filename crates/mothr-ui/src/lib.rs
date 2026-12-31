@@ -7,7 +7,8 @@
 //!   ([`message`], [`diff`], [`commit_ref`], [`options`], [`menus`]).
 //! - Chats in a list: [`chats`].
 //! - Beside a chat: its [`changes`], [`pr`] (commit, push, pull request), [`worktree`],
-//!   [`github`] runs, a [`terminal`]'s grid, [`slides`], and account limits ([`usage`]).
+//!   [`github`] runs, the [`files`] it made and their public links ([`share`]), a [`terminal`]'s
+//!   grid, [`slides`], and account limits ([`usage`]).
 //!
 //! Nothing here knows which app it is in. A chat component reads and changes chats through a
 //! [`host::Host`], which each app implements for its own store, and tells its owner what the
@@ -21,6 +22,7 @@ pub mod chats;
 pub mod commit_ref;
 pub mod composer;
 pub mod diff;
+pub mod files;
 pub mod github;
 pub mod host;
 pub mod kit;
@@ -31,6 +33,7 @@ pub mod options;
 pub mod pr;
 pub mod prompt_editor;
 pub mod question;
+pub mod share;
 pub mod slides;
 pub mod terminal;
 pub mod theme;

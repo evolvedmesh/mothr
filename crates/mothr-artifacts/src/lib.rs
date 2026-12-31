@@ -2,11 +2,13 @@
 //! between slides, see [`slides`]) and web pages, as PDF, Word, PowerPoint, HTML or the source.
 
 #[cfg(feature = "export")]
+mod bundle;
+#[cfg(feature = "export")]
 pub mod chromium;
 #[cfg(feature = "export")]
 mod docx;
 #[cfg(feature = "export")]
-mod html;
+pub mod html;
 pub mod md;
 #[cfg(feature = "export")]
 mod pdf;
@@ -23,6 +25,8 @@ use std::path::Path;
 
 pub use slides::{parse_deck, Deck, Slide};
 
+#[cfg(feature = "export")]
+pub use bundle::{Bundle, Part, bundle, zip};
 pub use mothr_core::ArtifactFormat as Format;
 
 /// The formats offered for an artifact of `kind`, the most useful first.
@@ -43,6 +47,9 @@ pub fn unavailable(kind: ArtifactKind, format: Format) -> Option<&'static str> {
 
 /// A file name for an export: the title, made safe, with the format's extension.
 pub fn file_name(title: &str, format: Format, source: &Path) -> String {
+    // A file without a title of its own is called by its name, extension and all.
+    let own = source.file_name().is_some_and(|n| n.to_string_lossy() == title.trim());
+    let title = if own { title.trim().rsplit_once('.').map_or(title, |(stem, _)| stem) } else { title };
     let mut stem: String = title.chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.') { c } else { '-' }).collect();
     stem = stem.trim().trim_matches('.').to_string();
     if stem.is_empty() {
@@ -113,6 +120,8 @@ mod tests {
     #[test]
     fn file_names_are_safe() {
         assert_eq!(file_name("Q3: plan/2026", Format::Pdf, Path::new("a.md")), "Q3- plan-2026.pdf");
+        assert_eq!(file_name("costs.csv", Format::Source, Path::new("/x/costs.csv")), "costs.csv");
+        assert_eq!(file_name("notes.md", Format::Pdf, Path::new("/x/notes.md")), "notes.pdf");
         assert_eq!(file_name("  ", Format::Source, Path::new("/x/notes.md")), "notes.md");
     }
 }

@@ -57,6 +57,8 @@ pub fn router(state: AppState, extra: Router<AppState>) -> Router {
         .route("/api/projects/find", get(project_find))
         .route("/api/images/{name}", get(image))
         .route("/api/sessions/{id}/artifacts/{entry}", get(artifact))
+        .route("/api/sessions/{id}/files", get(chat_files))
+        .route("/api/sessions/{id}/files.zip", get(chat_files_zip))
         .route("/api/sessions/{id}/design", get(design_page))
         .route("/api/command", post(command))
         .route("/api/ws", get(ws_upgrade))
@@ -330,11 +332,12 @@ struct ArtifactQuery {
 async fn artifact(State(st): State<AppState>, Path((id, entry)): Path<(SessionId, String)>, Query(q): Query<ArtifactQuery>) -> Response {
     let not_found = |why: &str| (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": why }))).into_response();
     let Some(session) = st.hub.session(id) else { return not_found("no such session") };
-    let found = session.entries.iter().find_map(|e| match e {
-        Entry::Artifact { id, title, kind, path, versions, .. } if *id == entry => Some((title.clone(), *kind, path.clone(), versions.clone())),
-        _ => None,
-    });
-    let Some((title, kind, live, versions)) = found else { return not_found("no such artifact") };
+    let Some(found) = session.file(&entry).filter(|f| !f.is_link()) else { return not_found("no such artifact") };
+    // A file the agent only wrote was never checked: it may lead to something that isn't for showing.
+    if found.origin == mothr_core::FileOrigin::Written && !std::fs::canonicalize(&found.path).is_ok_and(|p| mothr_core::showable(&p)) {
+        return not_found("the file is gone from the computer");
+    }
+    let mothr_core::ChatFile { title, kind, path: live, versions, .. } = found;
     let file = match q.version {
         Some(v) if v >= 1 && v <= versions.len() => versions[v - 1].file.clone(),
         Some(_) => return not_found("no such version"),
@@ -369,6 +372,34 @@ async fn artifact(State(st): State<AppState>, Path((id, entry)): Path<(SessionId
             res
         }
         Ok(Err(e)) if mothr_artifacts::is_missing(&e) => not_found("the file is gone from the computer"),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": format!("{e:#}") }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+/// Every file a chat and its subagents made for the user (a phone or browser holds only part of the
+/// transcript, so it can't work this out itself).
+async fn chat_files(State(st): State<AppState>, Path(id): Path<SessionId>) -> Response {
+    match tokio::task::spawn_blocking(move || st.hub.chat_files(id)).await {
+        Ok(Ok(files)) => Json(files).into_response(),
+        Ok(Err(e)) => (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+/// The most a chat's files may come to together to be sent as one zip.
+const MAX_ZIP_BYTES: u64 = 200 * 1024 * 1024;
+
+/// All of a chat's files in one zip.
+async fn chat_files_zip(State(st): State<AppState>, Path(id): Path<SessionId>) -> Response {
+    let made = tokio::task::spawn_blocking(move || {
+        let files: Vec<_> = st.hub.chat_files(id)?.into_iter().filter(|f| !f.is_link() && !f.missing).collect();
+        anyhow::ensure!(files.iter().filter_map(|f| f.size).sum::<u64>() <= MAX_ZIP_BYTES, "The files are too large together. Download them one by one.");
+        mothr_artifacts::zip(&files.into_iter().map(|f| (f.name(), f.path)).collect::<Vec<_>>())
+    })
+    .await;
+    match made {
+        Ok(Ok(bytes)) => ([(header::CONTENT_TYPE, "application/zip"), (header::CACHE_CONTROL, "private, no-store"), (header::CONTENT_DISPOSITION, "attachment; filename=\"files.zip\"")], bytes).into_response(),
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": format!("{e:#}") }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
     }

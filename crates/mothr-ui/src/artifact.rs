@@ -33,6 +33,13 @@ pub fn find_in(session: &SessionState, entry: &str) -> Option<Shown> {
     })
 }
 
+impl Shown {
+    /// A file from the chat's list ([`super::files`]), which may have no card.
+    pub fn of(file: &ChatFile) -> Self {
+        Self { title: file.title.clone(), kind: file.kind, path: file.path.clone(), versions: file.versions.clone(), url: file.url.clone() }
+    }
+}
+
 pub fn kind_icon(kind: ArtifactKind) -> &'static str {
     match kind {
         ArtifactKind::Document => "file-text",

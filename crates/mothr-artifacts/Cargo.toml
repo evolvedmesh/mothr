@@ -9,12 +9,13 @@ description = "Reads what an agent made (Markdown documents, slide decks, web pa
 default = ["export"]
 # Making files (PDF, Word, PowerPoint, HTML). Reading Markdown and decks works without, which is
 # what the phone app and the web app need.
-export = ["dep:base64", "dep:which", "dep:zip", "dep:flate2", "dep:ttf-parser", "pulldown-cmark/html"]
+export = ["dep:base64", "dep:chrono", "dep:which", "dep:zip", "dep:flate2", "dep:ttf-parser", "pulldown-cmark/html"]
 
 [dependencies]
 mothr-core.workspace = true
 anyhow.workspace = true
 base64 = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
 which = { workspace = true, optional = true }
 pulldown-cmark = { version = "0.13", default-features = false }
 zip = { version = "9.8", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }

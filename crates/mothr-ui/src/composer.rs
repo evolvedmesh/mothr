@@ -330,9 +330,17 @@ impl Composer {
 
     /// Adds `text` to the composer as a Markdown quote, to answer under it.
     pub fn quote(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_text(&menus::quote(text), "\n\n", window, cx);
+    }
+
+    /// Name a file of the chat in the message, after what is typed already.
+    pub fn mention(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_text(&format!("`{}` ", path.display()), " ", window, cx);
+    }
+
+    fn add_text(&mut self, text: &str, between: &str, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.input.read(cx).value().trim_end().to_string();
-        let quoted = menus::quote(text);
-        let value = if typed.is_empty() { quoted } else { format!("{typed}\n\n{quoted}") };
+        let value = if typed.is_empty() { text.to_string() } else { format!("{typed}{between}{text}") };
         self.input.update(cx, |i, cx| {
             i.set_value(value, window, cx);
             i.focus(window, cx);

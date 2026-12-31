@@ -1189,6 +1189,30 @@ impl Workspace {
                     }
                 }
             }
+            // MOTHR_OPEN=files | files:share | files:shared: the newest chat with its files beside
+            // it, and the share dialog of the first one that isn't shared, or is.
+            Some(o) if o == "files" || o.starts_with("files:") => {
+                let id = this.store.read(cx).sessions.iter().rev().find(|s| s.meta.parent.is_none() && s.meta.kind == SessionKind::Chat).map(|s| s.meta.id);
+                let Some(id) = id else { return };
+                this.open_session(id, window, cx);
+                if let Some(chat) = this.chats.get(&id) {
+                    chat.update(cx, |c, cx| c.set_files_open(true, window, cx));
+                }
+                let Some(shared) = o.strip_prefix("files:").map(|what| what == "shared") else { return };
+                let store = this.store.clone();
+                window
+                    .spawn(cx, async move |cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                        let _ = cx.update(|window, cx| {
+                            let s = store.read(cx);
+                            let file = s.chat_files(id).unwrap_or_default().iter().find(|f| mothr_core::can_share(f) && s.shares.of(f.session, &f.entry).is_some() == shared).cloned();
+                            if let Some(file) = file {
+                                mothr_ui::share::open(super::host::host(&store), file, window, cx);
+                            }
+                        });
+                    })
+                    .detach();
+            }
             // MOTHR_OPEN=chat | chatgraph: the newest chat, with its graph of commits open for chatgraph.
             Some("chat") | Some("chatgraph") => {
                 let id = this.store.read(cx).sessions.iter().rev().find(|s| s.meta.parent.is_none() && s.meta.kind == SessionKind::Chat).map(|s| s.meta.id);
@@ -1361,7 +1385,7 @@ impl Workspace {
                 });
                 this.open_session(id, window, cx);
                 if let Some(chat) = this.chats.get(&id) {
-                    chat.update(cx, |c, cx| c.open_artifact(entry, window, cx));
+                    chat.update(cx, |c, cx| c.open_artifact(id, entry, window, cx));
                 }
             }
             Some("latest") => {

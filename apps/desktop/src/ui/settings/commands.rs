@@ -453,6 +453,27 @@ impl SettingsView {
         }
         let st = store.clone();
         out.add("Remote", "Regenerate the Pairing Token", move |_, cx| change(&st, cx, |s| s.remote.token = generate_token())).detail("Disconnects every paired device").alias("Disconnect All Devices");
+        let (st, now) = (store.clone(), s.sharing.via);
+        out.pick("Settings", "Public Links Go Through…", "What puts shared files on the internet", move |out, _, _| {
+            for via in ShareVia::ALL {
+                let st = st.clone();
+                out.add("", via.label(), move |_, cx| change(&st, cx, |s| s.sharing.via = via)).on(via == now);
+            }
+        })
+        .detail(now.label())
+        .about("share files tunnel funnel cloudflare");
+        let (st, now) = (store.clone(), s.sharing.expiry);
+        out.pick("Settings", "New Public Links Work for…", "How long, unless a link says otherwise", move |out, _, _| {
+            for expiry in ShareExpiry::ALL {
+                let st = st.clone();
+                out.add("", expiry.label(), move |_, cx| change(&st, cx, |s| s.sharing.expiry = expiry)).on(expiry == now);
+            }
+        })
+        .detail(now.label())
+        .about("share files expire end date");
+        if !store.read(cx).shares.list.is_empty() {
+            out.send(store, "Files", "Stop Sharing All Files", AppCommand::StopAllShares).id("files.stop-all").about("public links unpublish");
+        }
         out.toggle("settings.trust-tailnet", "Letting Your Devices on Tailscale In", s.remote.trust_tailnet, flip(store, |s, v| s.remote.trust_tailnet = v));
         out.toggle("settings.discoverable", "Showing This Computer on the Network", s.remote.discoverable, flip(store, |s, v| s.remote.discoverable = v)).alias("Nearby Discovery");
     }

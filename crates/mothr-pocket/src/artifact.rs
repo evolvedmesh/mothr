@@ -1,7 +1,7 @@
 //! What an agent made, full screen: documents, slides and pictures are drawn here, web pages and
 //! PDFs by the device.
 
-use crate::host::export_items;
+use crate::host::{export_items, host};
 use crate::hub::{self, Hub};
 use crate::platform::{File, platform};
 use crate::shell::{self, Route};
@@ -18,7 +18,7 @@ use gpui_kit::*;
 use mothr_artifacts::slides::{Deck, parse_deck};
 use mothr_client::Client;
 use mothr_core::*;
-use mothr_ui::artifact::{Shown, find_in, source_of};
+use mothr_ui::artifact::{Shown, source_of};
 use mothr_ui::host::Picture;
 use mothr_ui::kit::*;
 use mothr_ui::message::markdown_style;
@@ -30,7 +30,7 @@ use std::rc::Rc;
 
 /// Open an artifact the way its kind is best seen.
 pub fn open(hub: &Entity<Hub>, id: SessionId, entry: EntryId, window: &mut Window, cx: &mut App) {
-    let Some(shown) = hub.read(cx).session(id).and_then(|s| find_in(s, &entry)) else { return };
+    let Some(shown) = hub.read(cx).chat_file(id, &entry).as_ref().map(Shown::of) else { return };
     if let Some(url) = &shown.url {
         return platform(cx).open_url(url, cx);
     }
@@ -107,7 +107,7 @@ impl ArtifactPage {
     }
 
     fn shown(&self, cx: &App) -> Option<Shown> {
-        find_in(self.hub.read(cx).session(self.id)?, &self.entry)
+        self.hub.read(cx).chat_file(self.id, &self.entry).as_ref().map(Shown::of)
     }
 
     /// Read the file again when there is a new version of it.
@@ -222,7 +222,13 @@ impl Render for ArtifactPage {
                             menu
                         }))
                     })
-                    .child(Button::new("export").ghost().w(sz(38.)).h(sz(42.)).icon(icon("share-2").size(sz(18.))).dropdown_menu(move |menu, _, _| export_items(menu, &hub, id, &entry, kind, version))),
+                    .child(Button::new("export").ghost().w(sz(38.)).h(sz(42.)).icon(icon("share-2").size(sz(18.))).dropdown_menu(move |menu, _, cx| {
+                        let menu = export_items(menu, &hub, id, &entry, kind, version);
+                        match hub.read(cx).chat_file(id, &entry) {
+                            Some(file) => mothr_ui::share::items(menu.separator(), &host(&hub), &file, cx),
+                            None => menu,
+                        }
+                    })),
             )
             .child(h_flex().flex_1().min_h_0().w_full().child(v_flex().size_full().child(body)))
     }

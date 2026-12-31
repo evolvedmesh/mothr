@@ -67,7 +67,7 @@ apps/web            the web app: crates/mothr-pocket in a browser (WebAssembly, 
 crates/
   mothr-ui          the shared GPUI components: design tokens and theme (tokens.rs, theme.rs), kit, menus,
                     transcript, message, composer, question, options, changes, diff, pr, usage, artifact,
-                    slides, terminal grid, icons and fonts. A view reaches its hub through host.rs's
+                    files (what a chat made), share (public links), slides, terminal grid, icons and fonts. A view reaches its hub through host.rs's
                     `Host` (desktop: ui/host.rs; pocket: host.rs). Used by all three apps
   mothr-pocket      the phone's and the browser's screens (chats, chat, new chat, projects, usage, settings,
                     computers, …) over mothr-client's `Store`; what only a device can do is its
@@ -103,7 +103,9 @@ crates/
   mothr-remote      axum server (server.rs) + the embedded web app (web.rs, built by apps/web),
                     auth, tunnels (Tailscale, Dev Tunnels), QR; LocalServer = the hub's loopback
                     endpoint for the desktop; door.rs (joining without a link: /api/hello,
-                    /api/join, tailnet same-owner trust) and nearby.rs (mDNS + tailnet discovery)
+                    /api/join, tailnet same-owner trust) and nearby.rs (mDNS + tailnet discovery);
+                    share.rs + share/: the server behind public links to files, apart from the rest
+                    (page.rs: its pages, carry.rs: Tailscale Funnel, cloudflared, devtunnel)
   mothr-client      remote-API client: client.rs + model.rs (the phone and web app's `Client` and its
                     `Store`), attention.rs (what needs the user), pairing.rs;
                     local.rs, ssh.rs = the desktop's link to its hubs
@@ -241,6 +243,15 @@ scripts/            set-version.sh (sets the version), changes.sh (next version 
   `settings.toml` are serde of the core types. New fields get `#[serde(default)]` (or
   `skip_serializing_if`) so files from older versions still load; see
   `crates/mothr-hub/tests/workspaces.rs`, which loads a chat saved before workspaces existed.
+
+- **Public links reach nothing but copies.** A shared file (`mothr-core/src/share.rs`) is copied
+  into `<data>/shares/` by the hub (`mothr-hub/src/shares.rs`), and `mothr_remote::ShareServer`, a
+  server of its own on a loopback port, answers `/s/<secret>` through `ShareSource`, which gives it
+  only those copies. Never add a route to it that reads a path, a session or the hub, never put a
+  tunnel in front of the phone server for this, and never say more than "not found" about a link
+  that ended or a file behind a password. It and its tunnel run only while something is shared
+  (`mothr-hubd/src/sharing.rs`). A chat's list of files is worked out from its transcript
+  (`mothr-core/src/chat_files.rs`); ids a client sends are looked up in it, never used as paths.
 
 ## Where a change has to land
 
