@@ -4,6 +4,7 @@ package dev.mothr.mobile.shell
 
 import dev.mothr.bridge.Buzz
 import dev.mothr.bridge.Device
+import dev.mothr.bridge.Permit
 import dev.mothr.bridge.SharedFile
 import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -115,6 +116,13 @@ internal class IosDevice(private val notifier: IosNotifier) : Device {
     override fun notificationsAllowed() = notifier.allowed
 
     override fun askNotifications() = notifier.ask()
+
+    /** Nothing rings like a call here. */
+    override fun missingPermits(): List<Permit> = emptyList()
+
+    override fun askPermit(permit: Permit) = Unit
+
+    override fun chooseRingtone(onSilent: Boolean) = Unit
 
     override fun keepAlive(on: Boolean) {
         keepsAlive = on

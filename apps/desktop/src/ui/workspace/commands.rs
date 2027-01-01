@@ -49,6 +49,8 @@ impl Workspace {
         WorkspacesPage::commands(this, out, cx);
         SkillsPage::commands(&skills, this, out, cx);
         crate::ui::commands::github::commands(&store, project.as_deref(), out, cx);
+        let me = this.downgrade();
+        crate::ui::commands::news::commands(&store, chat_id, move |id, window, cx| _ = me.update(cx, |w, cx| w.go_to_chat(id, false, window, cx)), out, cx);
         SettingsView::commands(this, out, window, cx);
         Self::updates(this, out, cx);
     }
@@ -199,6 +201,16 @@ impl Workspace {
                     w.close_pane(id, window, cx);
                 }
             });
+            out.on(this, "View", "Make This Pane Wider", move |w, _, cx| w.scale_pane(chat, 1.25, cx)).alias("Resize Split");
+            out.on(this, "View", "Make This Pane Narrower", move |w, _, cx| w.scale_pane(chat, 0.8, cx)).alias("Resize Split");
+            if !ws.pane_shares.is_empty() {
+                out.on(this, "View", "Make All Panes the Same Width", |w, _, cx| {
+                    w.pane_shares.clear();
+                    cx.notify();
+                })
+                .alias("Reset Split")
+                .alias("Even Out Panes");
+            }
             out.on(this, "View", "Focus the Next Pane", |w, window, cx| w.step_pane(1, window, cx)).action(NextPane);
             out.on(this, "View", "Focus the Previous Pane", |w, window, cx| w.step_pane(-1, window, cx)).action(PrevPane);
         }

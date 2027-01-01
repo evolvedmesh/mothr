@@ -104,14 +104,32 @@ pub trait Host: 'static {
     fn worktree_status(&self, id: SessionId, cx: &mut App) -> Task<WorktreeStatus>;
 
     fn github<'a>(&self, cx: &'a App) -> &'a GithubSnapshot;
+    /// What waits for the user in the chats, outermost chat first.
+    fn attention(&self, cx: &App) -> Vec<Attention>;
+    /// What the hub told about outside the chats, oldest first.
+    fn alerts<'a>(&self, cx: &'a App) -> &'a [Alert];
+    /// What the user wants to hear about on this device.
+    fn notify_prefs(&self, cx: &App) -> NotifyPrefs;
     fn usage<'a>(&self, cx: &'a App) -> Vec<&'a ProviderUsage>;
     fn accounts<'a>(&self, cx: &'a App) -> &'a [AgentAccount];
 
     /// What the hub knows of a chat's pull request and checkout.
     fn pull_request<'a>(&self, id: SessionId, cx: &'a App) -> Option<&'a PrStatus>;
 
-    /// The export formats of an artifact, added to its card's menu.
+    /// What can be done with an artifact (export, share), added to its card's menu.
     fn artifact_menu(&self, id: SessionId, entry: &str, menu: PopupMenu, cx: &mut App) -> PopupMenu;
+
+    /// Every file the chat and its subagents made for the user, as last read; `None` until
+    /// [`Host::load_files`] was asked for them.
+    fn files<'a>(&self, id: SessionId, cx: &'a App) -> Option<&'a [ChatFile]>;
+    /// Read the chat's files, and again whenever the chat may have changed them.
+    fn load_files(&self, id: SessionId, cx: &mut App);
+    /// What this app can do with one of them: export it, save it, show its folder.
+    fn file_menu(&self, file: &ChatFile, menu: PopupMenu, cx: &mut App) -> PopupMenu;
+    /// Save all of the chat's files as one zip.
+    fn save_files(&self, id: SessionId, window: &mut Window, cx: &mut App);
+    /// The files with a public link.
+    fn shares<'a>(&self, cx: &'a App) -> &'a Shares;
 
     /// Send a message. Returns whether the composer can let go of it. Files are named by their
     /// path where [`Host::take_pasted`] or the app's own picker put them.

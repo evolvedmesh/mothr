@@ -8,8 +8,10 @@ use super::diff::stat_label;
 use super::git_graph::{GitGraph, GitGraphEvent};
 use super::host;
 use super::kit::*;
+use super::panes::Panes;
 use super::prompt_editor::{EditorInfo, PromptEditor, PromptEditorEvent};
 use super::terminal::{TerminalEvent, TerminalView, docked};
+use super::theme::edit_appearance;
 use super::tokens::{self, sz};
 use crate::store::{Store, StoreEvent};
 use gpui_kit::component::{
@@ -23,6 +25,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use mothr_core::*;
+use mothr_ui::files::{FilesEvent, FilesPanel};
 use mothr_ui::composer::{Composer, ComposerEvent, context_gauge, model_picker};
 use mothr_ui::message::turn_started;
 use mothr_ui::question::QuestionDock;
@@ -55,8 +58,9 @@ const HEADER_FIXED: f32 = 32. + 34. + 12.;
 const HEADER_TITLE: f32 = 130.;
 const HEADER_TITLE_MIN: f32 = 100.;
 const HEADER_STATUS: f32 = 96.;
-/// A toolbar button, and the changes button's extra room for its "+12 -3" count.
-const HEADER_TOOL: f32 = 30.;
+/// A toolbar button (the files button's count takes little more), and the changes button's extra
+/// room for its "+12 -3" count.
+const HEADER_TOOL: f32 = 32.;
 const HEADER_CHANGES: f32 = 52.;
 
 /// How much of the chat header's toolbar fits beside the title.
@@ -103,6 +107,8 @@ pub struct ChatView {
     /// What the agent made, beside the chat: created when the first artifact shows.
     artifact: Option<Entity<ArtifactPanel>>,
     artifact_open: bool,
+    /// Everything the chat made, as a list, while it is open.
+    files: Option<(Entity<FilesPanel>, Subscription)>,
     /// Artifacts that have already had their turn to open the panel by themselves.
     artifacts_seen: HashSet<EntryId>,
     /// The git graph of the chat's repo, created the first time it opens; `graph_full` takes the
@@ -133,7 +139,7 @@ pub struct ChatView {
 struct ChatTools {
     /// Closes this pane, when the chat is one.
     close: Option<AnyElement>,
-    /// Changes, git graph, pull request, Actions, terminal, Remote Control.
+    /// Changes, files, git graph, pull request, Actions, terminal, Remote Control.
     buttons: Vec<AnyElement>,
     /// The chat's "…" menu: always last, always reachable.
     more: AnyElement,
@@ -145,6 +151,11 @@ impl ChatTools {
     fn count(&self) -> usize {
         self.buttons.len()
     }
+}
+
+/// Keep how much of a chat the panel beside it takes, for every chat; `None` is the usual width.
+fn set_side_share(store: &Entity<Store>, share: Option<f32>, cx: &mut App) {
+    edit_appearance(store, |a| a.side_panel = share, cx);
 }
 
 /// The hairline island the tools sit in.
@@ -161,7 +172,7 @@ impl ChatView {
         let subs = vec![
             cx.subscribe_in(&transcript, window, |this, _, ev: &TranscriptEvent, window, cx| match ev {
                 TranscriptEvent::OpenChat(id) => cx.emit(ChatEvent::Open(*id)),
-                TranscriptEvent::OpenArtifact(entry) => this.show_artifact(entry.clone(), window, cx),
+                TranscriptEvent::OpenArtifact(entry) => this.show_artifact(this.id, entry.clone(), window, cx),
                 TranscriptEvent::OpenChanges => this.set_changes_open(true, cx),
                 TranscriptEvent::Edit { entry, text } => this.composer.update(cx, |c, cx| c.start_edit(entry.clone(), text.clone(), window, cx)),
                 TranscriptEvent::Quote(text) => this.composer.update(cx, |c, cx| c.quote(text, window, cx)),
@@ -189,7 +200,7 @@ impl ChatView {
                         // A new artifact opens the panel once; closing it keeps it closed. In a
                         // design chat the design's own pane shows the pages it links.
                         if this.store.read(cx).session(this.id).is_some_and(|s| s.meta.kind != SessionKind::Design) {
-                            this.open_artifact(id.clone(), window, cx);
+                            this.open_artifact(this.id, id.clone(), window, cx);
                         }
                     }
                     if let SessionEvent::Status { status } = e {
@@ -218,6 +229,7 @@ impl ChatView {
             changes_open: false,
             artifact: None,
             artifact_open: false,
+            files: None,
             artifacts_seen: HashSet::new(),
             graph: None,
             graph_open: false,
@@ -232,6 +244,8 @@ impl ChatView {
             change_summary: (0, ChangeSummary::default()),
             _subs: subs,
         };
+        // The header counts the chat's files.
+        this.store.update(cx, |s, cx| s.load_files(id, cx));
         // A chat opened mid-turn counts from the message that started it.
         this.working_since = this.store.read(cx).session(id).and_then(turn_started);
         if let Some(s) = this.store.read(cx).session(id) {
@@ -405,7 +419,6 @@ impl ChatView {
         }));
     }
 
-    /// Show or hide the Changes panel.
     /// Show the repo's git graph beside the chat (or hide it).
     pub fn set_graph_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.graph_open = open;
@@ -413,6 +426,7 @@ impl ChatView {
             // One side panel at a time.
             self.set_changes_open(false, cx);
             self.artifact_open = false;
+            self.files = None;
         }
         if open && self.graph.is_none() {
             let project = self.store.read(cx).session(self.id).map(|s| s.meta.cwd().to_path_buf()).unwrap_or_default();
@@ -451,20 +465,49 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Show an artifact in the panel beside the chat (opening the panel if it is closed).
-    pub fn open_artifact(&mut self, entry: EntryId, window: &mut Window, cx: &mut Context<Self>) {
-        let _ = window;
+    /// Show the list of everything the chat made beside it (or hide it).
+    pub fn set_files_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !open {
+            self.files = None;
+        } else if self.files.is_none() {
+            // One side panel at a time.
+            self.set_changes_open(false, cx);
+            self.graph_open = false;
+            self.graph_full = false;
+            self.artifact_open = false;
+            let (id, host) = (self.id, host::host(&self.store));
+            let panel = cx.new(|cx| FilesPanel::new(id, host, window, cx));
+            let sub = cx.subscribe_in(&panel, window, |this, _, ev: &FilesEvent, window, cx| match ev {
+                FilesEvent::Close => this.set_files_open(false, window, cx),
+                FilesEvent::Open(file) => this.show_artifact(file.session, file.entry.clone(), window, cx),
+                FilesEvent::Mention(path) => this.composer.update(cx, |c, cx| c.mention(path, window, cx)),
+            });
+            self.files = Some((panel, sub));
+        }
+        cx.notify();
+    }
+
+    /// How many files the chat made, as far as is known.
+    fn file_count(&self, cx: &App) -> usize {
+        self.store.read(cx).chat_files(self.id).map_or(0, <[ChatFile]>::len)
+    }
+
+    /// Show an artifact of this chat, or a file one of its subagents made, in the panel beside
+    /// the chat (opening the panel if it is closed).
+    pub fn open_artifact(&mut self, session: SessionId, entry: EntryId, window: &mut Window, cx: &mut Context<Self>) {
         self.artifact_open = true;
         // One side panel at a time.
         self.set_changes_open(false, cx);
         self.graph_open = false;
         self.graph_full = false;
+        self.files = None;
         match &self.artifact {
-            Some(panel) => panel.update(cx, |p, cx| p.show(entry, cx)),
+            Some(panel) => panel.update(cx, |p, cx| p.show(session, entry, cx)),
             None => {
-                let (id, store) = (self.id, self.store.clone());
-                let panel = cx.new(|cx| ArtifactPanel::new(id, entry, store, cx));
-                self._subs.push(cx.subscribe(&panel, |this, _, ev: &ArtifactEvent, cx| match ev {
+                let store = self.store.clone();
+                let panel = cx.new(|cx| ArtifactPanel::new(session, entry, store, cx));
+                self._subs.push(cx.subscribe_in(&panel, window, |this, _, ev: &ArtifactEvent, window, cx| match ev {
+                    ArtifactEvent::Files => this.set_files_open(true, window, cx),
                     ArtifactEvent::Close => {
                         this.artifact_open = false;
                         cx.notify();
@@ -476,12 +519,14 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Show or hide the Changes panel.
     pub fn set_changes_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.changes_open = open;
         if open {
             self.graph_open = false;
             self.graph_full = false;
             self.artifact_open = false;
+            self.files = None;
         }
         if open && self.changes.is_none() {
             let (id, store) = (self.id, self.store.clone());
@@ -540,8 +585,8 @@ impl ChatView {
 
     /// Open an artifact from its card: beside the chat, or a design's pages in the design's own
     /// window, in step with its pane.
-    fn show_artifact(&mut self, entry: EntryId, window: &mut Window, cx: &mut Context<Self>) {
-        let page = self.store.read(cx).session(self.id).filter(|s| s.meta.kind == SessionKind::Design).and_then(|s| {
+    fn show_artifact(&mut self, session: SessionId, entry: EntryId, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.store.read(cx).session(session).filter(|s| s.meta.kind == SessionKind::Design).and_then(|s| {
             let shown = mothr_ui::artifact::find_in(s, &entry)?;
             Some((shown.url?, format!("design:{}", s.meta.project.display()), shown.title))
         });
@@ -550,8 +595,23 @@ impl ChatView {
                 let place = crate::webview::place_for(window, cx);
                 crate::webview::show(cx, &key, &url, &title, place);
             }
-            None => self.open_artifact(entry, window, cx),
+            None => self.open_artifact(session, entry, window, cx),
         }
+    }
+
+    /// The panel beside the chat, the part of the width it usually takes, and its smallest width.
+    fn side_panel(&self, cx: &App) -> Option<(AnyView, f32, f32)> {
+        if let Some(graph) = self.graph.clone().filter(|_| self.graph_open) {
+            return Some((graph.into(), 0.55, 420.));
+        }
+        if let Some(artifact) = self.artifact.clone().filter(|_| self.artifact_open) {
+            return Some((artifact.into(), 0.52, 380.));
+        }
+        if let Some((files, _)) = &self.files {
+            return Some((files.clone().into(), 0.44, 360.));
+        }
+        let chat = self.store.read(cx).session(self.id).is_some_and(|s| s.meta.kind == SessionKind::Chat);
+        self.changes.clone().filter(|_| self.changes_open && chat).map(|changes| (changes.into(), 0.52, 380.))
     }
 
     // ------------------------------------------------------------------ header
@@ -717,7 +777,7 @@ impl ChatView {
             .when(spare, |d| d.child(h_flex().px(sz(16.)).pb(sz(10.)).child(tool_island(&pal).flex_wrap().children(buttons))))
     }
 
-    /// Changes, terminal, Remote Control and the chat's menu: equal quiet buttons for one
+    /// Changes, files, terminal, Remote Control and the chat's menu: equal quiet buttons for one
     /// hairline island. The header decides whether they share a row with the title.
     fn render_tools(&mut self, m: &SessionMeta, cx: &mut Context<Self>) -> ChatTools {
         let pal = tokens::p(cx);
@@ -760,6 +820,27 @@ impl ChatView {
                     )
                     .tooltip(if waiting { format!("{} waiting for review", c.pending) } else { "File changes".to_string() })
                     .on_click(cx.listener(move |this, _, _, cx| this.set_changes_open(!changes_open, cx)))
+                    .into_any_element(),
+            );
+        }
+        let files = self.file_count(cx);
+        let open = self.files.is_some();
+        if files > 0 || open {
+            buttons.push(
+                tool("files-toggle")
+                    .selected(open)
+                    .child(
+                        h_flex()
+                            .gap(sz(5.))
+                            .px(sz(2.))
+                            .items_center()
+                            .text_size(sz(tokens::text::SM))
+                            .text_color(pal.text_muted)
+                            .child(icon("files").size(sz(14.)))
+                            .when(files > 0, |d| d.child(files.to_string())),
+                    )
+                    .tooltip("Files this chat made")
+                    .on_click(cx.listener(move |this, _, window, cx| this.set_files_open(!open, window, cx)))
                     .into_any_element(),
             );
         }
@@ -859,7 +940,7 @@ impl ChatView {
     /// Next to a side panel or a design the chat is narrow: its header and composer say less.
     fn compact(&self, kind: SessionKind) -> bool {
         let terminal_beside = self.terminal_open && tokens::appearance().terminal_dock.is_side();
-        self.changes_open || self.artifact_open || terminal_beside || kind == SessionKind::Design
+        self.changes_open || self.artifact_open || self.files.is_some() || terminal_beside || kind == SessionKind::Design
     }
 
     // ------------------------------------------------------------------ run controls
@@ -1033,30 +1114,18 @@ impl Render for ChatView {
             Some(t) => docked(&format!("chat-terminal-{}", self.id), chat_column.into_any_element(), t.into_any_element(), window),
             None => chat_column.into_any_element(),
         };
-        if let Some(graph) = self.graph.clone().filter(|_| self.graph_open) {
-            return if self.graph_full {
-                div().size_full().child(graph).into_any_element()
-            } else {
-                h_flex()
-                    .size_full()
-                    .child(div().flex_1().min_w(sz(360.)).h_full().child(content))
-                    .child(div().w(relative(0.55)).min_w(sz(420.)).h_full().flex_none().border_l_1().border_color(theme.border).child(graph))
-                    .into_any_element()
-            };
+        if let Some(graph) = self.graph.clone().filter(|_| self.graph_open && self.graph_full) {
+            return div().size_full().child(graph).into_any_element();
         }
-        if let Some(panel) = self.artifact.clone().filter(|_| self.artifact_open) {
-            return h_flex()
-                .size_full()
-                .child(div().flex_1().min_w(sz(360.)).h_full().child(content))
-                .child(div().w(relative(0.52)).min_w(sz(380.)).h_full().flex_none().border_l_1().border_color(theme.border).child(panel))
-                .into_any_element();
-        }
-        match self.changes.clone().filter(|_| self.changes_open && s.meta.kind == SessionKind::Chat) {
-            Some(panel) => h_flex()
-                .size_full()
-                .child(div().flex_1().min_w(sz(360.)).h_full().child(content))
-                .child(div().w(relative(0.52)).min_w(sz(380.)).h_full().flex_none().border_l_1().border_color(theme.border).child(panel))
-                .into_any_element(),
+        match self.side_panel(cx) {
+            Some((panel, usual, min)) => {
+                let share = tokens::appearance().side_share(usual);
+                let store = self.store.clone();
+                Panes::new(SharedString::from(format!("chat-side-{}", self.id)), theme.border, move |shares, _, cx| set_side_share(&store, shares.and_then(|s| s.last().copied()), cx))
+                .pane(1. - share, sz(360.), content)
+                .pane(share, sz(min), panel)
+                .into_any_element()
+            }
             None => content,
         }
     }

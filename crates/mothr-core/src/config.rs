@@ -399,6 +399,9 @@ pub struct Appearance {
     pub sidebar_side: Side,
     /// Where a chat's terminal sits.
     pub terminal_dock: Dock,
+    /// How much of a chat's width the panel beside it takes (git graph, changes, artifact), once
+    /// its edge was dragged. `None`: what each panel takes by itself.
+    pub side_panel: Option<f32>,
 }
 
 impl Default for Appearance {
@@ -409,11 +412,17 @@ impl Default for Appearance {
             tone: Tone::Graphite,
             sidebar_side: Side::Left,
             terminal_dock: Dock::Bottom,
+            side_panel: None,
         }
     }
 }
 
 impl Appearance {
+    /// The part of a chat's width the panel beside it takes; `usual` until it was dragged.
+    pub fn side_share(&self, usual: f32) -> f32 {
+        self.side_panel.filter(|s| s.is_finite()).unwrap_or(usual).clamp(0.1, 0.9)
+    }
+
     /// The accent as 0xRRGGBB for a dark or light background.
     pub fn accent_hex(&self, dark: bool) -> u32 {
         match self.accent {
@@ -458,8 +467,16 @@ pub struct Settings {
     pub usage_poll_secs: u64,
     /// Warn in the UI when any window crosses this fraction.
     pub warn_threshold: f32,
-    /// Notify (toast) when a background session needs input.
-    pub notify_needs_input: bool,
+    /// What this desktop notifies about, and how. Phones and browsers keep their own.
+    pub notifications: crate::NotifyPrefs,
+    /// Phones and browsers neither notify nor ring while the user is at this desktop.
+    pub others_wait: bool,
+    /// Without a key or the mouse in Mothr for this long, the user isn't there.
+    pub away_after_secs: u32,
+    /// The one switch older versions had for chats that need input; [`Self::parse`] moves it to
+    /// `notifications`.
+    #[serde(skip_serializing)]
+    pub notify_needs_input: Option<bool>,
     /// Show the agent's reasoning ("Thought · N words") in chats.
     pub show_thinking: bool,
     /// Compact folds each run of finished tool calls into one line; Full shows every call.
@@ -510,6 +527,8 @@ pub struct Settings {
     pub screen: crate::screen::ScreenSettings,
     /// What the git graph shows, and how.
     pub git_graph: GitGraphSettings,
+    /// Public links to files chats made.
+    pub sharing: crate::share::SharingSettings,
 }
 
 impl Default for Settings {
@@ -538,7 +557,10 @@ impl Default for Settings {
             remote: RemoteSettings::default(),
             usage_poll_secs: 120,
             warn_threshold: 0.8,
-            notify_needs_input: true,
+            notifications: crate::NotifyPrefs::default(),
+            others_wait: true,
+            away_after_secs: 120,
+            notify_needs_input: None,
             show_thinking: true,
             chat_detail: crate::steps::ChatDetail::Compact,
             ui_scale: 1.15,
@@ -559,6 +581,7 @@ impl Default for Settings {
             computers: vec![],
             screen: Default::default(),
             git_graph: GitGraphSettings::default(),
+            sharing: Default::default(),
         }
     }
 }
@@ -728,7 +751,7 @@ impl Settings {
             Err(e) => return (Settings::default(), vec![format!("the whole file ({})", e.message())]),
         };
         let whole = toml::Value::Table(table.clone()).try_into::<Settings>();
-        let (settings, table, mut dropped) = match whole {
+        let (mut settings, table, mut dropped) = match whole {
             Ok(settings) => (settings, table, vec![]),
             Err(_) => {
                 // One key at a time: the ones that parse stay.
@@ -746,7 +769,15 @@ impl Settings {
             }
         };
         dropped.extend(skipped_entries(&table, &settings));
+        settings.take_over_old_keys();
         (settings, dropped)
+    }
+
+    fn take_over_old_keys(&mut self) {
+        if self.notify_needs_input.take() == Some(false) && self.notifications.chosen.is_empty() {
+            self.notifications.switch(crate::NotifyKind::Question, false);
+            self.notifications.switch(crate::NotifyKind::Permission, false);
+        }
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
@@ -798,7 +829,7 @@ fn keep_a_copy(path: &Path) -> Option<PathBuf> {
 
 /// A map that skips an entry whose key or value this version doesn't know (a typo, or an agent or
 /// mode from another version) instead of refusing the whole file.
-fn lenient_map<'de, D, K, V>(deserializer: D) -> Result<BTreeMap<K, V>, D::Error>
+pub(crate) fn lenient_map<'de, D, K, V>(deserializer: D) -> Result<BTreeMap<K, V>, D::Error>
 where
     D: serde::Deserializer<'de>,
     K: Deserialize<'de> + Ord,
@@ -850,6 +881,7 @@ fn skipped_entries(table: &toml::Table, settings: &Settings) -> Vec<String> {
         ("last_models", known(&settings.last_models)),
         ("last_efforts", known(&settings.last_efforts)),
         ("last_contexts", known(&settings.last_contexts)),
+        ("notifications", known(&settings.notifications.chosen)),
     ];
     let mut skipped = vec![];
     for (name, known) in maps {
@@ -864,6 +896,24 @@ fn skipped_entries(table: &toml::Table, settings: &Settings) -> Vec<String> {
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// [`write_atomic`] for a file with secrets: only this user can read it.
+pub fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    use std::io::Write as _;
+    let tmp = path.with_extension("tmp");
+    // One left behind may be open to others.
+    let _ = std::fs::remove_file(&tmp);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options.open(&tmp)?.write_all(bytes)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -920,6 +970,20 @@ mod tests {
         assert_eq!(old.appearance, Appearance::default());
         assert_eq!(parse_hex_color("#87f"), Some(0x8877FF));
         assert_eq!(parse_hex_color("nope"), None);
+    }
+
+    #[test]
+    fn the_side_panel_keeps_the_width_it_was_dragged_to() {
+        let mut s = Settings::default();
+        assert_eq!(s.appearance.side_share(0.52), 0.52);
+        s.appearance.side_panel = Some(0.4);
+        let back: Settings = toml::from_str(&toml::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.appearance.side_share(0.52), 0.4);
+        // A hand-edited file can't push either side off the screen.
+        for (set, want) in [(7., 0.9), (-1., 0.1), (f32::NAN, 0.52)] {
+            s.appearance.side_panel = Some(set);
+            assert_eq!(s.appearance.side_share(0.52), want);
+        }
     }
 
     #[test]
@@ -1027,6 +1091,21 @@ mod tests {
         s.default_mode = PermissionMode::Plan;
         assert_eq!(s.new_chat_mode(AgentKind::ClaudeCode), PermissionMode::Plan);
         assert_eq!(s.new_chat_modes()[&AgentKind::Copilot], PermissionMode::Plan);
+    }
+
+    #[test]
+    fn the_old_notify_switch_moves_to_the_new_choices() {
+        use crate::{NotifyKind, NotifyPrefs, NotifyStyle};
+        let (on, dropped) = Settings::parse("notify_needs_input = true\n");
+        assert_eq!((on.notifications, dropped.len()), (NotifyPrefs::default(), 0));
+        let (off, _) = Settings::parse("notify_needs_input = false\n");
+        assert!(!off.notifications.any_on());
+        let text = toml::to_string_pretty(&off).unwrap();
+        assert!(!text.contains("notify_needs_input"));
+        assert_eq!(Settings::parse(&text).0.notifications, off.notifications);
+        let (new, dropped) = Settings::parse("[notifications]\nfinished = \"notify\"\nmoon_phase = \"ring\"\n");
+        assert_eq!(new.notifications.style(NotifyKind::Finished), NotifyStyle::Notify);
+        assert_eq!(dropped, ["notifications.moon_phase"]);
     }
 
     #[test]

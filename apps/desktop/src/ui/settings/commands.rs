@@ -79,6 +79,7 @@ impl SettingsView {
         Self::desktop(&store, &updater, out, cx);
         Self::agents(ws, &store, out, cx);
         Self::chats(&store, out, cx);
+        Self::notifications(ws, &store, out, cx);
         Self::repos(&store, view.as_ref(), out, cx);
         Self::remote_server(&store, view.as_ref(), &remote, out, cx);
         Self::screens(&store, out, cx);
@@ -344,12 +345,33 @@ impl SettingsView {
             .to_vec();
         out.choose("settings.chat-detail", "Chat Detail", choices, &s.chat_detail, move |d, _, cx| change(&st, cx, |s| s.chat_detail = d)).alias("Compact Chats").alias("Fold Tool Calls");
         out.toggle("settings.thinking", "Agent Reasoning in Chats", s.show_thinking, flip(store, |s, v| s.show_thinking = v)).alias("Show Thinking");
-        out.toggle("settings.notify", "Notifications When a Chat Needs You", s.notify_needs_input, flip(store, |s, v| s.notify_needs_input = v)).alias("Alerts");
         let st = store.clone();
         let steps = [0.7f32, 0.8, 0.9];
         let now = steps.into_iter().find(|t| (t - s.warn_threshold).abs() < 0.01).unwrap_or(s.warn_threshold);
         out.choose("settings.warn", "Warn at Limit Usage", steps.map(|t| (format!("{:.0}%", t * 100.), "of an agent's limit used".into(), t)).to_vec(), &now, move |t, _, cx| change(&st, cx, |s| s.warn_threshold = t))
             .alias("Usage Warning");
+    }
+
+    /// The desktop's own, as its theme is.
+    fn notifications(ws: &Entity<Workspace>, store: &Entity<Store>, out: &mut Commands, cx: &App) {
+        let chosen = store.read(cx).desktop.settings().notifications;
+        for kind in NotifyKind::ALL {
+            let st = store.clone();
+            out.toggle("", &format!("Notifications When {}", title_case(kind.label())), chosen.is_on(kind), move |on, _, cx| change_desktop(&st, cx, |s| s.notifications.switch(kind, on)))
+                .id(format!("settings.notify.{}", kind.id()))
+                .about(kind.detail())
+                .alias("Notifications")
+                .alias("Alerts");
+        }
+        let s = store.read(cx).desktop.settings();
+        let st = store.clone();
+        out.toggle("settings.notify.others-wait", "Muting Phones and Browsers While You Use Mothr Here", s.others_wait, move |on, _, cx| change_desktop(&st, cx, |s| s.others_wait = on)).alias("Notifications").alias("Do Not Disturb");
+        for (label, secs) in super::notifications::AWAY_AFTER.into_iter().filter(|(_, secs)| s.others_wait && *secs != s.away_after_secs) {
+            let st = store.clone();
+            out.add("Settings", format!("Unmute Phones and Browsers After {label}"), move |_, cx| change_desktop(&st, cx, |s| s.away_after_secs = secs)).id(format!("settings.notify.away.{secs}")).alias("Idle");
+        }
+        let alerts = ws.read(cx).alerts().clone();
+        out.add("Settings", "Send a Test Notification", move |_, cx| alerts.read(cx).try_out(cx)).id("settings.notify.try").icon("bell");
     }
 
     fn repos(store: &Entity<Store>, view: Option<&Entity<Self>>, out: &mut Commands, cx: &App) {
@@ -453,6 +475,27 @@ impl SettingsView {
         }
         let st = store.clone();
         out.add("Remote", "Regenerate the Pairing Token", move |_, cx| change(&st, cx, |s| s.remote.token = generate_token())).detail("Disconnects every paired device").alias("Disconnect All Devices");
+        let (st, now) = (store.clone(), s.sharing.via);
+        out.pick("Settings", "Public Links Go Through…", "What puts shared files on the internet", move |out, _, _| {
+            for via in ShareVia::ALL {
+                let st = st.clone();
+                out.add("", via.label(), move |_, cx| change(&st, cx, |s| s.sharing.via = via)).on(via == now);
+            }
+        })
+        .detail(now.label())
+        .about("share files tunnel funnel cloudflare");
+        let (st, now) = (store.clone(), s.sharing.expiry);
+        out.pick("Settings", "New Public Links Work for…", "How long, unless a link says otherwise", move |out, _, _| {
+            for expiry in ShareExpiry::ALL {
+                let st = st.clone();
+                out.add("", expiry.label(), move |_, cx| change(&st, cx, |s| s.sharing.expiry = expiry)).on(expiry == now);
+            }
+        })
+        .detail(now.label())
+        .about("share files expire end date");
+        if !store.read(cx).shares.list.is_empty() {
+            out.send(store, "Files", "Stop Sharing All Files", AppCommand::StopAllShares).id("files.stop-all").about("public links unpublish");
+        }
         out.toggle("settings.trust-tailnet", "Letting Your Devices on Tailscale In", s.remote.trust_tailnet, flip(store, |s, v| s.remote.trust_tailnet = v));
         out.toggle("settings.discoverable", "Showing This Computer on the Network", s.remote.discoverable, flip(store, |s, v| s.remote.discoverable = v)).alias("Nearby Discovery");
     }

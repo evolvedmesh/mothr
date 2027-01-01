@@ -108,7 +108,7 @@ impl Render for QuestionDock {
         let Some(q) = self.host.session(self.id, cx).and_then(pending).cloned() else { return div().into_any_element() };
         // Every question gets its own free-text answer.
         for i in 0..q.questions.len() {
-            self.other_inputs.entry((q.id.clone(), i)).or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder(OTHER_HINT)));
+            self.other_inputs.entry((q.id.clone(), i)).or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder(OTHER_HINT).autocorrect(true).autocapitalize(Autocapitalize::Sentences)));
         }
         let theme = cx.theme().clone();
         let pal = tokens::p(cx);
@@ -160,8 +160,8 @@ impl Render for QuestionDock {
                         v_flex()
                             .min_w_0()
                             .flex_1()
-                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(o.label.clone()))
-                            .when_some(o.description.clone(), |d, desc| d.child(div().text_xs().text_color(theme.muted_foreground).child(desc))),
+                            .child(div().text_size(tokens::plain()).font_weight(FontWeight::MEDIUM).child(o.label.clone()))
+                            .when_some(o.description.clone(), |d, desc| d.child(div().text_size(tokens::fine()).text_color(theme.muted_foreground).child(desc))),
                     ),
             );
         }
@@ -186,14 +186,14 @@ impl Render for QuestionDock {
                         .gap_2()
                         .items_center()
                         .child(icon("circle-question-mark").size(sz(15.)).text_color(theme.primary))
-                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.primary).child(qq.header.clone().unwrap_or_else(|| "Question".into())))
+                        .child(div().text_size(tokens::fine()).font_weight(FontWeight::SEMIBOLD).text_color(theme.primary).child(qq.header.clone().unwrap_or_else(|| "Question".into())))
                         .child(div().flex_1())
-                        .when(qq.multi_select, |d| d.child(div().text_xs().text_color(theme.muted_foreground).child("choose any")))
-                        .when_some(step_label, |d, l| d.child(div().text_xs().text_color(theme.muted_foreground).child(l))),
+                        .when(qq.multi_select, |d| d.child(div().text_size(tokens::fine()).text_color(theme.muted_foreground).child("choose any")))
+                        .when_some(step_label, |d, l| d.child(div().text_size(tokens::fine()).text_color(theme.muted_foreground).child(l))),
                 )
-                .child(div().w_full().min_w_0().text_sm().font_weight(FontWeight::SEMIBOLD).child(qq.question.clone()))
+                .child(div().w_full().min_w_0().text_size(tokens::plain()).font_weight(FontWeight::SEMIBOLD).child(qq.question.clone()))
                 .child(div().id("q-opts").w_full().max_h(relative(0.5)).when(tokens::touch(), |d| d.max_h(sz(320.))).overflow_y_scroll().child(opts))
-                .when_some(other, |d, input| d.child(div().w_full().min_w_0().child(Input::new(&input).map(|i| if tokens::touch() { i.large() } else { i.small() }))))
+                .when_some(other, |d, input| d.child(div().w_full().min_w_0().child(Input::new(&input).map(|i| if tokens::touch() { i.tappable() } else { i.small() }))))
                 .child(
                     h_flex()
                         .gap_2()

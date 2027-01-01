@@ -5,18 +5,21 @@ use super::kit::*;
 use super::tokens::{self, sz};
 use super::palette;
 use super::workspace::{Seat, Workspace};
+use crate::alerts::{Alerts, AlertsEvent};
 use crate::computers::{ComputerId, Computers, ComputersEvent, LOCAL, Status};
 use crate::hub_link::Linked;
 use crate::remote::RemoteController;
 use crate::update::Updater;
 use gpui_kit::component::{
-    Disableable as _, TitleBar,
+    Disableable as _, TitleBar, WindowExt as _,
     button::{Button, ButtonVariants as _},
-    h_flex, v_flex,
+    h_flex,
+    notification::Notification, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use mothr_client::local::HubClient;
+use mothr_core::{NoticeLevel, SessionId};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -28,6 +31,7 @@ pub struct Shell {
     desktop: Arc<HubClient>,
     updater: Entity<Updater>,
     workspaces: HashMap<ComputerId, Entity<Workspace>>,
+    alerts: Entity<Alerts>,
     /// The command palette, while it is open.
     palette: Option<palette::Open>,
     _subs: Vec<Subscription>,
@@ -39,7 +43,9 @@ impl Shell {
     pub fn new(rt: tokio::runtime::Handle, local: Linked, updater: Entity<Updater>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let desktop = local.hub.clone();
         let computers = cx.new(|cx| Computers::new(rt, desktop.clone(), cx));
+        let alerts = cx.new(|cx| Alerts::new(desktop.clone(), cx));
         let subs = vec![
+            cx.subscribe_in(&alerts, window, |this, _, ev: &AlertsEvent, window, cx| this.alerted(ev, window, cx)),
             cx.observe(&computers, |_, _, cx| cx.notify()),
             cx.subscribe_in(&computers, window, |this, _, ev: &ComputersEvent, window, cx| match ev {
                 ComputersEvent::JoinAsked(request) => super::remote::ask_join(this.computers.clone(), request.clone(), window, cx),
@@ -50,6 +56,7 @@ impl Shell {
                 }
                 ComputersEvent::Removed(id) => {
                     this.workspaces.remove(id);
+                    this.alerts.update(cx, |a, cx| a.forget(id, cx));
                     cx.notify();
                 }
                 ComputersEvent::Switched => {
@@ -61,7 +68,7 @@ impl Shell {
                 }
             }),
         ];
-        let mut this = Self { computers, desktop, updater, workspaces: HashMap::new(), palette: None, _subs: subs };
+        let mut this = Self { computers, desktop, updater, workspaces: HashMap::new(), alerts, palette: None, _subs: subs };
         palette::register(&cx.entity(), window, cx);
         this.add_workspace(LOCAL.into(), local, window, cx);
         this
@@ -71,15 +78,59 @@ impl Shell {
         let remote = RemoteController::new(linked.hub.clone());
         let (computers, desktop, updater) = (self.computers.clone(), self.desktop.clone(), self.updater.clone());
         let me = id.clone();
-        let ws = cx.new(|cx| Workspace::new(linked, Seat { desktop, computers, me }, remote, updater, window, cx));
+        let alerts = self.alerts.clone();
+        let ws = cx.new(|cx| Workspace::new(linked, Seat { desktop, computers, alerts, me }, remote, updater, window, cx));
         let store = ws.read(cx).store().clone();
-        self.computers.update(cx, |c, cx| c.watch(&id, store, cx));
+        self.computers.update(cx, |c, cx| c.watch(&id, store.clone(), cx));
+        self.alerts.update(cx, |a, cx| a.watch(id.clone(), store, cx));
         // A computer that reconnects (or is retried) has a fresh link: it replaces the old view.
         self.workspaces.insert(id.clone(), ws.clone());
         if self.computers.read(cx).active == id {
             ws.update(cx, |w, cx| w.focus_content(window, cx));
         }
         cx.notify();
+    }
+
+    fn alerted(&mut self, ev: &AlertsEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match ev {
+            AlertsEvent::Open(chat) => {
+                cx.activate(true);
+                window.activate_window();
+                if let Some((computer, id)) = chat {
+                    self.open_chat(computer, *id, window, cx);
+                }
+            }
+            AlertsEvent::Toast(computer, news) => {
+                let text = if news.context.is_empty() { news.title.clone() } else { format!("{}: {}", news.context, news.title) };
+                let toast = match news.kind.level() {
+                    NoticeLevel::Info => Notification::info(text),
+                    NoticeLevel::Warning => Notification::warning(text),
+                    NoticeLevel::Error => Notification::error(text),
+                };
+                let (me, news) = (cx.weak_entity(), news.clone());
+                let computer = computer.clone();
+                window.push_notification(
+                    toast.on_click(move |_, window, cx| {
+                        _ = me.update(cx, |this, cx| {
+                            this.alerts.read(cx).seen(&computer, &news, cx);
+                            match (news.chat, &news.url) {
+                                (Some(id), _) => this.open_chat(&computer, id, window, cx),
+                                (None, Some(url)) => cx.open_url(url),
+                                (None, None) => {}
+                            }
+                        });
+                    }),
+                    cx,
+                );
+            }
+            AlertsEvent::Failed(why) => window.push_notification(Notification::error(why.clone()), cx),
+        }
+    }
+
+    fn open_chat(&mut self, computer: &str, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ws) = self.workspaces.get(computer).cloned() else { return };
+        self.computers.update(cx, |c, cx| c.select(computer, cx));
+        ws.update(cx, |w, cx| w.go_to_chat(id, false, window, cx));
     }
 
     /// What shows for a computer that isn't connected.
@@ -142,6 +193,15 @@ impl Render for Shell {
             Some(ws) => ws.clone().into_any_element(),
             None => self.render_gate(&active, cx),
         };
-        div().size_full().relative().child(content).children(self.palette.as_ref().map(palette::Open::element))
+        // Anything the user does here says that they are here.
+        let used = cx.listener(|this: &mut Self, _: &MouseMoveEvent, _, cx| this.alerts.update(cx, |a, cx| a.used(cx)));
+        div()
+            .size_full()
+            .relative()
+            .on_mouse_move(used)
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.alerts.update(cx, |a, cx| a.used(cx))))
+            .on_scroll(cx.listener(|this, _, _, cx| this.alerts.update(cx, |a, cx| a.used(cx))))
+            .capture_key_down(cx.listener(|this, _, _, cx| this.alerts.update(cx, |a, cx| a.used(cx))))
+            .child(content).children(self.palette.as_ref().map(palette::Open::element))
     }
 }

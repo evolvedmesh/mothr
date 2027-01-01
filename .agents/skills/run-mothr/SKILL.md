@@ -38,6 +38,7 @@ Jump straight to what you changed instead of clicking there:
 | `MOTHR_DEV_PROMPT="<agent_id>\|<mode>\|<model>\|<chat\|design\|worktree>\|<prompt>"` | start a real chat in the current directory (`worktree`: in a git worktree of it) |
 | `MOTHR_OPEN=newchat` | the new-chat box with the current directory as its repo |
 | `MOTHR_PREFILL=<text>` | type into the open chat's composer |
+| `MOTHR_DEV_AWAY=1`, `MOTHR_DEV_NEWS=open` | notify as if the user were in another app; the list of notifications open |
 | `MOTHR_DEV_REVIEW=accept\|reject`, `MOTHR_DIFF_MODE=split`, `MOTHR_DEV_CHANGES=all` | drive the Changes panel |
 | `MOTHR_DESIGN_PAGE=…`, `MOTHR_DESIGN_EXPORT=menu\|html\|storybook`, `MOTHR_EXPORT_DIR=<dir>` | Design mode |
 | `MOTHR_TRACE=<file>` | append every agent protocol line (Claude Code and ACP) to a file |
@@ -63,7 +64,8 @@ MOTHR_HOME=$(mktemp -d) MOTHR_DEMO_TOKEN=devtoken-devtoken-devtoken MOTHR_DEMO_P
 
 With `MOTHR_HOME` set, the "Wire up remote control" chat's picture is written there and served
 (without it the chat shows only the image's name). That chat also reports an unlisted model id
-with reasoning levels on the "default" entry, like Claude Code does.
+with reasoning levels on the "default" entry, like Claude Code does. `MOTHR_DEMO_LONG=80` adds a
+chat of 80 turns ("Move the hub to a background process"), to try scrolling and paging on.
 
 If the phone app is already installed from a release, `adb install -r` refuses the debug build
 (`INSTALL_FAILED_VERSION_DOWNGRADE`); add `-d`.

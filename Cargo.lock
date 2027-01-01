@@ -5058,7 +5058,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-agents"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5077,7 +5077,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-app"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5107,14 +5107,16 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "zbus 6.3.0",
 ]
 
 [[package]]
 name = "mothr-artifacts"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "chrono",
  "flate2",
  "mothr-core",
  "pulldown-cmark",
@@ -5126,7 +5128,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-client"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5155,7 +5157,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5174,7 +5176,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-design"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5187,7 +5189,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-emoji"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "gpui-pre",
@@ -5198,7 +5200,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-git"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5215,7 +5217,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-github"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "chrono",
  "mothr-core",
@@ -5229,11 +5231,13 @@ dependencies = [
 
 [[package]]
 name = "mothr-hub"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "mothr-agents",
+ "mothr-artifacts",
  "mothr-core",
  "mothr-design",
  "mothr-git",
@@ -5243,15 +5247,18 @@ dependencies = [
  "mothr-terminal",
  "mothr-usage",
  "parking_lot",
+ "pbkdf2",
+ "rand 0.9.5",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tracing",
 ]
 
 [[package]]
 name = "mothr-hubd"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5280,10 +5287,11 @@ dependencies = [
 
 [[package]]
 name = "mothr-mobile"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "android_logger",
  "anyhow",
+ "chrono",
  "futures",
  "gpui-kit",
  "gpui-pre-mobile",
@@ -5307,7 +5315,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-pocket"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5326,7 +5334,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-projects"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5343,7 +5351,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-remote"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -5361,6 +5369,7 @@ dependencies = [
  "qrcode",
  "rand 0.9.5",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "tokio",
@@ -5371,7 +5380,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-screen"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -5412,7 +5421,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-skills"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5430,7 +5439,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-terminal"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -5444,7 +5453,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-ui"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "async-channel",
  "chrono",
@@ -5459,7 +5468,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-update"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -5477,7 +5486,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-usage"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5494,14 +5503,16 @@ dependencies = [
 
 [[package]]
 name = "mothr-web"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "futures",
  "gpui-kit",
  "gpui-pre-platform",
  "gpui-pre-web",
  "js-sys",
+ "mothr-core",
  "mothr-pocket",
+ "serde_json",
  "tracing",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -5510,7 +5521,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-webview"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "tao",
  "wry",
@@ -9224,6 +9235,7 @@ dependencies = [
  "signal-hook-registry",
  "socket2 0.6.5",
  "tokio-macros",
+ "tracing",
  "windows-sys 0.61.2",
 ]
 
@@ -11770,6 +11782,8 @@ dependencies = [
  "serde",
  "serde_repr",
  "socket2 0.6.5",
+ "tokio",
+ "tracing",
  "uds_windows",
  "uuid",
  "windows-sys 0.61.2",
@@ -12080,6 +12094,7 @@ dependencies = [
  "futures-io",
  "rustix 1.1.6",
  "socket2 0.6.5",
+ "tracing",
  "windows-sys 0.61.2",
 ]
 

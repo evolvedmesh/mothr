@@ -16,17 +16,21 @@ import android.window.OnBackInvokedDispatcher
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 import dev.gpui.mobile.GpuiInputActivity
 import dev.mothr.bridge.back
 import dev.mothr.bridge.openChat
 import dev.mothr.bridge.openLink
 import dev.mothr.bridge.resumed
+import dev.mothr.bridge.seen
 import dev.mothr.bridge.setFontScale
 import dev.mothr.bridge.setInsets
 import dev.mothr.mobile.shell.EXTRA_CHAT
 import dev.mothr.mobile.shell.EXTRA_COMPUTER
+import dev.mothr.mobile.shell.EXTRA_KEY
 import dev.mothr.mobile.shell.Screen
+import kotlin.concurrent.thread
 
 /**
  * The surface Mothr is drawn on, edge to edge. GPUI outlives this activity: a new one after the
@@ -57,16 +61,45 @@ class MainActivity : GpuiInputActivity(), Screen.BackListener {
         setContentView(surface)
 
         ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-            val d = resources.displayMetrics.density
-            setInsets(bars.top / d, bars.right / d, bars.bottom / d, bars.left / d, keyboard / d)
-            if (keyboardWanted && keyboard == 0) checkKeyboardSoon(KEYBOARD_SETTLE_MS)
+            // The system reports where the keyboard ends up before it moves there.
+            if (!keyboardMoving) laidOut(insets)
+            if (keyboardWanted && insets.getInsets(WindowInsetsCompat.Type.ime()).bottom == 0) checkKeyboardSoon(KEYBOARD_SETTLE_MS)
             ViewCompat.onApplyWindowInsets(view, insets)
         }
+        ViewCompat.setWindowInsetsAnimationCallback(window.decorView, KeyboardMotion())
         backInsideChanged()
         setFontScale(resources.configuration.fontScale)
         if (savedInstanceState == null) handle(intent)
+    }
+
+    /** What the system covers, now. */
+    private fun laidOut(insets: WindowInsetsCompat) {
+        val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+        val d = resources.displayMetrics.density
+        setInsets(bars.top / d, bars.right / d, bars.bottom / d, bars.left / d, keyboard / d)
+    }
+
+    private var keyboardMoving = false
+
+    /** Has the screen move along with the keyboard, frame by frame. */
+    private inner class KeyboardMotion : WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+        private fun ofKeyboard(animation: WindowInsetsAnimationCompat) = animation.typeMask and WindowInsetsCompat.Type.ime() != 0
+
+        override fun onPrepare(animation: WindowInsetsAnimationCompat) {
+            if (ofKeyboard(animation)) keyboardMoving = true
+        }
+
+        override fun onProgress(insets: WindowInsetsCompat, running: MutableList<WindowInsetsAnimationCompat>): WindowInsetsCompat {
+            if (keyboardMoving) laidOut(insets)
+            return insets
+        }
+
+        override fun onEnd(animation: WindowInsetsAnimationCompat) {
+            if (!ofKeyboard(animation)) return
+            keyboardMoving = false
+            ViewCompat.getRootWindowInsets(window.decorView)?.let(::laidOut)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -80,7 +113,9 @@ class MainActivity : GpuiInputActivity(), Screen.BackListener {
         // Reopened from the recent apps: the intent is the one that first started it.
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         val chat = intent.getStringExtra(EXTRA_CHAT)
-        if (chat != null) openChat(intent.getStringExtra(EXTRA_COMPUTER).orEmpty(), chat)
+        val computer = intent.getStringExtra(EXTRA_COMPUTER).orEmpty()
+        if (chat != null) openChat(computer, chat)
+        intent.getStringExtra(EXTRA_KEY)?.let { key -> thread { seen(key, computer) } }
         val uri = intent.data?.takeIf { it.isHierarchical }
         uri?.getQueryParameter("link")?.let { openLink(it) }
     }
@@ -173,8 +208,8 @@ class MainActivity : GpuiInputActivity(), Screen.BackListener {
     private var keyboardWanted = false
     private val keyboardCheck = Handler(Looper.getMainLooper())
 
-    override fun gpuiShowKeyboard(keyboardType: Int, session: Long) {
-        super.gpuiShowKeyboard(keyboardType, session)
+    override fun gpuiShowInput(session: Long, text: String, start: Int, end: Int, inputType: Int, imeOptions: Int, raw: Boolean) {
+        super.gpuiShowInput(session, text, start, end, inputType, imeOptions, raw)
         runOnUiThread {
             keyboardWanted = true
             // Asking can come to nothing (just after a resume, say). Then no insets change either.

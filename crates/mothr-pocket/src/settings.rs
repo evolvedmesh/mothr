@@ -1,16 +1,17 @@
 //! How the app looks and behaves on this device. The computer's own settings stay on the computer.
 
 use crate::hub::{Computers, Hub};
+use crate::notifications;
 use crate::platform::{Kind, platform};
 use crate::prefs;
 use crate::shell::{self, Route};
 use crate::ui::*;
 use crate::updates;
-use gpui_kit::component::{h_flex, switch::Switch, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use mothr_core::ThemePreference;
 use mothr_ui::kit::*;
-use mothr_ui::tokens::{self, Palette, sz};
+use mothr_ui::tokens::{self, sz};
 
 /// The text sizes to choose from.
 const SIZES: [(&str, f32); 4] = [("Small", 0.9), ("Normal", 1.0), ("Large", 1.12), ("Larger", 1.25)];
@@ -26,18 +27,6 @@ impl SettingsPage {
         let subs = vec![cx.observe(&computers, |_, _, cx| cx.notify()), cx.observe(&updates::updates(cx), |_, _, cx| cx.notify())];
         Self { hub, computers, _subs: subs }
     }
-}
-
-/// A row with a switch; the whole row takes the tap.
-fn toggle(id: &'static str, icon_name: &'static str, title: &'static str, sub: &'static str, on: bool, pal: &Palette, set: impl Fn(bool, &mut Window, &mut App) + 'static) -> AnyElement {
-    row(id, Some(icon_name), title, Some(sub.into()), pal)
-        .cursor_pointer()
-        .on_click(move |_, window, cx| {
-            set(!on, window, cx);
-            window.refresh();
-        })
-        .child(Switch::new(SharedString::from(format!("{id}-switch"))).checked(on))
-        .into_any_element()
 }
 
 impl Render for SettingsPage {
@@ -87,21 +76,12 @@ impl Render for SettingsPage {
             ],
             &pal,
         ));
-        if kind.is_phone() {
-            let allowed = device.notifications_allowed();
-            let sub = if kind == Kind::Ios { "iOS lets the app check in now and then" } else { "Stay connected, and tell you when a chat needs you" };
-            let mut rows = vec![toggle("background", "bell", "Run in background", sub, p.run_in_background, &pal, |on, _, cx| {
-                prefs::update(cx, |p| p.run_in_background = on);
-                platform(cx).stay_connected(on);
-                if on && !platform(cx).notifications_allowed() {
-                    platform(cx).ask_notifications();
-                }
-            })];
-            if p.run_in_background && !allowed {
-                rows.push(link_row("notifications", Some("bell-off"), "Notifications are off", Some("Allow them to hear when a chat needs you".into()), &pal, |_, _, cx| platform(cx).ask_notifications()).into_any_element());
-            }
-            body = body.child(group(Some("Notifications"), rows, &pal));
-        }
+        let (icon_name, sub) = notifications::summary(cx);
+        body = body.child(group(
+            Some("Notifications"),
+            vec![link_row("notifications", Some(icon_name), "Notifications", Some(sub), &pal, |_, window, cx| shell::open(Route::Notifications, window, cx)).into_any_element()],
+            &pal,
+        ));
         if kind == Kind::Android {
             body = body.child(group(
                 Some("App"),

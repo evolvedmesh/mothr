@@ -1,7 +1,8 @@
 //! What the app saves on the phone, as far as the background work reads it. `mothr-pocket` writes
 //! it (`Platform::save`) and owns the rest of the format.
 
-use crate::bridge::shell;
+use crate::bridge::{Ring, shell};
+use mothr_core::NotifyPrefs;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -13,6 +14,10 @@ const BACKGROUND: &str = "background";
 #[serde(default)]
 pub struct Saved {
     pub computers: Vec<Computer>,
+    pub notifications: NotifyPrefs,
+    /// Seconds before a request rings.
+    pub ring_after: u32,
+    pub ring_on_silent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -42,6 +47,14 @@ impl Computer {
 }
 
 impl Saved {
+    pub const fn new() -> Self {
+        Self { computers: Vec::new(), notifications: NotifyPrefs::new(), ring_after: 0, ring_on_silent: false }
+    }
+
+    pub fn ring(&self) -> Ring {
+        Ring { after_secs: self.ring_after, on_silent: self.ring_on_silent }
+    }
+
     pub fn link_of(&self, id: &str) -> Option<String> {
         self.computers.iter().find(|c| c.id() == id).map(|c| c.link.clone())
     }
@@ -157,6 +170,14 @@ mod tests {
     fn a_single_link_from_before_carries_over() {
         let state = from_compose(&HashMap::from([("pairing_link".to_string(), "http://h:1/?token=t".to_string())]));
         assert_eq!(parse(&state.to_string()).computers[0].name(), "h:1");
+    }
+
+    #[test]
+    fn a_choice_this_version_does_not_know_keeps_the_rest() {
+        let saved = parse(r#"{"computers":[{"link":"http://a:1/?token=x"}],"notifications":{"finished":"notify","tea_ready":"ring","question":"sing"},"ring_after":30}"#);
+        assert_eq!((saved.computers.len(), saved.ring().after_secs), (1, 30));
+        assert!(saved.notifications.is_on(mothr_core::NotifyKind::Finished));
+        assert!(saved.notifications.is_on(mothr_core::NotifyKind::Question));
     }
 
     #[test]

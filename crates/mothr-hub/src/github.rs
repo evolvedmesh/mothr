@@ -79,6 +79,7 @@ impl Hub {
             if self.settings.read().github_actions {
                 self.github_tick().await;
                 self.pr_tick().await;
+                self.inbox_tick().await;
             }
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(10)) => {}
@@ -258,7 +259,7 @@ impl Hub {
         }
     }
 
-    /// A toast, and a note in every running chat working in the repo.
+    /// A toast, an alert, and a note in every running chat working in the repo.
     fn notify_run_finished(&self, f: &Finished, paths: &[PathBuf]) {
         let (level, text) = summary(f);
         let chats: Vec<SessionId> = {
@@ -270,6 +271,8 @@ impl Hub {
                 .map(|s| s.meta.id)
                 .collect()
         };
+        let about = alerts::chat_on(self.state.read().sessions.iter().map(|s| &s.meta), paths, &f.run.branch);
+        self.alert(alerts::run_alert(&f.repo, &f.run, about));
         for id in &chats {
             self.on_session_event(*id, SessionEvent::Upsert { entry: Entry::Notice { id: new_entry_id(), level, text: text.clone() } });
         }

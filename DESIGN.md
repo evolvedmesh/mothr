@@ -75,8 +75,17 @@ The user can recolor and rearrange Mothr (Settings → Appearance; on the phone,
 The presets live in `mothr_core::{Accent, Tone}` and the phone and web apps use them too.
 
 The phone and the browser draw with the same components (`crates/mothr-ui`). On a touch screen
-what you tap is at least 38 px high, menus and segments grow with it, and there is no hover: an
-action shown on hover on the desktop is in a menu or on a long press.
+what you tap is at least 40 px high, menus and segments grow with it, and there is no hover: an
+action shown on hover on the desktop is in a menu, on a long press, or under a message once it is
+tapped. There it also:
+
+- starts from a scale of 1.18, so chat text and the text being typed are about 17 pt, both
+  `READ`. Reading text has a leading of 1.5, for the shorter lines, and what is `XS` on the
+  desktop is `SM` (`tokens::note`, `fine`, `plain` and `leading` pick by device);
+- rounds the message box (24) and makes its button a circle; chips are fills without an outline;
+- moves screens like the phone does (`mothr-pocket/src/motion.rs`): a page slides over the one
+  before it in 320 ms and off it in 240, a sheet rises and can be pulled down, tabs ease in. All
+  of it is off when the system asks for less motion.
 
 ## Typography
 
@@ -118,8 +127,11 @@ window's rem size, so text, buttons, menus and spacing grow together.
 - **Layout**:
   - the sidebar is 272 px
   - the reading column is capped at 780 px
-  - the Changes panel takes 52% of a chat's width
-  - the Design viewer has a 228 px page list and a 420 px chat; a narrow window drops the list
+  - the Changes panel takes 52% of a chat's width until its edge is dragged; one width for every
+    panel beside a chat
+  - the hairline between two chats, or a chat and its panel, drags: it turns into a 2 px accent
+    line under the pointer
+  - the Design viewer has a 228 px page list and a 420 px chat (its edge drags); a narrow window drops the list
     while the chat is open
 
 ## Components
@@ -132,10 +144,13 @@ window's rem size, so text, buttons, menus and spacing grow together.
 | Chat header | Agent tile; title over the agent, folder and extra repos; the status pill; then one hairline island of equal quiet buttons: file changes (+/- lines), terminal, Remote Control where the agent has it, and the chat menu. Model and usage controls are not here: they belong to the composer. |
 | Sidebar tab | The row of the page on screen, chat or page alike, is a piece of that page reaching into the sidebar: filled with `bg`, outlined with `border_strong`, 12 px round at its end and flaring 10 px into the line between sidebar and page, which it opens. No accent bar, no tint. There is one for the whole sidebar: it glides to the next row, stretching on the way, comes out of the page when a row is chosen and goes back in when none is. Under the pointer a quiet `surface_hover` fill follows from row to row. |
 | Session row | The agent's bare logo wearing the chat's state as a ring: a violet arc going round while it works, a breathing amber circle when it needs you, red after an error, dashed for a draft, none when it is ready; an ended chat's logo is dimmed. Beside it the title with its time at the right (a violet dot when unread), under it what it is doing, then the repo and a worktree's branch. An orchestrator carries a small running/total pill; its subagents are not listed in the sidebar. |
+| Notifications | A bell beside New chat with a count on its corner, and a tinted pill (bell and count) at the end of a chat's row: violet, red when a run failed or something else went wrong. Each opens its list: requests first, then news, the newest first; unread has a violet dot, read fades. A line opens its page; where there is a chat too, two small buttons say which. |
 | Tool card | Collapsed: icon, action, target, outcome, and the +/- line count. Expanded: output or a highlighted diff. Subagent cards link to the subagent's chat. |
 | Folded steps | Compact chats only. A run of two or more finished tool calls (with the reasoning between them) as one quiet line: list icon, "Ran 3 commands · Edited 2 files", the +/- line count, a chevron. Opens to the cards under a hairline rule. Running, failed and subagent calls never fold. |
 | Permission card | Amber frame, the exact command or path, and the Allow / Always allow / Deny choices. When resolved it shrinks to a single line. |
 | Edit review card | A permission card for a file edit: amber frame, the diff, and Reject / Accept. Replaces the tool card while it waits. |
+| Files panel | Everything a chat made for the user, newest first: what it showed, then what it only wrote. A violet globe marks a file with a public link, amber once the file changed since. |
+| Share dialog | Says who can see the file before there is a link, and what the link depends on once there is one. The link shows only when it can be opened. |
 | Changes panel | Every edit in a chat, waiting ones first, with a state per file. Rejected and failed edits start collapsed. The footer says what the permission mode means for edits. |
 | Design card | A design introduced by its own tokens: its surface, type, a real component, palette and first screen. |
 | Design viewer | Storybook layout: page list, a page per foundation, component and screen, Export at the top right, chat on demand. |

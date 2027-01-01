@@ -18,11 +18,15 @@ use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc};
 
 mod accounts;
+mod alerts;
+mod desk;
 mod github;
 mod pr;
+mod shares;
 mod skills;
 
 pub use mothr_skills::{POPULAR as POPULAR_SKILLS, SkillCatalog};
+pub use shares::ShareDemand;
 
 /// The longest draft the hub keeps.
 const MAX_DRAFT_BYTES: usize = 1 << 20;
@@ -60,6 +64,8 @@ struct State {
     skills_installing: Vec<SkillSource>,
     github: github::GithubState,
     pr: pr::PrWatch,
+    alerts: alerts::AlertState,
+    desks: desk::Desks,
     /// Unsent new chats, most recently edited first (one file each in `drafts/`).
     drafts: Vec<Draft>,
 }
@@ -118,8 +124,11 @@ pub struct Hub {
     terminals_dirty: Arc<(parking_lot::Mutex<HashSet<TerminalId>>, tokio::sync::Notify)>,
     /// Wakes the GitHub poller early.
     github_wake: tokio::sync::Notify,
+    desk_wake: tokio::sync::Notify,
     /// Things to tell whoever connects first: what went wrong before anyone was there to see it.
     notices: parking_lot::Mutex<Vec<(NoticeLevel, String)>>,
+    /// Files with a public link.
+    shares: shares::ShareStore,
 }
 
 impl Hub {
@@ -146,14 +155,18 @@ impl Hub {
             terminals,
             terminals_dirty,
             github_wake: tokio::sync::Notify::new(),
+            desk_wake: tokio::sync::Notify::new(),
             notices: Default::default(),
+            shares: Default::default(),
         });
         hub.load_sessions();
         hub.load_models();
         hub.load_commands();
         hub.load_accounts();
         hub.load_usage();
+        hub.load_alerts();
         hub.load_workspaces();
+        hub.load_shares();
         hub.state.write().skills = hub.skills.load();
         hub.state.write().drafts = DraftStore::default().load_all();
         let h = hub.clone();
@@ -166,6 +179,8 @@ impl Hub {
         rt.spawn(async move { h.terminal_loop().await });
         let h = hub.clone();
         rt.spawn(async move { h.github_loop().await });
+        let h = hub.clone();
+        rt.spawn(async move { h.desk_loop().await });
         hub.rescan_agents();
         let h = hub.clone();
         rt.spawn(async move { h.agents_loop().await });
@@ -226,6 +241,10 @@ impl Hub {
         }
         if old.agents != new.agents {
             self.rescan_agents();
+        }
+        if old.sharing != new.sharing {
+            self.want_sharing(false);
+            self.broadcast_shares();
         }
         let modes = new.new_chat_modes();
         if modes != old.new_chat_modes() {
@@ -354,7 +373,7 @@ impl Hub {
     }
 
     fn merge_usage(&self, u: ProviderUsage) {
-        let merged = {
+        let (before, merged) = {
             let mut st = self.state.write();
             // A last word from an account that was just removed.
             if u.account.is_some() && find_account(&st.accounts.list, u.provider.agent(), u.account.as_deref()).is_none() {
@@ -364,9 +383,11 @@ impl Hub {
                 .usage
                 .entry((u.provider, u.account.clone()))
                 .or_insert_with(|| ProviderUsage { account: u.account.clone(), ..ProviderUsage::new(u.provider, u.source.clone()) });
+            let before = entry.clone();
             entry.merge(u);
-            entry.clone()
+            (before, entry.clone())
         };
+        self.limits_moved(&before, &merged);
         self.broadcast(HubEvent::Usage { usage: merged });
     }
 
@@ -717,6 +738,7 @@ impl Hub {
         loop {
             tokio::time::sleep(Duration::from_millis(1500)).await;
             self.flush(&dir);
+            self.tend_shares();
         }
     }
 
@@ -784,6 +806,7 @@ impl Hub {
             st.dirty.extend(all);
         }
         self.flush(&sessions_dir());
+        self.tend_shares();
         self.terminals.close_all();
     }
 
@@ -859,21 +882,20 @@ impl Hub {
             }
         }
         let Some(s) = st.session_mut(id) else { return };
-        if matches!(event, SessionEvent::Upsert { entry: Entry::TurnEnd { .. } }) {
-            s.meta.unread = true;
-        }
+        let now_unread = matches!(event, SessionEvent::Upsert { entry: Entry::TurnEnd { .. } }) && !std::mem::replace(&mut s.meta.unread, true);
         let needs_input_now = s.meta.status == SessionStatus::NeedsInput && before != SessionStatus::NeedsInput;
         // Turn finished: send the next queued message.
         let mut next: Option<QueuedPrompt> = None;
         if matches!(event, SessionEvent::Status { status: SessionStatus::Idle }) && !s.meta.queue.is_empty() {
             next = Some(s.meta.queue.remove(0));
         }
-        let meta_after = next.as_ref().map(|_| s.meta.clone());
+        let meta_after = (next.is_some() || now_unread).then(|| s.meta.clone());
         let rewound = match &event {
             SessionEvent::FilesRewound { ok, detail } => Some((*ok, detail.clone())),
             _ => None,
         };
         let title = s.meta.title.clone();
+        let needs = if needs_input_now { s.attention().into_iter().map(|a| a.kind).collect() } else { vec![] };
         // The first message of a chat gets a generated title, until the agent gives its own.
         let titling = match &event {
             SessionEvent::Upsert { entry: Entry::User { text, .. } }
@@ -910,7 +932,9 @@ impl Hub {
         if let Some(text) = titling {
             self.generate_title(id, text);
         }
-        if needs_input_now && self.settings.read().notify_needs_input {
+        // The request can come after the status.
+        let notify = |p: &NotifyPrefs| if needs.is_empty() { p.is_on(NotifyKind::Question) || p.is_on(NotifyKind::Permission) } else { needs.iter().any(|k| p.is_on(*k)) };
+        if needs_input_now && notify(&self.settings.read().notifications) {
             self.broadcast(HubEvent::Toast { level: NoticeLevel::Info, text: format!("“{title}” needs your input") });
         }
     }
@@ -1656,6 +1680,9 @@ impl Hub {
             pull_requests: st.pr.snapshot(),
             drafts: st.drafts.clone(),
             new_chat_modes: self.settings.read().new_chat_modes(),
+            shares: self.shares(),
+            alerts: st.alerts.recent.clone(),
+            desk: st.desks.now,
         }
     }
 }
@@ -1680,6 +1707,15 @@ impl HubApi for Hub {
 
     fn session(&self, id: SessionId) -> Option<SessionState> {
         self.state.read().session(id).cloned()
+    }
+
+    fn news(&self) -> Vec<News> {
+        let st = self.state.read();
+        st.sessions.iter().flat_map(|s| s.attention()).map(|a| (&a).into()).chain(st.alerts.recent.iter().filter(|a| !a.seen).map(Into::into)).collect()
+    }
+
+    fn desk(&self) -> mothr_core::Desk {
+        self.state.read().desks.now
     }
 
     fn session_in_step(&self, id: SessionId, rx: &mut broadcast::Receiver<HubEvent>) -> (Option<Vec<HubEvent>>, Option<SessionState>) {
@@ -1837,6 +1873,7 @@ impl HubApi for Hub {
                     let mut st = self.state.write();
                     st.subagents.retain(|_, v| *v != id);
                     st.pr.forget(id);
+                    st.alerts.forget(id);
                     st.sessions.retain(|s| s.meta.id != id);
                     st.dirty.remove(&id);
                     st.drivers.remove(&id)
@@ -1844,6 +1881,7 @@ impl HubApi for Hub {
                 if let Some(tx) = tx {
                     let _ = tx.send(SessionCommand::Shutdown);
                 }
+                self.end_shares(|s| s.session == id);
                 let _ = std::fs::remove_file(sessions_dir().join(format!("{id}.json")));
                 if self.terminals.close(id) {
                     self.broadcast(HubEvent::TerminalClosed { id });
@@ -1913,13 +1951,37 @@ impl HubApi for Hub {
             }
             AppCommand::RescanSkills => self.reload_skills(),
             AppCommand::GithubRefresh { project } => self.github_refresh(project),
+            AppCommand::WatchGithubInbox => self.watch_inbox(),
+            AppCommand::SeeAlerts { ids } => self.see_alerts(&ids),
+            AppCommand::Desk { app, for_secs, idle_secs } => self.desk_says(app, for_secs, idle_secs),
             AppCommand::GithubSignIn => self.github_auth(mothr_github::AuthKind::SignIn)?,
             AppCommand::GithubGrantAccess => self.github_auth(mothr_github::AuthKind::GrantAccess)?,
             AppCommand::GithubCancelAuth => self.github_cancel_auth(),
             AppCommand::SaveDraft { draft } => self.save_draft(draft)?,
             AppCommand::DeleteDraft { id } => self.delete_draft(id)?,
+            AppCommand::ShareFile { id, entry, expiry, password, downloads } => self.share_file(id, entry, expiry, password, downloads)?,
+            AppCommand::ChangeShare { share, expiry, password, downloads } => self.change_share(&share, expiry, password, downloads)?,
+            AppCommand::StopShare { share } => {
+                self.end_shares(|s| s.id == share);
+            }
+            AppCommand::StopAllShares => {
+                self.end_shares(|_| true);
+            }
+            AppCommand::RetrySharing => self.want_sharing(true),
         }
         Ok(None)
+    }
+
+    fn chat_files(&self, id: SessionId) -> anyhow::Result<Vec<ChatFile>> {
+        let files = {
+            let st = self.state.read();
+            anyhow::ensure!(st.session(id).is_some(), "no such session");
+            // The chat's own first: the same file counts as its, not a subagent's.
+            let mut chats: Vec<&SessionState> = st.sessions.iter().filter(|s| s.meta.id == id || s.meta.parent == Some(id)).collect();
+            chats.sort_by_key(|s| s.meta.id != id);
+            chats.into_iter().flat_map(SessionState::files).collect()
+        };
+        Ok(look_at_files(files))
     }
 
     fn search_projects(&self, query: &str, limit: usize) -> Vec<ProjectHit> {

@@ -190,6 +190,11 @@ pub fn artifact_files_dir(session: SessionId) -> PathBuf {
     artifacts_dir().join(session.simple().to_string()).join("files")
 }
 
+/// Whether `path` is a file type that may be shown: a deliverable, not source, keys or settings.
+pub fn showable(path: &Path) -> bool {
+    SHOWABLE.contains(&extension(path).as_str())
+}
+
 /// Lowercase file extension, no dot.
 pub fn extension(path: &Path) -> String {
     path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
@@ -311,7 +316,7 @@ pub fn present(session: SessionId, cwd: &Path, req: &ArtifactRequest) -> anyhow:
     let path = std::fs::canonicalize(&path).unwrap_or(path);
     // Anything else (keys, dotfiles, source) could leak when shown to a paired phone or browser.
     anyhow::ensure!(
-        SHOWABLE.contains(&extension(&path).as_str()),
+        showable(&path),
         "{} isn't a document, slide deck, web page, picture or office file, so it can't be shown. Write it as Markdown (.md) or HTML first.",
         path.display()
     );
@@ -394,7 +399,7 @@ fn read_head(path: &Path) -> String {
 }
 
 /// The first `# Heading` in the head of a Markdown file.
-fn heading_title(head: &str) -> Option<String> {
+pub(crate) fn heading_title(head: &str) -> Option<String> {
     head.lines().find_map(|l| l.strip_prefix("# ")).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
 }
 

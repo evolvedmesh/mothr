@@ -10,7 +10,7 @@ use futures::channel::{mpsc, oneshot};
 use futures::future::{AbortHandle, abortable};
 use futures::{FutureExt, StreamExt, pin_mut, select_biased};
 use mothr_core::{
-    AgentKind, AppCommand, ArtifactFormat, DirListing, Draft, DraftId, FileContent, FileHit, GitChanges, GitFile, Hello, JoinAnswer, JoinAsk, PastChat, ProjectHit, SessionId, Settings, WorktreeStatus,
+    AgentKind, AppCommand, ArtifactFormat, ChatFile, DirListing, Draft, DraftId, FileContent, FileHit, GitChanges, GitFile, Hello, JoinAnswer, JoinAsk, PastChat, ProjectHit, SessionId, Settings, WorktreeStatus,
 };
 use parking_lot::Mutex;
 use reqwest::{Method, header};
@@ -475,6 +475,16 @@ impl Client {
             let changes: GitChanges = http.json(Method::GET, &format!("/api/sessions/{id}/changes"), &query, Body::None, SOON).await?;
             changes.files.into_iter().next().ok_or_else(|| ClientError::Rejected { reason: "That file has no changes any more".into() })
         })
+    }
+
+    /// Every file a chat and its subagents made for the user.
+    pub fn chat_files(&self, id: SessionId) -> Answer<Vec<ChatFile>> {
+        self.get(format!("/api/sessions/{id}/files"), vec![])
+    }
+
+    /// All of them in one zip.
+    pub fn chat_files_zip(&self, id: SessionId) -> Answer<Download> {
+        self.download(format!("/api/sessions/{id}/files.zip"), vec![], "files.zip")
     }
 
     /// What removing the chat's worktree would lose ([`WorktreeStatus::describe`]).

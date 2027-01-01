@@ -45,6 +45,26 @@ pub fn touch() -> bool {
     TOUCH.load(Ordering::Relaxed)
 }
 
+/// Small print (the component library's `text_xs`), which a phone at arm's length needs larger.
+pub fn fine() -> AbsoluteLength {
+    if touch() { sz(text::SM).into() } else { rems(0.75).into() }
+}
+
+/// Asides next to other text: a folder, a time, a state.
+pub fn note() -> AbsoluteLength {
+    sz(if touch() { text::SM } else { text::XS }).into()
+}
+
+/// Secondary text (the component library's `text_sm`), likewise.
+pub fn plain() -> AbsoluteLength {
+    if touch() { sz(text::BASE).into() } else { rems(0.875).into() }
+}
+
+/// The line height of reading text: a phone's short lines need less air to be followed.
+pub fn leading() -> DefiniteLength {
+    relative(if touch() { 1.5 } else { text::READ_LEADING })
+}
+
 /// Semantic colors for one appearance.
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {

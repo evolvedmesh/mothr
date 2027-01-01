@@ -151,7 +151,7 @@ pub fn apply_pick(host: &HostRef, id: SessionId, pick: Pick, window: &mut Window
 
 impl Composer {
     pub fn new(id: SessionId, host: HostRef, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, if tokens::touch() { 6 } else { 10 }).submit_on_enter(!tokens::touch()).placeholder("Reply…"));
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, if tokens::touch() { 6 } else { 10 }).submit_on_enter(!tokens::touch()).autocorrect(true).autocapitalize(Autocapitalize::Sentences).placeholder("Reply…"));
         let weak = cx.entity().downgrade();
         let subs = vec![
             cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
@@ -330,9 +330,17 @@ impl Composer {
 
     /// Adds `text` to the composer as a Markdown quote, to answer under it.
     pub fn quote(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_text(&menus::quote(text), "\n\n", window, cx);
+    }
+
+    /// Name a file of the chat in the message, after what is typed already.
+    pub fn mention(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_text(&format!("`{}` ", path.display()), " ", window, cx);
+    }
+
+    fn add_text(&mut self, text: &str, between: &str, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.input.read(cx).value().trim_end().to_string();
-        let quoted = menus::quote(text);
-        let value = if typed.is_empty() { quoted } else { format!("{typed}\n\n{quoted}") };
+        let value = if typed.is_empty() { text.to_string() } else { format!("{typed}{between}{text}") };
         self.input.update(cx, |i, cx| {
             i.set_value(value, window, cx);
             i.focus(window, cx);
@@ -464,6 +472,7 @@ impl Render for Composer {
         let working = matches!(s.meta.status, SessionStatus::Working | SessionStatus::NeedsInput | SessionStatus::Starting);
         let ended = matches!(s.meta.status, SessionStatus::Ended | SessionStatus::Error(_));
         let compact = self.compact;
+        let touch = tokens::touch();
         let context = context_gauge(&s.meta, compact, cx);
         let model_picker = model_picker(&self.host, &s, compact, cx);
         let weak = cx.entity().downgrade();
@@ -556,7 +565,7 @@ impl Render for Composer {
                         .id(ElementId::Name(format!("slash-{}", c.name).into()))
                         .gap_3()
                         .px(sz(10.))
-                        .py(sz(7.))
+                        .py(sz(if touch { 12. } else { 7. }))
                         .rounded(sz(tokens::radius::MD))
                         .items_center()
                         .cursor_pointer()
@@ -591,7 +600,7 @@ impl Render for Composer {
                         .gap_3()
                         .border_t_1()
                         .border_color(pal.border)
-                        .text_size(sz(tokens::text::XS))
+                        .text_size(tokens::fine())
                         .text_color(pal.text_faint)
                         .when(!tokens::touch(), |d| d.child("↑↓ choose").child("Tab or Enter to insert").child("Esc to close"))
                         .when(tokens::touch(), |d| d.child("Tap a command to insert it")),
@@ -601,10 +610,16 @@ impl Render for Composer {
         let card = div()
             .relative()
             .w_full()
-            .rounded(sz(tokens::radius::XL))
+            .rounded(sz(if touch { 24. } else { tokens::radius::XL }))
             .border_1()
-            .border_color(if editing { pal.warning.opacity(0.6) } else if focused { pal.text_faint } else { pal.border_strong })
-            .bg(pal.surface)
+            .border_color(match (editing, focused) {
+                (true, _) => pal.warning.opacity(0.6),
+                // The keyboard says that a phone's field has the focus.
+                _ if touch => pal.border_strong,
+                (_, true) => pal.text_faint,
+                _ => pal.border_strong,
+            })
+            .bg(if touch && pal.dark { pal.raised } else { pal.surface })
             .shadow(tokens::shadow_md(&pal))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.attach(paths.paths().to_vec(), cx);
@@ -704,7 +719,12 @@ impl Render for Composer {
                         )
                 })))
             })
-            .child(div().px(sz(16.)).pt(sz(12.)).pb_1().text_size(sz(tokens::text::READ)).child(Textarea::new(&self.input).appearance(false)))
+            .child(
+                div()
+                    .map(|d| if touch { d.px(sz(8.)).pt(sz(8.)) } else { d.px(sz(16.)).pt(sz(12.)).pb_1() })
+                    .text_size(sz(tokens::text::READ))
+                    .child(Textarea::new(&self.input).appearance(false).tappable()),
+            )
             .child(
                 h_flex()
                     .px(sz(8.))
@@ -723,7 +743,8 @@ impl Render for Composer {
                             .child(
                                 Button::new("attach")
                                     .ghost()
-                                    .icon(icon("paperclip"))
+                                    .tappable()
+                                    .icon(glyph(if touch { "plus" } else { "paperclip" }))
                                     .tooltip("Attach files or images (drop or paste them too)")
                                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Attach))),
                             )
@@ -733,7 +754,8 @@ impl Render for Composer {
                                     "chat-editor-in",
                                     Button::new("chat-editor")
                                         .ghost()
-                                        .icon(icon("maximize-2"))
+                                        .tappable()
+                                        .icon(glyph("maximize-2"))
                                         .when(!compact, |b| b.label("Editor"))
                                         .tooltip(format!("Write it in the full-screen Markdown editor  ({EDITOR_KEYS})"))
                                         .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::OpenEditor))),
@@ -755,7 +777,8 @@ impl Render for Composer {
                                             d.child(
                                                 Button::new("queue")
                                                     .ghost()
-                                                    .icon(icon("list-plus"))
+                                                    .tappable()
+                                                    .icon(glyph("list-plus"))
                                                     .when(!compact, |b| b.label("Queue"))
                                                     .tooltip("Send when the agent finishes this turn  (Ctrl+Shift+Enter)")
                                                     .on_click(cx.listener(|this, _, window, cx| this.send(Delivery::Normal, window, cx))),
@@ -764,7 +787,8 @@ impl Render for Composer {
                                         .child(
                                             Button::new("send-now")
                                                 .ghost()
-                                                .icon(icon("zap"))
+                                                .tappable()
+                                                .icon(glyph("zap"))
                                                 .when(!compact, |b| b.label("Send now"))
                                                 .tooltip("Stop the current turn and send this immediately  (Alt+Enter)")
                                                 .on_click(cx.listener(|this, _, window, cx| this.send(Delivery::Interrupt, window, cx))),
@@ -775,7 +799,8 @@ impl Render for Composer {
                                         d.child(
                                             Button::new("stop")
                                                 .ghost()
-                                                .icon(icon("square"))
+                                                .tappable()
+                                                .icon(glyph("square"))
                                                 .tooltip("Stop the agent")
                                                 .on_click(cx.listener(|this, _, window, cx| this.host.session_command(this.id, SessionCommand::Cancel, window, cx))),
                                         )
@@ -807,7 +832,7 @@ impl Render for Composer {
                                 let delivery = this.enter_delivery(cx);
                                 this.send(delivery, window, cx)
                             }))
-                            .child(icon(if working && !editing { if steer { "corner-down-right" } else { "list-plus" } } else { "arrow-up" }).size(sz(17.)))
+                            .child(icon(if working && !editing { if steer { "corner-down-right" } else { "list-plus" } } else { "arrow-up" }).size(sz(if touch { 20. } else { 17. })))
                     }),
             );
 
@@ -815,16 +840,15 @@ impl Render for Composer {
     }
 }
 
-/// The composer's square button: send, or stop the running turn.
+/// The composer's own button: send, or stop the running turn.
 fn primary_button(id: &'static str, enabled: bool, pal: &tokens::Palette) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
-        .size(sz(34.))
+        .map(|d| if tokens::touch() { d.size(sz(40.)).rounded_full() } else { d.size(sz(34.)).rounded(sz(tokens::radius::LG)) })
         .flex()
         .items_center()
         .justify_center()
-        .rounded(sz(tokens::radius::LG))
         .bg(if enabled { pal.text } else { pal.surface_hover })
         .text_color(if enabled { pal.bg } else { pal.text_faint })
         .cursor_pointer()

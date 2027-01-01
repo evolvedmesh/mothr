@@ -252,7 +252,7 @@ fn runs_list(repo: &RepoRuns, pal: &tokens::Palette) -> AnyElement {
                         .child(
                             h_flex()
                                 .gap(sz(6.))
-                                .text_size(sz(tokens::text::XS))
+                                .text_size(tokens::note())
                                 .text_color(pal.text_faint)
                                 .child(icon("git-branch").size(sz(11.)))
                                 .child(div().min_w_0().truncate().child(run.branch.clone()))
@@ -260,7 +260,7 @@ fn runs_list(repo: &RepoRuns, pal: &tokens::Palette) -> AnyElement {
                                 .when_some(when, |d, w| d.child(div().flex_none().child(format!("· {w}")))),
                         ),
                 )
-                .child(div().flex_none().text_size(sz(tokens::text::XS)).text_color(state_color(run.state, &pal)).child(run.state.label())),
+                .child(div().flex_none().text_size(tokens::note()).text_color(state_color(run.state, &pal)).child(run.state.label())),
         );
     }
     col.into_any_element()

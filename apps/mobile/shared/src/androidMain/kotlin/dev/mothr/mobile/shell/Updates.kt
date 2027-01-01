@@ -121,8 +121,8 @@ class UpdateReceiver : BroadcastReceiver() {
 }
 
 /**
- * Android doesn't restart an app it just updated. This brings the process back up after an
- * update, so the background connection (and its notifications) carry on.
+ * Android doesn't restart an app it just updated, or start one with the phone. This brings the
+ * process back up, so the background connection (and its notifications) carry on.
  */
 class UpdatedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {}

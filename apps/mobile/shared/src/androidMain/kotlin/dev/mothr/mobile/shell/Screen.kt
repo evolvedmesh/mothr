@@ -113,11 +113,14 @@ object Screen {
             private val leave = Runnable { paused() }
 
             override fun onActivityStarted(activity: Activity) {
+                // It covers the lock screen, or another app: the user isn't in Mothr yet.
+                if (activity is RingActivity) return
                 started++
                 main.removeCallbacks(leave)
             }
 
             override fun onActivityStopped(activity: Activity) {
+                if (activity is RingActivity) return
                 if (--started > 0) return
                 // Someone who takes longer over a file has probably gone somewhere else.
                 if (away.get() > 0) main.postDelayed(leave, 60_000) else paused()

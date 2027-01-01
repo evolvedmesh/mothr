@@ -1,6 +1,6 @@
 //! One paired computer: its live connection and what it last said, for the screens to read.
 
-use crate::platform::platform;
+use crate::platform::{Notifications, platform};
 use crate::prefs::{self, Computer};
 use gpui_kit::component::{WindowExt as _, notification::Notification};
 use gpui_kit::*;
@@ -17,10 +17,15 @@ use std::time::Duration;
 /// The store is read again at most this often while a reply streams in.
 const FRAME: Duration = Duration::from_millis(16);
 
+/// A chat's files are read again this long after the last thing that may have changed them.
+const FILES_AFTER: Duration = Duration::from_millis(600);
+
 pub enum HubEvent {
     /// Notices from the hub, for the screen that is up.
     Toasts(Vec<mothr_client::Toast>),
     PrDraft(SessionId),
+    /// Name this file in the message of the chat.
+    Mention(SessionId, PathBuf),
 }
 
 pub struct Hub {
@@ -30,6 +35,9 @@ pub struct Hub {
     pub conn: ConnectionInfo,
     pub saved: Computer,
     pictures: RefCell<HashMap<PathBuf, Picture>>,
+    /// The files each chat made, as last read, for the chats that were opened.
+    files: HashMap<SessionId, Vec<ChatFile>>,
+    reading_files: HashMap<SessionId, Task<()>>,
     _task: Task<()>,
 }
 
@@ -51,17 +59,76 @@ impl Hub {
                 cx.background_executor().timer(FRAME).await;
             }
         });
-        Self { conn: client.connection(), store: client.with(Store::clone), client, saved, pictures: RefCell::default(), _task: task }
+        Self { conn: client.connection(), store: client.with(Store::clone), client, saved, pictures: RefCell::default(), files: HashMap::new(), reading_files: HashMap::new(), _task: task }
     }
 
     fn read(&mut self, changes: Vec<mothr_client::Change>, cx: &mut Context<Self>) {
         use mothr_client::{Change, SessionChange};
         self.refresh(cx);
         for change in changes {
-            if let Change::Session(id, SessionChange::PrDraft) = change {
-                cx.emit(HubEvent::PrDraft(id));
+            match change {
+                Change::Session(id, SessionChange::PrDraft) => cx.emit(HubEvent::PrDraft(id)),
+                Change::Session(id, SessionChange::Removed) => {
+                    self.files.remove(&id);
+                }
+                Change::Session(id, what) => {
+                    let Some(s) = self.session(id) else { continue };
+                    // A subagent's files are in its parent's list.
+                    let top = s.meta.parent.unwrap_or(id);
+                    let news = match &what {
+                        SessionChange::Entry(entry) => s.entries.iter().rev().find(|e| e.id() == entry).is_some_and(Entry::makes_files),
+                        SessionChange::Transcript => true,
+                        _ => !s.meta.status.is_live(),
+                    };
+                    if news && self.files.contains_key(&top) {
+                        self.load_files(top, cx);
+                    }
+                }
+                Change::Snapshot => {
+                    for id in self.files.keys().copied().collect::<Vec<_>>() {
+                        self.load_files(id, cx);
+                    }
+                }
+                Change::Connection | Change::Other => {}
             }
         }
+    }
+
+    /// The files a chat and its subagents made, once [`Self::load_files`] has read them.
+    pub fn chat_files(&self, id: SessionId) -> Option<&[ChatFile]> {
+        self.files.get(&id).map(Vec::as_slice)
+    }
+
+    /// One file of a chat, whichever chat's list has it.
+    pub fn chat_file(&self, id: SessionId, entry: &str) -> Option<ChatFile> {
+        let listed = || self.files.values().flatten().find(|f| f.session == id && f.entry == entry).cloned();
+        self.session(id).and_then(|s| s.file(entry)).or_else(listed)
+    }
+
+    /// Read a chat's files, and from then on whenever it may have changed them.
+    pub fn load_files(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        let first = !self.files.contains_key(&id);
+        let client = self.client.clone();
+        let task = cx.spawn(async move |this, cx| {
+            if !first {
+                cx.background_executor().timer(FILES_AFTER).await;
+            }
+            let answer = client.chat_files(id).await;
+            let _ = this.update(cx, |hub, cx| {
+                let files = match answer {
+                    Ok(files) => files,
+                    // Unreachable: what was read before still holds.
+                    Err(_) if hub.files.contains_key(&id) => return,
+                    // A hub from before there was a list: what of the transcript is here.
+                    Err(_) => hub.session(id).map(SessionState::files).unwrap_or_default(),
+                };
+                if hub.files.get(&id) != Some(&files) {
+                    hub.files.insert(id, files);
+                    cx.notify();
+                }
+            });
+        });
+        self.reading_files.insert(id, task);
     }
 
     /// Look at the client again (after a change made here).
@@ -210,7 +277,7 @@ impl Computers {
             }
         };
         // Once: where it was refused, asking again opens the system's settings.
-        if self.list.len() == 1 && !platform(cx).notifications_allowed() {
+        if self.list.len() == 1 && platform(cx).notifications() == Notifications::Off {
             platform(cx).ask_notifications();
         }
         self.go(at, cx);

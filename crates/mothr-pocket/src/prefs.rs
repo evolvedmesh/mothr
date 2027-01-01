@@ -2,7 +2,7 @@
 
 use crate::platform::platform;
 use gpui_kit::{App, Global};
-use mothr_core::{AgentKind, ChatDetail, PermissionMode, ThemePreference};
+use mothr_core::{AgentKind, ChatDetail, NotifyPrefs, PermissionMode, ThemePreference};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -35,6 +35,14 @@ pub struct Prefs {
     pub compact_chats: bool,
     pub show_thinking: bool,
     pub run_in_background: bool,
+    /// What this device notifies about, and how. The shells read it from what is saved.
+    pub notifications: NotifyPrefs,
+    /// A browser was offered notifications, and the user put the offer away.
+    pub notifications_offered: bool,
+    /// Seconds a request waits for an answer from elsewhere before the phone rings for it.
+    pub ring_after: u32,
+    /// Ring when the phone is silenced too, as an alarm does.
+    pub ring_on_silent: bool,
     /// Download new versions of the app before they are asked for. Off, they are only offered.
     pub auto_update: bool,
     /// What the next new chat starts with.
@@ -58,6 +66,10 @@ impl Default for Prefs {
             compact_chats: true,
             show_thinking: false,
             run_in_background: true,
+            notifications: NotifyPrefs::default(),
+            notifications_offered: false,
+            ring_after: 0,
+            ring_on_silent: false,
             auto_update: false,
             last_agent: None,
             last_mode: BTreeMap::new(),

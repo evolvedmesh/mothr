@@ -22,6 +22,7 @@ pub mod pair;
 pub mod remote;
 pub mod repo;
 pub mod screen;
+pub mod sharing;
 
 use admin::{Admin, Quit};
 use idle::{Activity, IdleClock};
@@ -120,13 +121,15 @@ async fn serve(idle_timeout: Option<Duration>, listen: Option<String>) -> anyhow
     state.write()?;
     tracing::info!("hub {} (protocol {PROTOCOL}) listening on 127.0.0.1:{}, pid {}", state.version, state.port, state.pid);
 
+    let sharing = sharing::SharingHost::start(hub.clone());
+
     let mut clock = IdleClock::default();
     let mut check = tokio::time::interval(CHECK_EVERY.min(idle_timeout.unwrap_or(CHECK_EVERY) / 2).max(Duration::from_millis(100)));
     let mut signals = std::pin::pin!(terminated());
     let exit = loop {
         tokio::select! {
             _ = check.tick() => {
-                let activity = Activity { busy_chats: hub.busy_chats(), clients: local.clients(), remote_running: remote.running() };
+                let activity = Activity { busy_chats: hub.busy_chats(), clients: local.clients(), remote_running: remote.running(), sharing: hub.share_demand().borrow().active };
                 if let Some(timeout) = idle_timeout && clock.should_exit(Instant::now(), activity, timeout) {
                     tracing::info!("nothing to do for {}s; exiting", timeout.as_secs());
                     break Exit::Idle;
@@ -145,6 +148,7 @@ async fn serve(idle_timeout: Option<Duration>, listen: Option<String>) -> anyhow
 
     // Nobody should pick this hub up from here on; then save the chats before anything slow.
     HubState::remove(state.pid);
+    sharing.stop().await;
     let saved = hub.clone();
     let _ = tokio::task::spawn_blocking(move || saved.shutdown()).await;
     local.stop().await;

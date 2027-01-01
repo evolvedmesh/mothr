@@ -16,7 +16,6 @@ const FAKE_CLAUDE: &str = r#"#!/usr/bin/env python3
 import json, os, sys, time
 if len(sys.argv) > 1 and sys.argv[1] == "--version":
     print("2.0.0 (Claude Code)"); sys.exit(0)
-open(os.environ["FAKE_PID_FILE"], "w").write(str(os.getpid()))
 def out(o):
     print(json.dumps(o), flush=True)
 for line in sys.stdin:
@@ -24,6 +23,8 @@ for line in sys.stdin:
     if m.get("type") == "control_request":
         out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": {"models": [], "commands": []}}})
     elif m.get("type") == "user":
+        # Only the chat's own agent: Mothr also starts one to name the chat, which ends at once.
+        open(os.environ["FAKE_PID_FILE"], "w").write(str(os.getpid()))
         for i in range(1, 13):
             time.sleep(0.33)
             out({"type": "assistant", "message": {"id": "m%d" % i, "role": "assistant", "content": [{"type": "text", "text": "tick %d" % i}]}})

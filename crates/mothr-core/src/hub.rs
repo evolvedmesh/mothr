@@ -271,11 +271,61 @@ pub enum AppCommand {
     GithubGrantAccess,
     /// Stop waiting for a sign-in.
     GithubCancelAuth,
+    /// A client shows what's new in the user's GitHub notifications, so the hub looks there from
+    /// now on (until it stops). Sent on every connection of such a client.
+    WatchGithubInbox,
+    /// The user read these alerts ([`crate::Alert::id`]). Comes back as [`HubEvent::AlertsSeen`].
+    SeeAlerts { ids: Vec<String> },
+    /// A desktop app (`app` tells it from others) says whether the user is there. They are for the
+    /// next `for_secs`, unless it says so again; 0: they left, and it was last used `idle_secs` ago.
+    Desk {
+        app: String,
+        for_secs: u32,
+        #[serde(default)]
+        idle_secs: u32,
+    },
     /// Keep an unsent new chat (create it, or replace the one with this id). An empty draft is
     /// deleted instead. Comes back to every view as [`HubEvent::Draft`].
     SaveDraft { draft: crate::Draft },
     /// Delete a draft. Comes back as [`HubEvent::DraftRemoved`]; saving it again undoes it.
     DeleteDraft { id: crate::DraftId },
+    /// Give a file of a chat (see [`HubApi::chat_files`]) a public link to a copy of it as it is
+    /// now. Shared already, the copy is made anew under the same link and nothing else changes.
+    /// Comes back as [`HubEvent::Shares`].
+    ShareFile {
+        id: SessionId,
+        entry: crate::EntryId,
+        /// How long the link works; None = as the settings say.
+        #[serde(default)]
+        expiry: Option<crate::ShareExpiry>,
+        /// Asked for before the file is shown.
+        #[serde(default)]
+        password: Option<String>,
+        /// Offer the file to download, not just to look at.
+        #[serde(default = "yes")]
+        downloads: bool,
+    },
+    /// Change what a link allows. What isn't given stays.
+    ChangeShare {
+        share: String,
+        /// Counted from now.
+        #[serde(default)]
+        expiry: Option<crate::ShareExpiry>,
+        /// A new password; an empty one takes it away.
+        #[serde(default)]
+        password: Option<String>,
+        #[serde(default)]
+        downloads: Option<bool>,
+    },
+    /// End a link and delete its copy. The address never works again.
+    StopShare { share: String },
+    StopAllShares,
+    /// Try to get the links online again.
+    RetrySharing,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -339,6 +389,14 @@ pub enum HubEvent {
     /// chosen, remembered. Only the desktop's own connection gets it (the settings hold the
     /// remote token), so remote clients ignore it.
     Settings { settings: Box<crate::Settings> },
+    /// Files got or lost a public link, one was opened, or the links went on or off the internet.
+    Shares { shares: crate::Shares },
+    /// Something happened outside the chats that a device may notify about.
+    Alert { alert: crate::Alert },
+    /// The user read these, on some device.
+    AlertsSeen { ids: Vec<String> },
+    /// The user came to a desktop app, or left it.
+    Desk { desk: crate::Desk },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -384,6 +442,14 @@ pub struct HubSnapshot {
     /// The permission mode a new chat starts in, per agent, so every client's picker begins there.
     #[serde(default)]
     pub new_chat_modes: BTreeMap<AgentKind, PermissionMode>,
+    /// The files with a public link.
+    #[serde(default)]
+    pub shares: crate::Shares,
+    /// The latest alerts, oldest first, for a device that was away.
+    #[serde(default, deserialize_with = "crate::notify::lenient_alerts")]
+    pub alerts: Vec<crate::Alert>,
+    #[serde(default)]
+    pub desk: crate::Desk,
 }
 
 /// Everything queued on `rx` now, or `None` if it fell behind and lost events.
@@ -395,6 +461,15 @@ pub fn take_queued(rx: &mut broadcast::Receiver<HubEvent>) -> Option<Vec<HubEven
 pub trait HubApi: Send + Sync + 'static {
     fn snapshot(&self) -> HubSnapshot;
     fn session(&self, id: SessionId) -> Option<SessionState>;
+    /// Everything there is to notify about now: what the chats want, then the alerts.
+    fn news(&self) -> Vec<crate::News> {
+        let s = self.snapshot();
+        s.sessions.iter().flat_map(|s| s.attention()).map(|a| (&a).into()).chain(s.alerts.iter().filter(|a| !a.seen).map(Into::into)).collect()
+    }
+    /// Whether the user is at a desktop app of this hub.
+    fn desk(&self) -> crate::Desk {
+        Default::default()
+    }
     fn subscribe(&self) -> broadcast::Receiver<HubEvent>;
     /// Subscribe and snapshot atomically, so no event is both in the snapshot and replayed.
     fn snapshot_and_subscribe(&self) -> (HubSnapshot, broadcast::Receiver<HubEvent>) {
@@ -428,6 +503,12 @@ pub trait HubApi: Send + Sync + 'static {
     fn chat_changes(&self, id: SessionId, query: crate::ChangesQuery<'_>) -> anyhow::Result<crate::GitChanges> {
         let _ = (id, query);
         anyhow::bail!("a checkout's changes aren't available here")
+    }
+    /// Every file a chat and its subagents made for the user, as they are on disk now. Blocking:
+    /// it looks at each file.
+    fn chat_files(&self, id: SessionId) -> anyhow::Result<Vec<crate::ChatFile>> {
+        let session = self.session(id).ok_or_else(|| anyhow::anyhow!("no such session"))?;
+        Ok(crate::read_chat_files([&session]))
     }
     /// List a folder of a known project (`dir` is relative, `""` for the root).
     fn list_dir(&self, project: &std::path::Path, dir: &str) -> anyhow::Result<crate::DirListing> {

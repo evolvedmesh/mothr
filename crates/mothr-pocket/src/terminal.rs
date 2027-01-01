@@ -160,8 +160,9 @@ impl TerminalPage {
 }
 
 impl EntityInputHandler for TerminalPage {
+    /// The text is the shell's: there is no document here for a keyboard to read or correct.
     fn text_for_range(&mut self, _: Range<usize>, _: &mut Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) -> Option<String> {
-        Some(self.marked.clone())
+        None
     }
 
     fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {

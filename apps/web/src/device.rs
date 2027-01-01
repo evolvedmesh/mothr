@@ -7,7 +7,8 @@
 use futures::channel::oneshot;
 use gpui_kit::{App, ClipboardItem};
 use js_sys::{Array, Function, Object, Reflect, Uint8Array};
-use mothr_pocket::platform::{DeviceEvent, File, Insets, Kind, Platform, Reply, send};
+use mothr_core::NotifyStyle;
+use mothr_pocket::platform::{DeviceEvent, File, Insets, Kind, Notifications, Platform, Reply, send};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
@@ -15,6 +16,60 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{Document, HtmlElement, HtmlInputElement, HtmlTextAreaElement};
 
 const STATE: &str = "mothr.app";
+
+#[wasm_bindgen(module = "/push.js")]
+extern "C" {
+    fn push_start(prefs: &str, open: &Closure<dyn FnMut(String)>, change: &Closure<dyn FnMut()>);
+    fn push_state() -> String;
+    #[wasm_bindgen(catch)]
+    async fn push_on(prefs: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(catch)]
+    async fn push_off() -> Result<(), JsValue>;
+    #[wasm_bindgen(catch)]
+    async fn push_prefs(prefs: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(catch)]
+    async fn push_test() -> Result<(), JsValue>;
+}
+
+/// What to notify about, as the app saved it: the hub decides what it sends this browser.
+fn notify_prefs(state: Option<&str>) -> String {
+    let saved: Option<serde_json::Value> = state.and_then(|s| serde_json::from_str(s).ok());
+    saved.and_then(|s| Some(s.get("notifications")?.to_string())).unwrap_or_else(|| "{}".into())
+}
+
+/// Wait for something the user asked for, and say so when it fails.
+fn try_to(work: impl Future<Output = Result<(), JsValue>> + 'static) {
+    spawn_local(async move {
+        if let Err(e) = work.await {
+            let why = e.dyn_ref::<js_sys::Error>().map(|e| String::from(e.message())).unwrap_or_else(|| format!("{e:?}"));
+            send(DeviceEvent::Failed(format!("Notifications: {why}")));
+        }
+    });
+}
+
+fn open_chat(chat: String) {
+    send(DeviceEvent::OpenChat { computer: String::new(), chat });
+}
+
+fn notifications() {
+    // Opened by a notification (`/?chat=…`), which the address needn't keep saying.
+    let query = window().location().search().unwrap_or_default();
+    if let Some(chat) = query.split(['?', '&']).find_map(|kv| kv.strip_prefix("chat=")) {
+        open_chat(chat.to_string());
+        if let Ok(history) = window().history() {
+            let _ = history.replace_state_with_url(&JsValue::NULL, "", Some("/"));
+        }
+    }
+    let open = Closure::new(open_chat);
+    let change = Closure::new(|| send(DeviceEvent::Notifications));
+    push_start(&notify_prefs(saved().as_deref()), &open, &change);
+    open.forget();
+    change.forget();
+}
+
+fn saved() -> Option<String> {
+    storage()?.get_item(STATE).ok().flatten()
+}
 
 fn window() -> web_sys::Window {
     web_sys::window().expect("the app runs in a page")
@@ -74,6 +129,7 @@ pub fn listen() {
             }
         });
     });
+    notifications();
     insets();
     on(&w, "resize", |_: web_sys::Event| insets());
     on(&document(), "visibilitychange", |_: web_sys::Event| {
@@ -83,6 +139,7 @@ pub fn listen() {
             send(DeviceEvent::Resumed);
         }
     });
+    on(&w, "focus", |_: web_sys::Event| send(DeviceEvent::Watched));
 }
 
 /// How far the notch and the home bar reach in, which only CSS knows.
@@ -147,11 +204,20 @@ impl Platform for Browser {
         env!("CARGO_PKG_VERSION").into()
     }
 
+    /// As the service worker sees it: what isn't watched is notified about.
+    fn watched(&self) -> bool {
+        !document().hidden() && document().has_focus().unwrap_or(true)
+    }
+
     fn load(&self) -> Option<String> {
-        storage()?.get_item(STATE).ok().flatten()
+        saved()
     }
 
     fn save(&self, state: &str) {
+        let prefs = notify_prefs(Some(state));
+        if prefs != notify_prefs(saved().as_deref()) {
+            try_to(async move { push_prefs(&prefs).await });
+        }
         if let Some(Err(e)) = storage().map(|s| s.set_item(STATE, state)) {
             tracing::warn!("couldn't save the settings: {e:?}");
         }
@@ -285,6 +351,32 @@ impl Platform for Browser {
                 let _ = history.back();
             }
         });
+    }
+
+    fn notifications(&self) -> Notifications {
+        match push_state().as_str() {
+            "on" => Notifications::On,
+            "off" => Notifications::Off,
+            "blocked" => Notifications::Blocked,
+            "insecure" => Notifications::Unavailable(
+                "Browsers only show notifications for pages opened over https, and this one isn't. Open Mothr through a Dev Tunnel (on your computer: Settings → Remote), or use the phone app.",
+            ),
+            "install" => Notifications::Unavailable("On an iPhone or iPad, add Mothr to your home screen first (Share → Add to Home Screen) and open it from there."),
+            _ => Notifications::Unavailable("This browser doesn't support notifications from web pages."),
+        }
+    }
+
+    fn ask_notifications(&self) {
+        let prefs = notify_prefs(saved().as_deref());
+        try_to(async move { push_on(&prefs).await });
+    }
+
+    fn stop_notifications(&self) {
+        try_to(push_off());
+    }
+
+    fn try_notification(&self, _: NotifyStyle) {
+        try_to(push_test());
     }
 
     fn waiting(&self, chats: usize) {

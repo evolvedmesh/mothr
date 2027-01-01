@@ -16,6 +16,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
+    resizable::{h_resizable, resizable_panel},
     spinner::Spinner,
     v_flex,
 };
@@ -567,7 +568,7 @@ impl DesignViewer {
         }
         // A flex column, not a plain div: in a block host the chat gets no definite width to wrap
         // its messages in, and the user's bubble shrinks to one letter per line.
-        v_flex().flex_none().w(sz(420.)).h_full().border_l_1().border_color(pal.border).bg(pal.bg).map(|d| match (&self.chat, &self.composer) {
+        v_flex().size_full().bg(pal.bg).map(|d| match (&self.chat, &self.composer) {
             (Some((_, chat)), _) => d.child(chat.clone()),
             (None, Some(composer)) => d.child(
                 v_flex()
@@ -637,8 +638,15 @@ impl Render for DesignViewer {
                     .flex_1()
                     .min_h_0()
                     .when_some(nav, |d, n| d.child(n))
-                    .child(div().flex_1().min_w_0().h_full().child(body))
-                    .when_some(chat, |d, c| d.child(c)),
+                    .child(match chat {
+                        // The chat keeps its width; the page takes what it leaves.
+                        Some(chat) => div().flex_1().min_w_0().h_full().child(
+                            h_resizable("design-chat")
+                                .child(resizable_panel().flex_basis(px(0.)).size_range(sz(320.)..Pixels::MAX).child(div().size_full().min_w_0().child(body)))
+                                .child(resizable_panel().size(sz(420.)).size_range(sz(340.)..Pixels::MAX).fixed().child(chat)),
+                        ),
+                        None => div().flex_1().min_w_0().h_full().child(body),
+                    }),
             )
             .when_some(export_menu, |d, menu| {
                 d.child(

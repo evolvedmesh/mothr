@@ -113,7 +113,7 @@ pub fn chip(host: HostRef, id: SessionId, pr: &PullRequest, anchor: Anchor, cx: 
         h_flex()
             .gap(sz(5.))
             .items_center()
-            .text_size(sz(tokens::text::XS))
+            .text_size(tokens::note())
             .child(icon(state_icon(pr.state)).size(sz(12.)).text_color(state_color(pr.state, &pal)))
             .child(div().text_color(pal.text_muted).child(format!("#{}", pr.number)))
             .child(div().text_color(pal.text_faint).child(pr.state.label().to_lowercase()))
@@ -180,7 +180,7 @@ pub fn panel(host: &HostRef, id: SessionId, short: bool, pop: &Close, cx: &App) 
                 .items_center()
                 .child(icon(state_icon(pr.state)).size(sz(15.)).text_color(state_color(pr.state, &pal)))
                 .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(format!("#{} {}", pr.number, pr.title)))
-                .child(div().flex_none().text_size(sz(tokens::text::XS)).text_color(state_color(pr.state, &pal)).child(pr.state.label()))
+                .child(div().flex_none().text_size(tokens::note()).text_color(state_color(pr.state, &pal)).child(pr.state.label()))
                 .child(refresh)
                 .child(Button::new("pr-open").ghost().small().tappable().icon(icon("external-link")).tooltip("Open on GitHub").on_click(move |_, _, cx| cx.open_url(&url)))
         }
@@ -256,8 +256,8 @@ fn section_head(title: impl Into<SharedString>, detail: Option<String>, action: 
         .px(sz(8.))
         .gap(sz(8.))
         .items_center()
-        .child(div().text_size(sz(tokens::text::XS)).font_weight(FontWeight::SEMIBOLD).text_color(pal.text_faint).child(title.into()))
-        .when_some(detail, |d, t| d.child(div().text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child(t)))
+        .child(div().text_size(tokens::note()).font_weight(FontWeight::SEMIBOLD).text_color(pal.text_faint).child(title.into()))
+        .when_some(detail, |d, t| d.child(div().text_size(tokens::note()).text_color(pal.text_faint).child(t)))
         .child(div().flex_1())
         .children(action)
 }
@@ -269,7 +269,7 @@ fn pr_sub(pr: &PrDetails, pal: &tokens::Palette) -> Div {
         .px(sz(8.))
         .gap(sz(6.))
         .items_center()
-        .text_size(sz(tokens::text::XS))
+        .text_size(tokens::note())
         .text_color(pal.text_faint)
         .child(icon("git-branch").size(sz(11.)))
         .child(div().min_w_0().truncate().child(pr.head.clone()))
@@ -325,7 +325,7 @@ fn checks_section(host: &HostRef, id: SessionId, pr: &PrDetails, pal: &tokens::P
                 .when(!url.is_empty(), |d| d.cursor_pointer().hover(move |d| d.bg(pal.surface_hover)).on_click(move |_, _, cx| cx.open_url(&url)))
                 .child(div().flex_none().child(check_icon(c.state, &pal)))
                 .child(div().flex_1().min_w_0().truncate().child(label))
-                .child(div().flex_none().text_size(sz(tokens::text::XS)).text_color(check_color(c.state, &pal)).child(c.state.label())),
+                .child(div().flex_none().text_size(tokens::note()).text_color(check_color(c.state, &pal)).child(c.state.label())),
         );
     }
     v_flex().gap(sz(2.)).child(section_head("Checks", Some(parts.join(" · ")), fix, &pal)).child(list).into_any_element()
@@ -395,7 +395,7 @@ fn threads_section(host: &HostRef, id: SessionId, pr: &PrDetails, cx: &App) -> A
                                         .min_w_0()
                                         .truncate()
                                         .font_family(tokens::FONT_MONO)
-                                        .text_size(sz(tokens::text::XS))
+                                        .text_size(tokens::note())
                                         .font_weight(FontWeight::MEDIUM)
                                         .when(!url.is_empty(), |d| {
                                             let url = url.clone();
@@ -403,13 +403,13 @@ fn threads_section(host: &HostRef, id: SessionId, pr: &PrDetails, cx: &App) -> A
                                         })
                                         .child(t.place()),
                                 )
-                                .when(t.resolved, |d| d.child(div().flex_none().text_size(sz(tokens::text::XS)).text_color(pal.success).child("resolved")))
-                                .when(t.outdated && !t.resolved, |d| d.child(div().flex_none().text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child("outdated"))),
+                                .when(t.resolved, |d| d.child(div().flex_none().text_size(tokens::note()).text_color(pal.success).child("resolved")))
+                                .when(t.outdated && !t.resolved, |d| d.child(div().flex_none().text_size(tokens::note()).text_color(pal.text_faint).child("outdated"))),
                         )
                         .child(div().max_h(sz(54.)).overflow_hidden().text_size(sz(tokens::text::SM)).text_color(pal.text_muted).child(text))
                         .child(
                             div()
-                                .text_size(sz(tokens::text::XS))
+                                .text_size(tokens::note())
                                 .text_color(pal.text_faint)
                                 .child(format!("{}{}", by.join(", "), if t.comments.len() > 1 { format!(" · {}", plural(t.comments.len(), "comment", "comments")) } else { String::new() })),
                         )
@@ -432,7 +432,7 @@ fn merge_row(host: &HostRef, pop: &Close, id: SessionId, pr: &PrDetails, pal: &t
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(sz(tokens::text::XS))
+                .text_size(tokens::note())
                 .text_color(if blocked { pal.warning } else { pal.text_faint })
                 .child(if blocked { "Resolve the conflicts before merging".to_string() } else if pr.state == PrState::Draft { "Still a draft".to_string() } else { String::new() }),
         )
@@ -481,7 +481,7 @@ fn ship_steps(host: &HostRef, pop: &Close, id: SessionId, g: &GitState, meta: Op
                     .flex_1()
                     .min_w_0()
                     .child(div().truncate().child(title))
-                    .when_some(detail, |d, t| d.child(div().truncate().text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child(t))),
+                    .when_some(detail, |d, t| d.child(div().truncate().text_size(tokens::note()).text_color(pal.text_faint).child(t))),
             )
             .children(action)
     };
@@ -575,7 +575,7 @@ pub fn fit(width: f32, window: &Window) -> Pixels {
 }
 
 /// A dialog around a form view; the form brings its own buttons.
-fn open_form<V: Render + 'static>(title: &'static str, width: f32, form: Entity<V>, window: &mut Window, cx: &mut App) {
+pub(crate) fn open_form<V: Render + 'static>(title: &'static str, width: f32, form: Entity<V>, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, window, _| {
         let form = form.clone();
         dialog.title(title).w(fit(width, window)).content(move |content: DialogContent, _: &mut Window, _: &mut App| content.child(form.clone()))
@@ -583,7 +583,7 @@ fn open_form<V: Render + 'static>(title: &'static str, width: f32, form: Entity<
 }
 
 /// Let a form hear from the host while it's open.
-fn hear<V: 'static>(host: &HostRef, window: &Window, cx: &mut Context<V>, f: impl Fn(&mut V, &HostEvent, &mut Window, &mut Context<V>) + 'static) -> Subscription {
+pub(crate) fn hear<V: 'static>(host: &HostRef, window: &Window, cx: &mut Context<V>, f: impl Fn(&mut V, &HostEvent, &mut Window, &mut Context<V>) + 'static) -> Subscription {
     let (view, window) = (cx.weak_entity(), window.window_handle());
     host.observe(
         Rc::new(move |ev, cx| {
@@ -593,7 +593,7 @@ fn hear<V: 'static>(host: &HostRef, window: &Window, cx: &mut Context<V>, f: imp
     )
 }
 
-fn hint(text: impl Into<SharedString>, tone: Hsla) -> Div {
+pub(crate) fn hint(text: impl Into<SharedString>, tone: Hsla) -> Div {
     div().text_size(sz(tokens::text::SM)).text_color(tone).child(text.into())
 }
 
@@ -638,7 +638,7 @@ impl CommitForm {
 
 pub fn open_commit(host: HostRef, id: SessionId, files: usize, branch: Option<String>, window: &mut Window, cx: &mut App) {
     let form = cx.new(|cx| {
-        let message = cx.new(|cx| TextareaState::new(window, cx).auto_grow(4, 12).placeholder("Commit message"));
+        let message = cx.new(|cx| TextareaState::new(window, cx).auto_grow(4, 12).placeholder("Commit message").autocorrect(true).autocapitalize(Autocapitalize::Sentences));
         let sub = hear(&host, window, cx, move |this: &mut CommitForm, ev, window, cx| {
             if let HostEvent::PrDraft { id, what: PrDraftKind::Commit, title, body, error, .. } = ev
                 && *id == this.id
@@ -704,7 +704,7 @@ impl CommitForm {
                     .child(Checkbox::new(SharedString::from(format!("commit-pick-{i}"))).checked(f.picked))
                     .child(icon(ic).flex_none().size(sz(13.)).text_color(color))
                     .child(div().flex_none().max_w(relative(0.55)).truncate().text_size(sz(tokens::text::SM)).child(name))
-                    .child(div().flex_1().min_w_0().truncate().text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child(folder))
+                    .child(div().flex_1().min_w_0().truncate().text_size(tokens::note()).text_color(pal.text_faint).child(folder))
                     .child(super::diff::stat_label(DiffStats { added: file.added, removed: file.removed }, &pal)),
             );
         }
@@ -751,7 +751,7 @@ impl Render for CommitForm {
             .gap(sz(10.))
             .child(hint(summary, pal.text_muted))
             .when_some(self.list.as_ref().filter(|l| l.len() > 1), |d, list| d.child(self.render_files(list, cx)))
-            .child(div().w_full().p(sz(8.)).rounded(sz(tokens::radius::MD)).border_1().border_color(pal.border).bg(pal.surface).child(Textarea::new(&self.message).appearance(false)))
+            .child(div().w_full().p(sz(8.)).rounded(sz(tokens::radius::MD)).border_1().border_color(pal.border).bg(pal.surface).child(Textarea::new(&self.message).appearance(false).tappable()))
             .when_some(self.error.clone(), |d, e| d.child(hint(e, pal.warning)))
             .child(
                 h_flex()
@@ -809,7 +809,7 @@ impl Render for BranchForm {
             .w_full()
             .gap(sz(10.))
             .child(hint("This checkout is on the main branch. The branch starts here and keeps your changes; the pull request comes from it.", pal.text_muted))
-            .child(Input::new(&self.name))
+            .child(Input::new(&self.name).tappable())
             .child(
                 h_flex()
                     .gap(sz(8.))
@@ -840,8 +840,8 @@ struct CreateForm {
 
 pub fn open_create(host: HostRef, id: SessionId, base: String, fallback_title: String, window: &mut Window, cx: &mut App) {
     let form = cx.new(|cx| {
-        let title = cx.new(|cx| InputState::new(window, cx).placeholder("Title").default_value(fallback_title));
-        let body = cx.new(|cx| TextareaState::new(window, cx).auto_grow(6, 14).placeholder("Description"));
+        let title = cx.new(|cx| InputState::new(window, cx).placeholder("Title").autocorrect(true).autocapitalize(Autocapitalize::Sentences).default_value(fallback_title));
+        let body = cx.new(|cx| TextareaState::new(window, cx).auto_grow(6, 14).placeholder("Description").autocorrect(true).autocapitalize(Autocapitalize::Sentences));
         let base = cx.new(|cx| InputState::new(window, cx).placeholder("Base branch").default_value(base));
         let sub = hear(&host, window, cx, move |this: &mut CreateForm, ev, window, cx| {
             if let HostEvent::PrDraft { id, what: PrDraftKind::PullRequest, title, body, generated, error } = ev
@@ -873,16 +873,16 @@ impl Render for CreateForm {
         let id = self.id;
         let empty = self.title.read(cx).value().trim().is_empty() || self.base.read(cx).value().trim().is_empty();
         let draft = self.draft;
-        let field = |label: &'static str, el: AnyElement| v_flex().gap(sz(4.)).child(div().text_size(sz(tokens::text::XS)).text_color(pal.text_faint).child(label)).child(el);
+        let field = |label: &'static str, el: AnyElement| v_flex().gap(sz(4.)).child(div().text_size(tokens::note()).text_color(pal.text_faint).child(label)).child(el);
         v_flex()
             .w_full()
             .gap(sz(10.))
-            .child(field("Title", Input::new(&self.title).into_any_element()))
+            .child(field("Title", Input::new(&self.title).tappable().into_any_element()))
             .child(field(
                 "Description",
-                div().w_full().p(sz(8.)).rounded(sz(tokens::radius::MD)).border_1().border_color(pal.border).bg(pal.surface).child(Textarea::new(&self.body).appearance(false)).into_any_element(),
+                div().w_full().p(sz(8.)).rounded(sz(tokens::radius::MD)).border_1().border_color(pal.border).bg(pal.surface).child(Textarea::new(&self.body).appearance(false).tappable()).into_any_element(),
             ))
-            .child(field("Merge into", div().w(sz(220.)).child(Input::new(&self.base)).into_any_element()))
+            .child(field("Merge into", div().w(sz(220.)).child(Input::new(&self.base).tappable()).into_any_element()))
             .when_some(self.error.clone(), |d, e| d.child(hint(e, pal.warning)))
             .child(
                 h_flex()

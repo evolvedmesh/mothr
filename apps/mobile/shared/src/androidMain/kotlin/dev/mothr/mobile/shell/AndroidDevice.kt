@@ -1,6 +1,8 @@
 package dev.mothr.mobile.shell
 
+import android.annotation.SuppressLint
 import android.app.Application
+import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -8,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
@@ -24,6 +27,7 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import dev.mothr.bridge.Buzz
 import dev.mothr.bridge.Device
+import dev.mothr.bridge.Permit
 import dev.mothr.bridge.SharedFile
 import java.io.File
 import java.io.IOException
@@ -191,6 +195,30 @@ internal class AndroidDevice(private val app: Application) : Device {
         } else {
             start(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, app.packageName))
         }
+    }
+
+    override fun missingPermits(): List<Permit> = buildList {
+        if (Build.VERSION.SDK_INT >= 34 && !app.getSystemService(NotificationManager::class.java).canUseFullScreenIntent()) add(Permit.FULL_SCREEN)
+        if (!app.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(app.packageName)) add(Permit.BATTERY)
+    }
+
+    @SuppressLint("BatteryLife", "InlinedApi") // Mothr holds a connection of its own, and only asks when the user taps it.
+    override fun askPermit(permit: Permit) {
+        val self = Uri.parse("package:${app.packageName}")
+        val asked = when (permit) {
+            Permit.FULL_SCREEN -> start(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, self))
+            Permit.BATTERY -> start(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, self)) ||
+                start(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }
+        if (!asked) toast("Android has no page for this here")
+    }
+
+    override fun chooseRingtone(onSilent: Boolean) {
+        start(
+            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, app.packageName)
+                .putExtra(Settings.EXTRA_CHANNEL_ID, if (onSilent) CHANNEL_RING_ALARM else CHANNEL_RING),
+        )
     }
 
     override fun keepAlive(on: Boolean) = ConnectionService.keep(app, on)

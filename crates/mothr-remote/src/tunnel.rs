@@ -20,6 +20,9 @@ const DEVTUNNEL_URL_TIMEOUT: Duration = Duration::from_secs(60);
 pub struct TunnelAvailability {
     pub tailscale: Option<PathBuf>,
     pub devtunnel: Option<PathBuf>,
+    /// Only for shared files.
+    #[serde(default)]
+    pub cloudflared: Option<PathBuf>,
 }
 
 impl TunnelAvailability {
@@ -32,7 +35,7 @@ impl TunnelAvailability {
     }
 }
 
-/// Look for the `tailscale` and `devtunnel` CLIs on PATH and in their usual install locations.
+/// Look for the `tailscale`, `devtunnel` and `cloudflared` CLIs on PATH and in their usual install locations.
 pub fn detect_tunnels() -> TunnelAvailability {
     let home = mothr_core::home_dir();
     let tailscale_extra = [
@@ -49,7 +52,15 @@ pub fn detect_tunnels() -> TunnelAvailability {
         PathBuf::from("/opt/homebrew/bin/devtunnel"),
         home.join(r"AppData\Local\Microsoft\DevTunnels\devtunnel.exe"),
     ];
+    let cloudflared_extra = [
+        home.join(".local/bin/cloudflared"),
+        PathBuf::from("/usr/local/bin/cloudflared"),
+        PathBuf::from("/opt/homebrew/bin/cloudflared"),
+        PathBuf::from(r"C:\Program Files (x86)\cloudflared\cloudflared.exe"),
+        PathBuf::from(r"C:\Program Files\cloudflared\cloudflared.exe"),
+    ];
     TunnelAvailability {
+        cloudflared: find_program("cloudflared", &cloudflared_extra),
         tailscale: find_program("tailscale", &tailscale_extra),
         devtunnel: find_program("devtunnel", &devtunnel_extra),
     }
@@ -201,7 +212,7 @@ async fn run_devtunnel(
     status.send_modify(|s| s.public_url = None);
 }
 
-async fn forward_lines(reader: impl AsyncRead + Unpin, tx: mpsc::Sender<String>) {
+pub(crate) async fn forward_lines(reader: impl AsyncRead + Unpin, tx: mpsc::Sender<String>) {
     let mut lines = BufReader::new(reader).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         if tx.send(line).await.is_err() {

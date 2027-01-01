@@ -14,6 +14,33 @@ pub fn build(parts: &[(&str, String)]) -> anyhow::Result<Vec<u8>> {
     Ok(zip.finish()?.into_inner())
 }
 
+/// A file to put in a zip.
+pub struct Whole {
+    pub name: String,
+    /// When it was last changed; it keeps that when it is unpacked.
+    pub modified: Option<std::time::SystemTime>,
+    pub bytes: Vec<u8>,
+}
+
+/// A zip of whole files.
+pub fn build_files(parts: &[Whole]) -> anyhow::Result<Vec<u8>> {
+    let mut zip = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    for part in parts {
+        let at = part.modified.and_then(zip_time).unwrap_or_default();
+        zip.start_file(part.name.as_str(), opts.last_modified_time(at))?;
+        zip.write_all(&part.bytes)?;
+    }
+    Ok(zip.finish()?.into_inner())
+}
+
+/// Zips hold local time, from 1980 on.
+fn zip_time(at: std::time::SystemTime) -> Option<zip::DateTime> {
+    use chrono::{Datelike, Timelike};
+    let t = chrono::DateTime::<chrono::Local>::from(at);
+    zip::DateTime::from_date_and_time(t.year().try_into().ok()?, t.month() as u8, t.day() as u8, t.hour() as u8, t.minute() as u8, t.second() as u8).ok()
+}
+
 #[cfg(test)]
 pub fn names(bytes: &[u8]) -> anyhow::Result<Vec<String>> {
     let zip = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;

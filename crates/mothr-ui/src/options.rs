@@ -92,7 +92,7 @@ pub fn run_settings<T: 'static>(
     cx: &App,
 ) -> AnyElement {
     let pal = tokens::p(cx);
-    let trigger = Button::new(id).ghost().dropdown_caret(true).map(|b| match (s.agents.is_empty(), s.agent) {
+    let trigger = Button::new(id).ghost().tappable().dropdown_caret(true).map(|b| match (s.agents.is_empty(), s.agent) {
         // A new chat also picks the agent, so its logo leads.
         (false, Some(k)) => b.icon(agent_logo(k)).label(s.summary()).tooltip("Agent, model and reasoning"),
         (false, None) => b.icon(icon("brain")).label(s.summary()).tooltip("Agent, model and reasoning"),
@@ -195,7 +195,7 @@ fn panel(s: &RunSettings, pick: &OnPick, window: &Window, cx: &App) -> AnyElemen
 
 /// Small heading over a column of the popover.
 pub fn section(label: &'static str, pal: &tokens::Palette) -> Div {
-    div().px(sz(8.)).pb(sz(4.)).text_size(sz(tokens::text::XS)).font_weight(FontWeight::MEDIUM).text_color(pal.text_faint).child(label)
+    div().px(sz(8.)).pb(sz(4.)).text_size(tokens::note()).font_weight(FontWeight::MEDIUM).text_color(pal.text_faint).child(label)
 }
 
 /// One choice in a column: a check marks the current one.
@@ -312,7 +312,8 @@ pub fn mode_menu<T: 'static>(
     let danger = mode.is_dangerous();
     Button::new(id)
         .ghost()
-        .icon(icon(mode_icon(mode)))
+        .tappable()
+        .icon(glyph(mode_icon(mode)))
         .label(agent.mode_label(mode))
         .map(|b| match &chip {
             Some(tip) => b.tooltip(tip.clone()),

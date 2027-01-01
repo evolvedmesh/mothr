@@ -347,6 +347,8 @@ impl Hub {
             _ => QUIET_EVERY,
         };
         let summary = status.pr.as_ref().map(|d| d.summary());
+        let now = status.pr.clone();
+        let mut before = None;
         let changed = {
             let mut st = self.state.write();
             // The chat was deleted while GitHub answered.
@@ -356,12 +358,15 @@ impl Hub {
             st.pr.due.insert(id, Instant::now() + every);
             let changed = st.pr.status.get(&id) != Some(&status);
             if changed {
-                st.pr.status.insert(id, status.clone());
+                before = st.pr.status.insert(id, status.clone()).and_then(|s| s.pr);
             }
             changed
         };
         if changed {
             self.broadcast(HubEvent::PrStatus { status });
+            if let Some(now) = &now {
+                self.pr_moved(id, before, now);
+            }
         }
         if let Some(pr) = summary {
             let stale = self.state.read().session(id).is_some_and(|s| s.meta.pr.as_ref() != Some(&pr));

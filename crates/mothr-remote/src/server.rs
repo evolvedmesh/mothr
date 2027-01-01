@@ -24,6 +24,9 @@ const LOGIN_HTML: &str = include_str!("../assets/login.html");
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// Mothr's app icon (apps/desktop/macos/icon.svg, cropped to its tile): the favicon and the installed app's icon.
 const ICON_SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='18 18 72 72'><rect x='18' y='18' width='72' height='72' rx='16.2' fill='#0B0C0F'/><path d='M38,68 L38,40 L54,58 L70,40 L70,68' fill='none' stroke='#ECECF1' stroke-width='6.5' stroke-linecap='round' stroke-linejoin='round'/><circle cx='54' cy='72' r='3.5' fill='#8B7CF6'/></svg>";
+/// The same, for notifications and home screens, which take no SVG.
+const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+const SERVICE_WORKER: &str = include_str!("../assets/sw.js");
 /// The pairing page's.
 const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; frame-src 'self'; connect-src 'self' ws: wss:; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
@@ -40,6 +43,8 @@ pub struct AppState {
     pub admin: bool,
     /// Joining without a link (`/api/hello`, `/api/join`); `None` turns those away.
     pub door: Option<Arc<crate::door::Door>>,
+    /// Notifications to browsers (`/api/push`); `None` where there are none to send.
+    pub push: Option<Arc<crate::push::Push>>,
 }
 
 /// The routes: the API a phone or the web app uses, and `extra` ones (with the same
@@ -57,8 +62,12 @@ pub fn router(state: AppState, extra: Router<AppState>) -> Router {
         .route("/api/projects/find", get(project_find))
         .route("/api/images/{name}", get(image))
         .route("/api/sessions/{id}/artifacts/{entry}", get(artifact))
+        .route("/api/sessions/{id}/files", get(chat_files))
+        .route("/api/sessions/{id}/files.zip", get(chat_files_zip))
         .route("/api/sessions/{id}/design", get(design_page))
         .route("/api/command", post(command))
+        .route("/api/push", get(push_key).post(push_on).delete(push_off))
+        .route("/api/push/test", post(push_test))
         .route("/api/ws", get(ws_upgrade))
         .merge(extra)
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
@@ -67,6 +76,8 @@ pub fn router(state: AppState, extra: Router<AppState>) -> Router {
         .route("/web/{tag}/{name}", get(crate::web::file))
         .route("/manifest.webmanifest", get(manifest))
         .route("/icon.svg", get(icon))
+        .route("/icon.png", get(icon_png))
+        .route("/sw.js", get(service_worker))
         .route("/api/hello", get(hello))
         .route("/api/join", post(join))
         .route("/api/join/{ticket}", get(join_check))
@@ -212,7 +223,8 @@ async fn manifest(State(st): State<AppState>, headers: HeaderMap, uri: Uri) -> R
         "theme_color": "#0f1115",
         "icons": [
             { "src": icon, "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
-            { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+            { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" },
+            { "src": "/icon.png", "sizes": "192x192", "type": "image/png", "purpose": "any" }
         ]
     });
     (
@@ -234,6 +246,78 @@ async fn icon() -> Response {
         ICON_SVG,
     )
         .into_response()
+}
+
+async fn icon_png() -> Response {
+    ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "max-age=86400")], ICON_PNG).into_response()
+}
+
+/// What shows notifications while the web app isn't open. It holds no secret: a browser looks for a
+/// newer one on its own, without asking the page.
+async fn service_worker() -> Response {
+    let headers = [
+        (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+        (header::CACHE_CONTROL, "no-cache"),
+        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; connect-src 'self'"),
+    ];
+    (headers, SERVICE_WORKER).into_response()
+}
+
+/// This server has nowhere to keep who to push to.
+fn no_pushes() -> Response {
+    refuse(StatusCode::NOT_FOUND, "this hub sends no notifications to browsers")
+}
+
+fn refuse(status: StatusCode, why: impl std::fmt::Display) -> Response {
+    (status, Json(json!({ "ok": false, "error": why.to_string() }))).into_response()
+}
+
+fn push_done(done: anyhow::Result<()>) -> Response {
+    match done {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => refuse(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+/// The key a browser subscribes with.
+async fn push_key(State(st): State<AppState>) -> Response {
+    let Some(push) = &st.push else { return no_pushes() };
+    match push.public_key() {
+        Ok(key) => Json(json!({ "key": key })).into_response(),
+        Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+struct PushOn {
+    subscription: crate::push::Subscription,
+    #[serde(default)]
+    prefs: mothr_core::NotifyPrefs,
+}
+
+/// Send this browser what `prefs` say, from now on.
+async fn push_on(State(st): State<AppState>, Json(on): Json<PushOn>) -> Response {
+    let Some(push) = &st.push else { return no_pushes() };
+    let done = push.subscribe(on.subscription, on.prefs, &st.token);
+    if done.is_ok() && push.wants_inbox(&st.token) {
+        let _ = st.hub.dispatch(AppCommand::WatchGithubInbox);
+    }
+    push_done(done)
+}
+
+#[derive(Deserialize)]
+struct PushTo {
+    endpoint: String,
+}
+
+async fn push_off(State(st): State<AppState>, Json(to): Json<PushTo>) -> Response {
+    let Some(push) = &st.push else { return no_pushes() };
+    push_done(push.unsubscribe(&to.endpoint).map(drop))
+}
+
+async fn push_test(State(st): State<AppState>, Json(to): Json<PushTo>) -> Response {
+    let Some(push) = &st.push else { return no_pushes() };
+    push_done(push.test(&to.endpoint, &st.token).await)
 }
 
 async fn snapshot(State(st): State<AppState>) -> Json<HubSnapshot> {
@@ -330,11 +414,12 @@ struct ArtifactQuery {
 async fn artifact(State(st): State<AppState>, Path((id, entry)): Path<(SessionId, String)>, Query(q): Query<ArtifactQuery>) -> Response {
     let not_found = |why: &str| (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": why }))).into_response();
     let Some(session) = st.hub.session(id) else { return not_found("no such session") };
-    let found = session.entries.iter().find_map(|e| match e {
-        Entry::Artifact { id, title, kind, path, versions, .. } if *id == entry => Some((title.clone(), *kind, path.clone(), versions.clone())),
-        _ => None,
-    });
-    let Some((title, kind, live, versions)) = found else { return not_found("no such artifact") };
+    let Some(found) = session.file(&entry).filter(|f| !f.is_link()) else { return not_found("no such artifact") };
+    // A file the agent only wrote was never checked: it may lead to something that isn't for showing.
+    if found.origin == mothr_core::FileOrigin::Written && !std::fs::canonicalize(&found.path).is_ok_and(|p| mothr_core::showable(&p)) {
+        return not_found("the file is gone from the computer");
+    }
+    let mothr_core::ChatFile { title, kind, path: live, versions, .. } = found;
     let file = match q.version {
         Some(v) if v >= 1 && v <= versions.len() => versions[v - 1].file.clone(),
         Some(_) => return not_found("no such version"),
@@ -369,6 +454,34 @@ async fn artifact(State(st): State<AppState>, Path((id, entry)): Path<(SessionId
             res
         }
         Ok(Err(e)) if mothr_artifacts::is_missing(&e) => not_found("the file is gone from the computer"),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": format!("{e:#}") }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+/// Every file a chat and its subagents made for the user (a phone or browser holds only part of the
+/// transcript, so it can't work this out itself).
+async fn chat_files(State(st): State<AppState>, Path(id): Path<SessionId>) -> Response {
+    match tokio::task::spawn_blocking(move || st.hub.chat_files(id)).await {
+        Ok(Ok(files)) => Json(files).into_response(),
+        Ok(Err(e)) => (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+/// The most a chat's files may come to together to be sent as one zip.
+const MAX_ZIP_BYTES: u64 = 200 * 1024 * 1024;
+
+/// All of a chat's files in one zip.
+async fn chat_files_zip(State(st): State<AppState>, Path(id): Path<SessionId>) -> Response {
+    let made = tokio::task::spawn_blocking(move || {
+        let files: Vec<_> = st.hub.chat_files(id)?.into_iter().filter(|f| !f.is_link() && !f.missing).collect();
+        anyhow::ensure!(files.iter().filter_map(|f| f.size).sum::<u64>() <= MAX_ZIP_BYTES, "The files are too large together. Download them one by one.");
+        mothr_artifacts::zip(&files.into_iter().map(|f| (f.name(), f.path)).collect::<Vec<_>>())
+    })
+    .await;
+    match made {
+        Ok(Ok(bytes)) => ([(header::CONTENT_TYPE, "application/zip"), (header::CACHE_CONTROL, "private, no-store"), (header::CONTENT_DISPOSITION, "attachment; filename=\"files.zip\"")], bytes).into_response(),
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": format!("{e:#}") }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
     }

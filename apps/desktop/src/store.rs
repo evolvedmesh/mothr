@@ -4,9 +4,13 @@ use gpui_kit::*;
 use mothr_client::local::{Feed, HubClient, Link, Page, REJECTED};
 use mothr_client::pages::Pages;
 use mothr_core::*;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
+
+/// A chat's files are read again this long after the last thing that may have changed them.
+const FILES_AFTER: Duration = Duration::from_millis(400);
 
 pub struct Store {
     /// The hub whose chats these are: this computer's, or another's.
@@ -42,10 +46,17 @@ pub struct Store {
     pub skills_installing: Vec<SkillSource>,
     /// `gh` state, the workflow runs of the repos Mothr watches, and a sign-in in progress.
     pub github: GithubSnapshot,
+    /// What happened outside the chats lately, oldest first.
+    pub alerts: Vec<Alert>,
     /// Unsent new chats, most recently edited first (kept by the hub, shared with remote views).
     pub drafts: Vec<Draft>,
     /// What the hub knows of each chat's checkout and pull request (for the chats it was asked about).
     pub pull_requests: BTreeMap<SessionId, PrStatus>,
+    /// The files with a public link, and whether the links can be opened.
+    pub shares: Shares,
+    /// The files each chat made, as last read, for the chats that were asked about.
+    files: HashMap<SessionId, Vec<ChatFile>>,
+    reading_files: HashMap<SessionId, Task<()>>,
     /// Limit windows we already warned about (provider, account, label, level).
     warned: HashSet<(Provider, Option<AccountId>, String, UsageLevel)>,
     _task: Task<()>,
@@ -119,8 +130,12 @@ impl Store {
             skills: vec![],
             skills_installing: vec![],
             github: GithubSnapshot::default(),
+            alerts: vec![],
             drafts: vec![],
             pull_requests: BTreeMap::new(),
+            shares: Shares::default(),
+            files: HashMap::new(),
+            reading_files: HashMap::new(),
             _task: task,
         };
         store.apply_snapshot(snap);
@@ -149,8 +164,10 @@ impl Store {
         self.skills = snap.skills;
         self.skills_installing = snap.skills_installing;
         self.github = snap.github;
+        self.alerts = snap.alerts;
         self.drafts = snap.drafts;
         self.pull_requests = snap.pull_requests.into_iter().map(|p| (p.chat, p)).collect();
+        self.shares = snap.shares;
     }
 
     fn resync(&mut self, snap: HubSnapshot, on_demand: bool, cx: &mut Context<Self>) {
@@ -160,6 +177,9 @@ impl Store {
         self.apply_snapshot(snap);
         self.pages.snapshot(on_demand, taken);
         self.ask_for_pages();
+        for id in self.files.keys().copied().collect::<Vec<_>>() {
+            self.load_files(id, cx);
+        }
         cx.emit(StoreEvent::Changed);
         cx.emit(StoreEvent::Drafts);
         cx.notify();
@@ -205,6 +225,11 @@ impl Store {
                         self.ask_for_pages();
                     }
                 }
+                // A subagent's files are in its parent's list.
+                let top = self.sessions.iter().find(|s| s.meta.id == id).and_then(|s| s.meta.parent).unwrap_or(id);
+                if event.may_change_files() && self.files.contains_key(&top) {
+                    self.load_files(top, cx);
+                }
                 cx.emit(StoreEvent::Session(id, event));
             }
             HubEvent::SessionMeta { meta } => {
@@ -223,6 +248,8 @@ impl Store {
             HubEvent::SessionRemoved { id } => {
                 self.pages.forget(id);
                 self.sessions.retain(|s| s.meta.id != id);
+                self.files.remove(&id);
+                self.reading_files.remove(&id);
                 cx.emit(StoreEvent::Removed(id));
             }
             HubEvent::Usage { usage } => {
@@ -297,9 +324,21 @@ impl Store {
                 }
                 cx.emit(StoreEvent::Changed);
             }
+            HubEvent::Alert { alert } => {
+                keep_alert(&mut self.alerts, alert);
+            }
+            HubEvent::AlertsSeen { ids } => {
+                see_alerts(&mut self.alerts, &ids);
+            }
+            // That is for the other devices.
+            HubEvent::Desk { .. } => {}
             HubEvent::GithubAuth { flow } => self.github.auth = flow,
             HubEvent::PrStatus { status } => {
                 self.pull_requests.insert(status.chat, status);
+                cx.emit(StoreEvent::Changed);
+            }
+            HubEvent::Shares { shares } => {
+                self.shares = shares;
                 cx.emit(StoreEvent::Changed);
             }
             HubEvent::PrDraft { id, what, title, body, generated, error } => cx.emit(StoreEvent::PrDraft { id, what, title, body, generated, error }),
@@ -317,6 +356,16 @@ impl Store {
             HubEvent::Terminal { .. } | HubEvent::TerminalClosed { .. } => return,
         }
         cx.notify();
+    }
+
+    /// What the chats want from the user.
+    pub fn attention(&self) -> Vec<Attention> {
+        self.sessions.iter().flat_map(|s| s.attention()).collect()
+    }
+
+    /// Everything there is to notify about ([`crate::alerts`]).
+    pub fn news(&self) -> Vec<News> {
+        self.attention().iter().map(News::from).chain(self.alerts.iter().filter(|a| !a.seen).map(News::from)).collect()
     }
 
     /// A page of a chat's transcript arrived.
@@ -344,6 +393,43 @@ impl Store {
         for want in self.pages.next_requests(|id| sessions.iter().any(|s| s.meta.id == id)) {
             self.hub.request_transcript(want.session_id, want.before);
         }
+    }
+
+    /// The files a chat and its subagents made, once [`Self::load_files`] has read them.
+    pub fn chat_files(&self, id: SessionId) -> Option<&[ChatFile]> {
+        self.files.get(&id).map(Vec::as_slice)
+    }
+
+    /// One file of a chat, whichever chat's list has it.
+    pub fn chat_file(&self, id: SessionId, entry: &str) -> Option<ChatFile> {
+        let listed = || self.files.values().flatten().find(|f| f.session == id && f.entry == entry).cloned();
+        self.session(id).and_then(|s| s.file(entry)).or_else(listed)
+    }
+
+    /// Read a chat's files, and from then on whenever it may have changed them. More to read in
+    /// the meantime starts the wait again.
+    pub fn load_files(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        let hub = self.hub.clone();
+        // Kept by an older hub, or a chat only this window has (a developer hook): what is here.
+        let held: Vec<ChatFile> = self.session(id).into_iter().chain(self.children(id)).flat_map(SessionState::files).collect();
+        let first = !self.files.contains_key(&id);
+        let task = cx.spawn(async move |this, cx| {
+            if !first {
+                cx.background_executor().timer(FILES_AFTER).await;
+            }
+            let files = cx
+                .background_executor()
+                .spawn(async move { hub.chat_files(id).unwrap_or_else(|_| if hub.is_local() { look_at_files(held) } else { held }) })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                if s.files.get(&id) != Some(&files) {
+                    s.files.insert(id, files);
+                    cx.emit(StoreEvent::Changed);
+                    cx.notify();
+                }
+            });
+        });
+        self.reading_files.insert(id, task);
     }
 
     /// The chat's transcript (or what of it is held) is still on its way.

@@ -23,7 +23,7 @@ use crate::ssh::{Forward, Ssh};
 use futures::stream::{SplitSink, SplitStream};
 use futures::{SinkExt, StreamExt};
 use mothr_core::{
-    AgentKind, AppCommand, ChangesQuery, DirListing, Entry, GitChanges, FileContent, FileHit, HubEvent, HubInfo, HubSnapshot, HubState, PastChat, ProjectHit, ProjectRef, RemoteState, SessionId, SessionState,
+    AgentKind, AppCommand, ChangesQuery, ChatFile, DirListing, Entry, GitChanges, FileContent, FileHit, HubEvent, HubInfo, HubSnapshot, HubState, PastChat, ProjectHit, ProjectRef, RemoteState, SessionId, SessionState,
     Settings, SkillListing, SshTarget, Unloaded, Welcome, WorktreeStatus,
 };
 use parking_lot::{Mutex, RwLock};
@@ -638,6 +638,16 @@ impl HubClient {
         self.block(self.get_json(&format!("/api/sessions/{id}/worktree"), &[]))
     }
 
+    /// Every file a chat and its subagents made for the user.
+    pub fn chat_files(&self, id: SessionId) -> anyhow::Result<Vec<ChatFile>> {
+        self.block(self.get_json(&format!("/api/sessions/{id}/files"), &[]))
+    }
+
+    /// All of them in one zip (blocking).
+    pub fn chat_files_zip(&self, id: SessionId) -> anyhow::Result<Vec<u8>> {
+        self.block(self.fetch_bytes(&format!("/api/sessions/{id}/files.zip"), &[], "the hub couldn't pack the files"))
+    }
+
     /// The files changed in a chat's checkout, read from git on the hub's computer.
     pub fn chat_changes(&self, id: SessionId, query: ChangesQuery<'_>) -> anyhow::Result<GitChanges> {
         let mut params = vec![];
@@ -676,14 +686,16 @@ impl HubClient {
 
     /// A file of the hub's computer, by its whole path (blocking).
     pub fn fetch_file(&self, path: &Path) -> anyhow::Result<Vec<u8>> {
-        self.block(async {
-            let res = self.http.get(self.url("/api/fs/file")).query(&[("path", path.display().to_string())]).bearer_auth(self.creds().token).timeout(Duration::from_secs(120)).send().await.map_err(describe)?;
-            if !res.status().is_success() {
-                let body = res.json::<serde_json::Value>().await.ok();
-                anyhow::bail!(body.as_ref().and_then(|v| v.get("error")?.as_str().map(str::to_string)).unwrap_or_else(|| "the hub couldn't read that file".into()));
-            }
-            Ok(res.bytes().await.map_err(describe)?.to_vec())
-        })
+        self.block(self.fetch_bytes("/api/fs/file", &[("path", path.display().to_string())], "the hub couldn't read that file"))
+    }
+
+    async fn fetch_bytes(&self, route: &str, query: &[(&str, String)], refused: &str) -> anyhow::Result<Vec<u8>> {
+        let res = self.http.get(self.url(route)).query(query).bearer_auth(self.creds().token).timeout(Duration::from_secs(120)).send().await.map_err(describe)?;
+        if !res.status().is_success() {
+            let body = res.json::<serde_json::Value>().await.ok();
+            anyhow::bail!(body.as_ref().and_then(|v| v.get("error")?.as_str().map(str::to_string)).unwrap_or_else(|| refused.into()));
+        }
+        Ok(res.bytes().await.map_err(describe)?.to_vec())
     }
 
     /// Put a file on the hub's computer, where its agents can read it; its path there (blocking).

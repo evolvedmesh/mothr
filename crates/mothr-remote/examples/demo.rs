@@ -37,9 +37,27 @@ struct DemoHub {
     terminals: Arc<mothr_terminal::Terminals>,
     /// Unsent new chats, kept in memory.
     drafts: Mutex<Vec<Draft>>,
+    /// Files with a public link. The demo only pretends: its addresses lead nowhere.
+    shares: Mutex<Shares>,
 }
 
 impl DemoHub {
+    fn change_shares(&self, f: impl FnOnce(&mut Shares)) {
+        let shares = {
+            let mut shares = self.shares.lock().unwrap();
+            f(&mut shares);
+            let on = !shares.list.is_empty();
+            shares.status = SharingStatus {
+                phase: if on { SharingPhase::Online } else { SharingPhase::Off },
+                via: on.then_some(ShareVia::Tailscale),
+                base_url: on.then(|| "https://demo.example.ts.net".into()),
+                ..Default::default()
+            };
+            shares.clone()
+        };
+        let _ = self.tx.send(HubEvent::Shares { shares });
+    }
+
     /// Send the screens of terminals that changed, at most every 80 ms each (like the hub).
     async fn terminal_loop(self: Arc<Self>, dirty: Dirty) {
         loop {
@@ -334,6 +352,7 @@ impl HubApi for DemoHub {
             drafts: self.drafts.lock().unwrap().clone(),
             github: GithubSnapshot { status: GithubStatus::Ready { user: "me".into() }, ..Default::default() },
             pull_requests,
+            shares: self.shares.lock().unwrap().clone(),
             ..Default::default()
         }
     }
@@ -563,6 +582,53 @@ impl HubApi for DemoHub {
                 let _ = self.tx.send(HubEvent::PrStatus { status });
                 Ok(None)
             }
+            AppCommand::ShareFile { id, entry, expiry, password, downloads } => {
+                let file = self.session(id).and_then(|s| s.file(&entry)).ok_or_else(|| anyhow::anyhow!("no such file"))?;
+                let now = Utc::now();
+                self.change_shares(|all| match all.list.iter_mut().find(|s| s.is_of(id, &entry)) {
+                    Some(s) => s.updated_at = now,
+                    None => all.list.insert(
+                        0,
+                        Share {
+                            id: new_entry_id(),
+                            session: id,
+                            entry: entry.clone(),
+                            title: file.title,
+                            kind: file.kind,
+                            path: file.path,
+                            token: generate_token(),
+                            created_at: now,
+                            updated_at: now,
+                            expires_at: expiry.unwrap_or_default().from(now),
+                            password: password.is_some(),
+                            downloads,
+                            opens: 0,
+                            last_opened: None,
+                        },
+                    ),
+                });
+                Ok(None)
+            }
+            AppCommand::ChangeShare { share, expiry, password, downloads } => {
+                self.change_shares(|all| {
+                    if let Some(s) = all.list.iter_mut().find(|s| s.id == share) {
+                        if let Some(e) = expiry {
+                            s.expires_at = e.from(Utc::now());
+                        }
+                        s.password = password.map_or(s.password, |p| !p.is_empty());
+                        s.downloads = downloads.unwrap_or(s.downloads);
+                    }
+                });
+                Ok(None)
+            }
+            AppCommand::StopShare { share } => {
+                self.change_shares(|all| all.list.retain(|s| s.id != share));
+                Ok(None)
+            }
+            AppCommand::StopAllShares => {
+                self.change_shares(|all| all.list.clear());
+                Ok(None)
+            }
             other => {
                 let _ = self.tx.send(HubEvent::Toast {
                     level: NoticeLevel::Info,
@@ -746,7 +812,51 @@ fn demo_sessions() -> Vec<SessionState> {
         "Fix flaky test",
         SessionStatus::Error("agent crashed".into()),
     );
-    vec![a, b, c, d, e]
+    let mut all = vec![a, b, c, d, e];
+    // A chat of many turns, to try scrolling through one: MOTHR_DEMO_LONG=<turns>.
+    if let Some(turns) = std::env::var("MOTHR_DEMO_LONG").ok().and_then(|n| n.parse().ok()) {
+        let mut long = mk(AgentKind::ClaudeCode, "/home/me/projects/mothr", "Move the hub to a background process", SessionStatus::Idle);
+        long.entries = long_transcript(turns);
+        all.insert(1, long);
+    }
+    all
+}
+
+/// `turns` questions with the reasoning, tool calls and answers of an agent, in varying shapes.
+fn long_transcript(turns: usize) -> Vec<Entry> {
+    const ASKS: [&str; 5] = [
+        "The hub should keep running when the window closes. Where do we start?",
+        "ok, and what happens to a chat that is waiting for me?",
+        "Can you check why the second client gets the events twice?",
+        "Write a test for that",
+        "Good. Now make it work on Windows too, and tell me what you changed.",
+    ];
+    const ANSWERS: [&str; 5] = [
+        "The window owns the hub today, so closing it stops every agent. Three things have to move:\n\n1. **The process.** `mothr-hubd` holds the hub and outlives the app.\n2. **The lock.** One hub per data folder, or two of them write the same transcript.\n3. **The way in.** The app finds it through `hub.json`.\n\nI'd start with the lock, because everything else depends on it.",
+        "It keeps waiting. The request stays in the transcript, and the next client that connects sees it.",
+        "Both listeners were on the same channel: the snapshot subscribed before it was sent, and the socket subscribed again.\n\n```rust\nlet rx = hub.subscribe();\nlet snapshot = hub.snapshot();\nsocket.send(snapshot).await?;\nforward(rx, socket).await\n```\n\nNow there is one subscription, taken *before* the snapshot, so nothing is lost in between either.",
+        "Added `reconnecting_client_hears_each_event_once`. It connects, drops the socket halfway through a turn, connects again and counts.\n\n| case | before | after |\n|---|---|---|\n| first connection | 1 | 1 |\n| after a reconnect | 2 | 1 |\n| two clients | 1 each | 1 each |",
+        "Windows has no `setsid`, so the hub starts with `DETACHED_PROCESS` and no console window.\n\n- `process.rs` picks the flags for each system\n- `lock.rs` uses `LockFileEx` there\n- The installer stops a running hub before it replaces the file\n\n> The hub's log is in the data folder, as on the other systems.\n\nTested under Wine: start, close the window, open it again, and the chat was still going.",
+    ];
+    let tool = |id: String, title: &str, kind, input: &str, output: Option<&str>| {
+        Entry::Tool(ToolCall { id, name: "Tool".into(), title: title.into(), kind, status: ToolStatus::Completed, input: Some(input.into()), output: output.map(Into::into), diffs: vec![], locations: vec![], declined: false })
+    };
+    (0..turns)
+        .flat_map(|n| {
+            let k = n % ASKS.len();
+            let mut turn = vec![
+                Entry::User { id: format!("lu{n}"), text: format!("{} ({})", ASKS[k], n + 1), attachments: vec![], at: Utc::now(), agent_ref: None, prev_ref: None },
+                Entry::Thinking { id: format!("lt{n}"), text: "Let me look at how the hub is started and who holds it.".into(), streaming: false },
+                tool(format!("lr{n}"), "Read hub.rs", ToolKind::Read, "crates/mothr-hub/src/lib.rs", None),
+                tool(format!("ls{n}"), "Search", ToolKind::Search, "subscribe\\(", Some("crates/mothr-hub/src/lib.rs:214")),
+            ];
+            if k != 1 {
+                turn.push(tool(format!("lx{n}"), "Bash", ToolKind::Execute, "cargo test -p mothr-hub", Some("test result: ok. 41 passed; 0 failed")));
+            }
+            turn.push(Entry::Assistant { id: format!("la{n}"), text: ANSWERS[k].into(), streaming: false });
+            turn
+        })
+        .collect()
 }
 
 /// A personal and a work subscription of Claude Code.
@@ -798,6 +908,7 @@ async fn main() -> anyhow::Result<()> {
         usage: demo_usage(),
         terminals,
         drafts: Mutex::new(demo_drafts()),
+        shares: Mutex::default(),
     });
     let _ = HUB.set(hub.clone());
     // The chart the Claude chat "produced". Only with a throwaway profile: never write into
@@ -824,7 +935,11 @@ async fn main() -> anyhow::Result<()> {
         tunnel: TunnelKind::None,
         ..Default::default()
     };
-    let server = RemoteServer::start(hub.clone(), settings).await?;
+    // Browsers can turn on notifications; only a throwaway profile remembers them.
+    let server = match std::env::var_os("MOTHR_HOME") {
+        Some(_) => RemoteServer::start_with_push(hub.clone(), settings, data_dir().join("push.json")).await?,
+        None => RemoteServer::start(hub.clone(), settings).await?,
+    };
     println!(
         "Mothr remote demo: {}",
         server.pairing_url().unwrap_or_default()

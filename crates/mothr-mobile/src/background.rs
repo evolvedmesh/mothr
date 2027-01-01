@@ -1,13 +1,14 @@
-//! The computers while the app isn't on screen: stay connected, and turn every request an agent is
-//! blocked on into a notification that can answer it.
+//! The computers while the app isn't on screen: stay connected, and turn what the user wants to
+//! hear about into notifications. A request an agent is blocked on can be answered from its own.
 //!
 //! On screen, the app has its own connections, and shows what needs the user itself. The process may
 //! also run with no screen at all, when the system brings the connection service back.
 
-use crate::bridge::{Notice, NoticeReply, shell};
+use crate::bridge::{Notice, NoticeLook, NoticeReply, Ring, shell};
 use crate::saved::{self, Computer, Saved};
-use mothr_client::{Attention, AttentionKind, Client, ClientError, ConnectionState};
-use mothr_core::{AppCommand, SessionCommand};
+use chrono::{DateTime, TimeDelta, Utc};
+use mothr_client::{Client, ClientError, ConnectionState, News, NotifyKind};
+use mothr_core::{AppCommand, Fresh, NotifyStyle, SessionCommand, join_context};
 use parking_lot::Mutex;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,6 +21,8 @@ const START_DELAY: Duration = Duration::from_millis(1500);
 const SETTLE: Duration = Duration::from_millis(250);
 /// Android gives a notification's action ten seconds.
 const ANSWER_LIMIT: Duration = Duration::from_secs(9);
+/// How far back the system may have kept the process from running without anything going untold.
+const MISSED: TimeDelta = TimeDelta::minutes(5);
 
 static WATCH: Mutex<Watch> = Mutex::new(Watch::new());
 
@@ -28,14 +31,23 @@ struct Watched {
     client: Client,
     /// Connected from here.
     on: bool,
-    /// Requests that were told about, by [`Attention::key`]. They stay after an answer was given
-    /// here until the computer has taken it.
-    seen: HashSet<String>,
-    /// Those whose notification is up.
+    /// What was told about. An answered request stays known until the computer has the answer.
+    fresh: Fresh,
+    /// Looked at since it was connected from here.
+    looked: bool,
+    /// Asked to follow the user's GitHub notifications, over this connection.
+    asked_inbox: bool,
+    /// The keys whose notification is up, and goes when they are over.
     shown: HashSet<String>,
+    /// The user is at that computer, in Mothr.
+    at_desk: bool,
 }
 
 impl Watched {
+    fn new(computer: Computer, client: Client) -> Self {
+        Self { computer, client, on: false, fresh: Fresh::default(), looked: false, asked_inbox: false, shown: HashSet::new(), at_desk: false }
+    }
+
     fn notice_key(&self, key: &str) -> String {
         format!("{}/{key}", self.computer.id())
     }
@@ -50,55 +62,107 @@ impl Watched {
         for key in std::mem::take(&mut self.shown) {
             shell().notifier.withdraw(self.notice_key(&key));
         }
-        self.seen.clear();
     }
 
-    /// Notify about new requests, and withdraw the answered ones.
-    fn track(&mut self, label: Option<&str>) {
+    /// Notify about what is new since `since`, and withdraw what is over. Returns when to look
+    /// again although nothing changed.
+    fn track(&mut self, saved: &Saved, label: Option<&str>, since: DateTime<Utc>) -> Option<Duration> {
         let info = self.client.connection();
+        let connected = info.state == ConnectionState::Connected;
+        self.asked_inbox &= connected;
         // What was there before the connection dropped says nothing about now.
-        if !self.on || !info.loaded || info.state != ConnectionState::Connected {
-            return;
+        if !self.on || !info.loaded || !connected {
+            return None;
         }
-        let waiting: Vec<Attention> = self.client.with(|s| s.attention()).into_iter().filter(|a| a.kind.is_waiting()).collect();
-        for a in &waiting {
-            if self.seen.insert(a.key.clone()) {
-                self.shown.insert(a.key.clone());
-                shell().notifier.show(notice(self.notice_key(&a.key), self.computer.id(), label, a));
+        if !self.asked_inbox && saved.notifications.is_on(NotifyKind::GithubInbox) {
+            self.asked_inbox = true;
+            let client = self.client.clone();
+            std::thread::spawn(move || _ = futures::executor::block_on(client.command(AppCommand::WatchGithubInbox)));
+        }
+        let (news, desk) = self.client.with(|s| (s.news(), s.desk));
+        let news: Vec<News> = news.into_iter().filter(|n| saved.notifications.is_on(n.kind)).collect();
+        if desk.here && !self.at_desk {
+            // Whatever rings is on the screen in front of them now.
+            for n in news.iter().filter(|n| self.shown.contains(&n.key) && saved.notifications.style(n.kind) == NotifyStyle::Ring) {
+                shell().notifier.withdraw(self.notice_key(&n.key));
+                shell().notifier.show(notice(self.notice_key(&n.key), self.computer.id(), label, saved, n, true));
             }
         }
-        let keys: HashSet<&String> = waiting.iter().map(|a| &a.key).collect();
-        self.seen.retain(|k| keys.contains(k));
-        for gone in self.shown.iter().filter(|k| !keys.contains(k)).cloned().collect::<Vec<_>>() {
-            self.withdraw(&gone);
+        self.at_desk = desk.here;
+        let changed = self.fresh.look(news, Utc::now(), desk);
+        let first = !std::mem::replace(&mut self.looked, true);
+        for n in changed.new {
+            // The user has seen it in the app: it is only there to be found again.
+            let quiet = first && n.at < since;
+            shell().notifier.show(notice(self.notice_key(&n.key), self.computer.id(), label, saved, &n, quiet));
+            self.shown.insert(n.key);
         }
+        changed.gone.iter().for_each(|k| self.withdraw(k));
+        changed.again
     }
 }
 
-fn notice(key: String, computer: &str, label: Option<&str>, a: &Attention) -> Notice {
-    let mut context: Vec<&str> = Vec::new();
-    for part in [label.unwrap_or_default(), &a.project, &a.chat_title] {
-        if !part.trim().is_empty() && !context.contains(&part) {
-            context.push(part);
-        }
+fn look(kind: NotifyKind) -> NoticeLook {
+    match kind {
+        NotifyKind::Permission => NoticeLook::Permission,
+        NotifyKind::Question => NoticeLook::Question,
+        NotifyKind::Finished => NoticeLook::Done,
+        NotifyKind::Failed | NotifyKind::RunFailed => NoticeLook::Failed,
+        _ => NoticeLook::News,
     }
+}
+
+fn notice(key: String, computer: &str, label: Option<&str>, saved: &Saved, n: &News, quiet: bool) -> Notice {
+    let rings = saved.notifications.style(n.kind) == NotifyStyle::Ring && !quiet;
     Notice {
         key,
         computer: computer.to_string(),
-        chat: a.chat.to_string(),
-        permission: a.kind == AttentionKind::Permission,
-        title: a.title.clone(),
-        body: a.text.clone(),
-        context: context.join(" · "),
-        color: a.agent.accent(),
-        replies: a
+        chat: n.chat.map(|c| c.to_string()).unwrap_or_default(),
+        url: n.url.clone(),
+        link: n.link().map(|(label, _)| label.to_string()),
+        look: look(n.kind),
+        waiting: n.kind.is_waiting(),
+        quiet,
+        ring: rings.then(|| saved.ring()),
+        title: n.title.clone(),
+        body: n.body.clone(),
+        context: join_context(&[label.unwrap_or_default(), &n.context]),
+        color: n.color,
+        replies: n
             .replies
             .iter()
             .filter_map(|r| Some(NoticeReply { label: r.label.clone(), allow: r.allow, command: serde_json::to_string(&r.command).ok()? }))
             .collect(),
-        updated_ms: a.at.timestamp_millis(),
+        updated_ms: n.at.timestamp_millis(),
     }
 }
+
+/// Show one that means nothing, to see and hear what they are like.
+pub fn try_out(style: NotifyStyle) {
+    // One from before is still up: this one should be heard too.
+    shell().notifier.withdraw("try".into());
+    let ring = (style == NotifyStyle::Ring).then(|| Ring { after_secs: 0, ..saved::load().ring() });
+    shell().notifier.show(Notice {
+        key: "try".into(),
+        computer: String::new(),
+        chat: String::new(),
+        url: None,
+        link: None,
+        look: NoticeLook::Question,
+        waiting: true,
+        quiet: false,
+        title: if ring.is_some() { "Test call" } else { "Notifications are working" }.into(),
+        body: "When an agent has a question, you can read it here and pick an answer.".into(),
+        context: "Mothr".into(),
+        color: VIOLET,
+        ring,
+        replies: vec![],
+        updated_ms: Utc::now().timestamp_millis(),
+    });
+}
+
+/// Mothr's own color.
+const VIOLET: u32 = 0x8B7CF6;
 
 struct Watch {
     /// Nothing connects before the app had a chance to come on screen.
@@ -111,12 +175,19 @@ struct Watch {
     saved: Saved,
     computers: Vec<Watched>,
     status: String,
+    /// When the app left the screen: what happened before, the user has seen there.
+    since: Option<DateTime<Utc>>,
+    /// Going to look again by itself.
+    again: bool,
 }
 
 impl Watch {
     const fn new() -> Self {
-        let saved = Saved { computers: Vec::new() };
-        Self { started: false, on_screen: false, enabled: false, stopped: false, saved, computers: Vec::new(), status: String::new() }
+        Self { started: false, on_screen: false, enabled: false, stopped: false, saved: Saved::new(), computers: Vec::new(), status: String::new(), since: None, again: false }
+    }
+
+    fn since(&mut self) -> DateTime<Utc> {
+        *self.since.get_or_insert_with(|| Utc::now() - MISSED)
     }
 
     /// Take over the paired computers from what the app saved.
@@ -133,7 +204,7 @@ impl Watch {
             match Client::new(&computer.link) {
                 Ok(client) => {
                     listen(&client, computer.id().to_string());
-                    self.computers.push(Watched { computer: computer.clone(), client, on: false, seen: HashSet::new(), shown: HashSet::new() });
+                    self.computers.push(Watched::new(computer.clone(), client));
                 }
                 Err(e) => log::warn!("{}: {e}", computer.id()),
             }
@@ -148,8 +219,10 @@ impl Watch {
             return;
         }
         let on = self.enabled && !self.stopped && !self.on_screen;
+        let since = self.since();
         for w in &mut self.computers {
             if on && !w.on {
+                (w.fresh, w.looked) = (Fresh::since(since), false);
                 w.client.connect();
             } else if !on && w.on {
                 w.client.disconnect();
@@ -166,9 +239,20 @@ impl Watch {
 
     fn track(&mut self) {
         let several = self.saved.computers.len() > 1;
+        let since = self.since();
+        let mut again: Option<Duration> = None;
         for w in &mut self.computers {
             let label = several.then(|| self.saved.label(&w.computer));
-            w.track(label.as_deref());
+            let wait = w.track(&self.saved, label.as_deref(), since);
+            again = again.into_iter().chain(wait).min();
+        }
+        if let Some(wait) = again.filter(|_| !std::mem::replace(&mut self.again, true)) {
+            std::thread::spawn(move || {
+                std::thread::sleep(wait);
+                let mut watch = WATCH.lock();
+                watch.again = false;
+                watch.track();
+            });
         }
         // The app counts for itself while it is on screen.
         if self.computers.iter().any(|w| w.on && w.client.connection().loaded) {
@@ -266,6 +350,9 @@ pub fn screen(on: bool) {
     if on {
         watch.stopped = false;
     }
+    if !on && (watch.on_screen || watch.since.is_none()) {
+        watch.since = Some(Utc::now());
+    }
     if watch.on_screen != on || !watch.started {
         (watch.on_screen, watch.started) = (on, true);
         watch.settle();
@@ -284,7 +371,7 @@ pub fn answer(notice_key: &str, computer: &str, chat: &str, command: &str) {
         let mut watch = WATCH.lock();
         let watched = watch.computers.iter_mut().find(|w| w.computer.id() == computer);
         watched.map(|w| {
-            // Off the shade right away; it stays "seen" until the computer has it.
+            // Off the shade right away; it stays known until the computer has it.
             if let Some(key) = notice_key.strip_prefix(&w.notice_key("")) {
                 w.shown.remove(key);
             }
@@ -299,19 +386,37 @@ pub fn answer(notice_key: &str, computer: &str, chat: &str, command: &str) {
         && let Some(key) = notice_key.strip_prefix(&w.notice_key(""))
     {
         // Still waiting: ask again.
-        w.seen.remove(key);
+        w.fresh.forget(key);
     }
     watch.track();
     shell().notifier.failed(reason);
+}
+
+/// What a notification tells was looked at. When the computer can't be told, it stays new there.
+pub fn seen(notice_key: &str, computer: &str) {
+    let found = {
+        let watch = WATCH.lock();
+        let w = watch.computers.iter().find(|w| w.computer.id() == computer);
+        w.and_then(|w| Some((w.client.clone(), News::alert_of(notice_key.strip_prefix(&w.notice_key(""))?)?.to_string())))
+    };
+    if let Some((client, id)) = found
+        && let Err(e) = post(client, AppCommand::SeeAlerts { ids: vec![id] })
+    {
+        log::debug!("{computer}: {e}");
+    }
 }
 
 fn send(client: Option<Client>, chat: &str, command: &str) -> Result<(), String> {
     let client = client.ok_or("That computer isn't paired anymore")?;
     let id = chat.parse().map_err(|_| "That chat is gone")?;
     let command: SessionCommand = serde_json::from_str(command).map_err(|e| e.to_string())?;
+    post(client, AppCommand::Session { id, command })
+}
+
+fn post(client: Client, command: AppCommand) -> Result<(), String> {
     let (tx, rx) = mpsc::channel::<Result<(), ClientError>>();
     std::thread::spawn(move || {
-        let sent = futures::executor::block_on(client.command(AppCommand::Session { id, command }));
+        let sent = futures::executor::block_on(client.command(command));
         let _ = tx.send(sent.map(drop));
     });
     match rx.recv_timeout(ANSWER_LIMIT) {

@@ -119,7 +119,7 @@ impl RemoteHost {
             let routes = move |status: &tokio::sync::watch::Sender<RemoteStatus>| {
                 crate::admin::routes(Admin { hub: admin.hub.clone(), remote: admin.clone(), started_at: admin.started_at, clients: status.clone(), quit: admin.quit.clone() })
             };
-            match mothr_remote::RemoteServer::start_with_door(hub, settings, this.door.clone(), routes).await {
+            match mothr_remote::RemoteServer::start_with_door(hub, settings, this.door.clone(), Some(mothr_core::data_dir().join("push.json")), routes).await {
                 Ok(server) => {
                     let mut rx = server.subscribe_status();
                     *this.status.lock() = server.status();

@@ -197,6 +197,23 @@ ready to install.
     PowerPoint files yet, only their alt text.
   - The phone app and the web app open them full screen (web pages run in a sandboxed frame)
     and share or save an export.
+- **Every file a chat made, in one list.** The Files button in a chat's header (a chip on the
+  phone and the web; "Show Files" in the command palette) lists what the agent showed and the
+  documents, pages, pictures and office files it only wrote, its subagents' too, with claude.ai
+  artifacts among them. It works for older chats as well: the list comes from the transcript.
+  - Open a file, export it, copy its path, show it in its folder, or **Ask for a change**, which
+    names it in your next message. **Download all** saves them as one zip.
+  - **Share with a link** gives a file a public address. Anyone with the link sees that file and
+    nothing else: the address holds a 192-bit secret, and a separate small server that knows only
+    the shared copies answers it. You choose when it ends (7 days unless you change it), whether
+    it asks for a password and whether the file can be downloaded, see how often it was opened,
+    and stop it at any time. People see a copy from when you shared; when the file changes you
+    decide whether to update the link. Web pages an agent made run in a sandboxed frame.
+  - Links need [Tailscale](https://tailscale.com/download) (with Funnel), `cloudflared` or
+    `devtunnel` on the chat's computer, and work while it is on and running Mothr. The tunnel runs
+    only while something is shared. With Tailscale the address stays the same; the other two get a
+    new one each time they start, so links sent before stop working. Settings → Remote → Shared
+    files picks which one, how long new links work, and lists every link.
 - **Each agent's own permission modes**, under its own names, and nothing else: Claude Code
   has Manual, Accept edits, Plan, Auto and Bypass Permissions; Copilot has Agent, Plan, Assisted,
   Allow All and Autopilot; Codex has Read Only, Default and Full Access; OpenCode has Build and
@@ -350,7 +367,8 @@ ready to install.
 - **Git graph.** A repo's history as lanes and commits, laid out like VS Code's Git Graph: the
   same lanes and colors, the same menus in the same order, the same double-clicks. A chat's
   header has a git graph button (repos only) that opens it beside the chat, with a button to
-  take the whole area; the Repos page has one too.
+  take the whole area; the Repos page has one too. Drag its edge to resize it: Mothr keeps the
+  width for every panel beside a chat (changes and artifacts too), and a double-click resets it.
   - *Labels.* A local branch and its copies on the remotes at the same commit are one label
     (`main | origin`); each part has its own menu. A branch that isn't level with its remote
     shows how many commits it is behind and ahead. Tags and stashes have labels too, and the
@@ -385,7 +403,8 @@ ready to install.
   checkouts, fetches, edits). Desktop only.
 - **Chats side by side.** Drag a chat from the sidebar onto the main area (or right-click →
   Open beside, or `Ctrl+\` and pick one) to open it in a pane next to the one you're in, as
-  many as you like (the area scrolls sideways when they get narrow). Each pane is a full chat
+  many as you like (the area scrolls sideways when they get narrow). Drag the edge between two
+  panes to resize them; double-click it to make them all the same width. Each pane is a full chat
   with its own composer; its X closes it, the chat stays in the sidebar. A chat's menu (or
   `Ctrl+Alt+O`) moves it to a window of its own that shows only the chat. Panes aren't
   remembered across restarts, and the web app and phone don't have them.
@@ -536,8 +555,29 @@ ready to install.
   be reached on the LAN, directly over your **Tailscale** tailnet (no extra setup beyond being
   signed in), or through **Dev Tunnels**. The app shows a QR code for pairing.
 - **Mothr mobile** (`apps/mobile`). A native remote built on the same Rust session model,
-  released for Android (the iOS app builds from source on a Mac). It stays connected in the background and sends a notification when an agent needs a
-  permission or an answer. Allow, Deny or an answer can be tapped right on the notification.
+  released for Android (the iOS app builds from source on a Mac). It stays connected in the
+  background, so your phone hears right away when an agent needs you.
+- **Notifications** on the desktop, the phone and in the browser. Each device has its own choice
+  (Settings → Notifications):
+  - On from the start: a chat asks a question or needs permission. Allow, Deny and short answers
+    are buttons on the notification, and it goes away once the request is answered anywhere.
+  - **Quiet while you are at the desktop app:** phones and browsers say nothing while you use
+    Mothr on your computer. Once you lock it, stay in another app or touch nothing for 2 minutes
+    (your choice), they tell you what still waits.
+  - **In the sidebar,** a chat with something new has a bell with a count; click it for its failed
+    runs and pull request news, each with a button to its page on GitHub. The bell at the top
+    lists everything. Read on one device is read on all.
+  - Off until you turn them on: a chat finished or stopped with an error, a workflow run failed or
+    passed, a chat's pull request was reviewed, commented on, merged or closed, your own GitHub
+    notifications, and a limit that is nearly used up or started over.
+  - **Ring like a call** (Android), through the phone's own call system: a request lights up the
+    lock screen and rings until you answer, decline, or 45 seconds pass. On for questions and permissions; each kind of
+    notification can be set to Off, Notify or Ring, and ringing can wait a while first or sound
+    even when the phone is on silent.
+  - The browser gets its notifications through its maker's push service, end-to-end encrypted,
+    with the page closed too. Browsers allow that only over https (such as Dev Tunnels)
+    or on `localhost`. On an iPhone or iPad, add Mothr to the home screen first.
+  - The desktop app notifies while it is running and you are in another app.
 - **Review agent changes.** Every file edit shows as a real line diff with syntax highlighting.
   The **Changes** panel (the diff button in a chat's header) lists the chat's changes in unified
   or split view:
@@ -666,7 +706,7 @@ crates/
   mothr-ui         the GPUI components the desktop, phone and web apps share
   mothr-pocket     the phone's and the browser's screens, on mothr-ui and mothr-client
   mothr-remote     axum server + the embedded web app, tunnels, QR; the hub's own endpoint for
-                   the desktop app
+                   the desktop app; the separate server behind public links to files
   mothr-hubd       the background hub: `mothr-hubd` runs the hub and the remote server in a
                    process of its own (no GPU or display libraries needed)
   mothr-client     remote-API client of the phone and web apps; `local` is the
@@ -786,6 +826,7 @@ The workflows' headers list the secrets they need; the `release` skill has the d
   app: stop it with Settings → Background hub → Restart hub, `kill $(sed -n 's/.*"pid": *\([0-9]*\).*/\1/p' <dir>/data/hub.json)`,
   or leave it to exit when idle. `MOTHR_HUB_IDLE_SECS=<n>` changes how long that takes,
   `MOTHR_HUB_LOG=stderr` runs `mothr-hubd` logging to the terminal.
+- `MOTHR_DEV_AWAY=1`: notify as if you were always in another app.
 - `MOTHR_DEV_COMPUTER=<name>`: put that saved computer on screen once it connects.
   `MOTHR_OPEN=computers|add-computer|chat|chatgraph` opens the switcher, the Add computer form,
   the newest chat, or the newest chat with its git graph.
@@ -802,6 +843,7 @@ The workflows' headers list the secrets they need; the `release` skill has the d
   encode_bench [picture.png]` times the GPU and software encoders at 1080p, 1440p and 4K, with
   their bitrate and PSNR (`CONVERSION=1`: the RGB-to-YUV conversion alone).
 - `MOTHR_DEV_QUIT_MS=<n>`: quit the app after `n` ms, as Ctrl+Q does (to try what quitting leaves running).
+- `MOTHR_DEV_NEWS=open`: start with the list of notifications open.
 - `MOTHR_DEV_ACTIONS=open`: start the GitHub Actions popovers open (for screenshots).
 - `MOTHR_DEV_GRAPH=select|cleanup|switch:<branch>`: the git graph selects a commit and its first
   file, shows what Clean up would offer, or switches branch as a double-click does, when it opens (`MOTHR_OPEN=graph`, or `project:<path>:@graph`).
@@ -814,6 +856,8 @@ The workflows' headers list the secrets they need; the `release` skill has the d
   opens Discover on the Skills page, browsing a popular repo; `skills:search:<query>` searches.
 - `MOTHR_DESIGN_PAGE=overview|color|type|space|elevation|component:<n>|screen:<n>`: the page a
   design opens on. `MOTHR_DESIGN_EXPORT=menu|html|storybook` opens the export menu or exports.
+- `MOTHR_OPEN=files|files:share|files:shared`: the newest chat with its Files panel open, and the
+  share dialog of its first file that isn't shared, or is.
 - `MOTHR_OPEN=artifact:<document|slides|html|image>:<path>`: a chat whose agent made that file,
   with the Artifact panel open on it. `MOTHR_DEV_SLIDE=<n>` starts a deck on slide n.
   `MOTHR_WEBVIEW=<path>` names the `mothr-webview` helper (otherwise the one next to `mothr`).
