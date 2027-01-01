@@ -5058,7 +5058,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-agents"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5077,7 +5077,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-app"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5112,7 +5112,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-artifacts"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5128,7 +5128,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-client"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5157,7 +5157,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5176,7 +5176,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-design"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5189,7 +5189,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-emoji"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "gpui-pre",
@@ -5200,7 +5200,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-git"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5217,7 +5217,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-github"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "chrono",
  "mothr-core",
@@ -5231,7 +5231,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-hub"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5258,7 +5258,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-hubd"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5287,7 +5287,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-mobile"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "android_logger",
  "anyhow",
@@ -5315,7 +5315,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-pocket"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5334,7 +5334,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-projects"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5351,7 +5351,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-remote"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -5380,7 +5380,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-screen"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -5421,7 +5421,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-skills"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5439,7 +5439,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-terminal"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -5453,7 +5453,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-ui"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "async-channel",
  "chrono",
@@ -5468,7 +5468,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-update"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -5486,7 +5486,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-usage"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5503,7 +5503,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-web"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "futures",
  "gpui-kit",
@@ -5521,7 +5521,7 @@ dependencies = [
 
 [[package]]
 name = "mothr-webview"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "tao",
  "wry",
