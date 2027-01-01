@@ -40,21 +40,39 @@ the screen moves with it.
 
 ## Background and notifications
 
-When an agent stops to ask for a permission or to ask a question, the phone notifies you, even
-when the app is closed. Rust (`crates/mothr-mobile/src/background.rs`) decides what to notify from
-`Client::attention()` and hands it to the shell. Each request notifies once, and only while the
-app is off screen. The notification goes away as soon as the request is answered anywhere.
+When an agent stops to ask for a permission or to ask a question, the phone tells you, even when
+the app is closed. Rust (`crates/mothr-mobile/src/background.rs`) decides what to tell from
+`Store::news()` and the phone's own choices (Settings → Notifications, kept in `saved.rs`), and
+hands it to the shell. Each thing is told once, and only while the app is off screen. A request's
+notification goes away as soon as it is answered anywhere.
+
+While you use Mothr's desktop app on a computer, its hub says so (`Store::desk`) and nothing is told
+here. What still waits when you leave is told then, and a ring stops when you come back.
+
+Every kind can be Off, Notify or Ring. Questions and permissions ring from the start; finished
+chats, GitHub and limits are off.
 
 - **Android:** while paired, a foreground service (`ConnectionService`, type `remoteMessaging`)
   keeps the connection open. It shows a quiet ongoing notification ("Connected to …" / "2 chats
   need you") with a **Disconnect** action, which stops it until you open the app again. Requests
   appear on the high-priority "Needs you" channel, with Allow / Deny for permissions and the
   answers of a single-choice question with up to three options as buttons. Tapping one opens the
-  chat. If Android kills the process, the service restarts and reconnects on its own.
+  chat. If Android kills the process, the service restarts and reconnects on its own, and it starts
+  again after the phone restarts.
+- **Ringing (Android):** a call of Android's own Telecom system (`Calls.kt`, a self-managed
+  `ConnectionService`), so headsets and the volume and power buttons work as for any call, and
+  nothing rings into a phone call. `Ringing.kt` decides when; the notification is a `CallStyle`
+  one, and `RingActivity` shows the request over the lock screen with its quick replies. **Answer**
+  opens the chat. **Decline**, or 45 seconds, leaves a silent notification. One request rings at a
+  time. "Ring when the phone is on silent" uses the alarm volume
+  instead. Android 14 and newer may ask for the "full screen notifications" permission, and some
+  phones stop the connection unless Mothr is exempt from battery optimization; the Notifications
+  page shows a row for each one that is missing.
 - **iOS:** iOS doesn't let apps keep a socket open in the background. Mothr stays connected for
   iOS's grace period (about 30 s), then checks in through background app refresh, which iOS
   schedules at its own discretion. Instant delivery would need pushes through APNs, which need an
-  Apple developer key and a relay server. That isn't built.
+  Apple developer key and a relay server. That isn't built. There is no ringing either: what would
+  ring is a time-sensitive notification.
 
 Turning off background connections in the app's settings turns all of this off.
 

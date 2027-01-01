@@ -13,6 +13,7 @@ mod host;
 mod hub;
 mod motion;
 mod new_chat;
+mod notifications;
 mod pair;
 pub mod platform;
 mod prefs;

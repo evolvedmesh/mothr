@@ -98,15 +98,15 @@ impl ChatPage {
             self.question.update(cx, |_, cx| cx.notify());
             self.push_editor_info(cx);
             if let Some(s) = &self.seen {
-                if s.meta.unread {
-                    // On screen, so read.
-                    drop(self.hub.read(cx).client.command(AppCommand::MarkRead { id: self.id }));
-                }
                 let print = s.changes_fingerprint();
                 if self.stats.0 != print {
                     self.stats = (print, ChangeSummary::of(&s.file_changes()).stats);
                 }
             }
+        }
+        // On screen, so read, once the user is there.
+        if self.seen.as_ref().is_some_and(|s| s.meta.unread) && platform(cx).watched() {
+            drop(self.hub.read(cx).client.command(AppCommand::MarkRead { id: self.id }));
         }
         cx.notify();
     }

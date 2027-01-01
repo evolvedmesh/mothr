@@ -12,10 +12,13 @@
 //!
 //! [`share`] is a second server, for public links to files: it shares no route, token or state
 //! with this one.
+//!
+//! Browsers that turned notifications on get them by Web Push ([`push`]), page open or not.
 
 mod auth;
 pub mod door;
 pub mod nearby;
+mod push;
 mod server;
 pub mod share;
 mod web;
@@ -23,6 +26,7 @@ mod tailnet;
 mod tunnel;
 
 use mothr_core::{HubApi, RemoteSettings, TunnelKind};
+use std::path::PathBuf;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::time::Duration;
@@ -59,7 +63,12 @@ impl RemoteServer {
         hub: Arc<dyn HubApi>,
         settings: RemoteSettings,
     ) -> anyhow::Result<RemoteServer> {
-        Self::start_on(hub, settings, 10, None, |_| axum::Router::new()).await
+        Self::start_on(hub, settings, 10, None, None, |_| axum::Router::new()).await
+    }
+
+    /// [`Self::start`], and browsers can turn on notifications. `push_file` keeps who did.
+    pub async fn start_with_push(hub: Arc<dyn HubApi>, settings: RemoteSettings, push_file: PathBuf) -> anyhow::Result<RemoteServer> {
+        Self::start_on(hub, settings, 10, None, Some(push::Push::open(push_file)), |_| axum::Router::new()).await
     }
 
     /// [`Self::start`] with `extra` routes (with the same authentication), made from the
@@ -74,19 +83,21 @@ impl RemoteServer {
         settings: RemoteSettings,
         extra: impl FnOnce(&watch::Sender<RemoteStatus>) -> axum::Router<server::AppState>,
     ) -> anyhow::Result<RemoteServer> {
-        Self::start_on(hub, settings, 0, None, extra).await
+        Self::start_on(hub, settings, 0, None, None, extra).await
     }
 
     /// [`Self::start_with`], and other computers may find this one and join it through `door`
-    /// (it follows `settings.trust_tailnet`).
+    /// (it follows `settings.trust_tailnet`). With a `push_file` browsers can turn on
+    /// notifications, as in [`Self::start_with_push`].
     pub async fn start_with_door(
         hub: Arc<dyn HubApi>,
         settings: RemoteSettings,
         door: Arc<Door>,
+        push_file: Option<PathBuf>,
         extra: impl FnOnce(&watch::Sender<RemoteStatus>) -> axum::Router<server::AppState>,
     ) -> anyhow::Result<RemoteServer> {
         door.set_trust_tailnet(settings.trust_tailnet);
-        Self::start_on(hub, settings, 0, Some(door), extra).await
+        Self::start_on(hub, settings, 0, Some(door), push_file.map(push::Push::open), extra).await
     }
 
     /// `spread` is how many ports after `settings.port` may be used when it is taken.
@@ -95,6 +106,7 @@ impl RemoteServer {
         settings: RemoteSettings,
         spread: u16,
         door: Option<Arc<Door>>,
+        push: Option<Arc<push::Push>>,
         extra: impl FnOnce(&watch::Sender<RemoteStatus>) -> axum::Router<server::AppState>,
     ) -> anyhow::Result<RemoteServer> {
         let token = settings.token.trim().to_string();
@@ -130,7 +142,11 @@ impl RemoteServer {
             computer: computer_name().map(Arc::from),
             admin: false,
             door,
+            push: push.clone(),
         };
+        if let Some(push) = push {
+            tokio::spawn(push::run(push, state.hub.clone(), state.token.clone(), shutdown.subscribe()));
+        }
         let app = server::router(state, extra(&status));
         let server_app = app.clone();
         let mut stop_rx = shutdown.subscribe();
@@ -276,6 +292,7 @@ impl LocalServer {
             computer: None,
             admin: true,
             door: None,
+            push: None,
         };
         let app = server::router(state, extra(&status));
         let mut stop_rx = shutdown.subscribe();

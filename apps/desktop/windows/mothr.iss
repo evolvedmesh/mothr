@@ -62,8 +62,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Mothr"; Filename: "{app}\mothr.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\Mothr"; Filename: "{app}\mothr.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autoprograms}\Mothr"; Filename: "{app}\mothr.exe"; WorkingDir: "{app}"; AppUserModelID: "dev.mothr.Mothr"
+Name: "{autodesktop}\Mothr"; Filename: "{app}\mothr.exe"; WorkingDir: "{app}"; AppUserModelID: "dev.mothr.Mothr"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\mothr.exe"; Description: "{cm:LaunchProgram,Mothr}"; Flags: nowait postinstall skipifsilent

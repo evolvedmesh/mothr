@@ -156,6 +156,10 @@ pub struct Store {
     pub github: Arc<GithubSnapshot>,
     /// Notices nobody has shown yet, oldest first (see [`crate::Client::take_toasts`]).
     pub toasts: Vec<Toast>,
+    /// What happened outside the chats lately, oldest first.
+    pub alerts: Vec<mothr_core::Alert>,
+    /// Whether the user is at a desktop app of this computer.
+    pub desk: mothr_core::Desk,
     /// True once the first snapshot arrived.
     pub loaded: bool,
     /// The name the desktop goes by.
@@ -193,6 +197,8 @@ impl Store {
         self.drafts = snap.drafts;
         self.pull_requests = snap.pull_requests.into_iter().map(|p| (p.chat, Arc::new(p))).collect();
         self.shares = Arc::new(snap.shares);
+        self.alerts = snap.alerts;
+        self.desk = snap.desk;
         self.loaded = true;
     }
 
@@ -317,6 +323,13 @@ impl Store {
             HubEvent::NewChatModes { modes } => self.new_chat_modes = modes,
             // Only the desktop's own connection gets the settings.
             HubEvent::ProjectsIndexed { .. } | HubEvent::Settings { .. } => {}
+            HubEvent::Alert { alert } => {
+                mothr_core::keep_alert(&mut self.alerts, alert);
+            }
+            HubEvent::AlertsSeen { ids } => {
+                mothr_core::see_alerts(&mut self.alerts, &ids);
+            }
+            HubEvent::Desk { desk } => self.desk = desk,
             HubEvent::PrStatus { status } => {
                 self.pull_requests.insert(status.chat, Arc::new(status));
             }
@@ -551,38 +564,6 @@ impl Store {
 // ---------------------------------------------------------------------------------------------
 // Helpers
 
-/// The latest line worth showing under a chat's title, or what the agent waits for.
-pub fn headline(s: &SessionState) -> String {
-    latest(s).map(|(_, line)| line).unwrap_or_default()
-}
-
-/// [`headline`] and the entry it is from, which is the same in an outline and in the chat.
-pub(crate) fn latest(s: &SessionState) -> Option<(&str, String)> {
-    s.entries.iter().rev().find_map(|e| {
-        let text = match e {
-            Entry::Permission(p) if p.resolved.is_none() => return Some((e.id(), format!("Waiting: {}", p.title))),
-            Entry::Question(q) if q.answers.is_none() => {
-                return Some((e.id(), q.questions.first().map(|x| x.question.clone()).unwrap_or_else(|| "Question".into())));
-            }
-            Entry::Assistant { text, .. } | Entry::User { text, .. } => text,
-            Entry::Tool(t) => &t.title,
-            _ => return None,
-        };
-        let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
-        Some((e.id(), clip(&line.replace(['#', '*', '`'], ""), 120)))
-    })
-}
-
-pub(crate) fn clip(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let mut out: String = s.chars().take(max).collect();
-        out.push('…');
-        out
-    }
-}
-
 /// Shorten a path on the *desktop* for display: `/home/me/x` → `~/x`. (The phone's own home
 /// folder says nothing about the desktop's, so this goes by the usual home layouts.)
 pub fn desktop_path(path: &str) -> String {
@@ -632,6 +613,7 @@ pub fn stored_image(path: &std::path::Path) -> Option<String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use mothr_core::headline;
     use mothr_core::{SessionEvent, SessionKind};
 
     pub(crate) fn session(title: &str, status: SessionStatus) -> SessionState {

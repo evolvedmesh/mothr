@@ -54,6 +54,9 @@ apps/desktop        mothr-app: GPUI desktop app, binary `mothr`
   src/terminal_link.rs a shell in the hub as the terminal view sees it (a Mirror fed by its bytes)
   src/store.rs        GPUI-side mirror of one hub: applies HubEvents, dispatches AppCommands
   src/computers.rs    the computers (this one, saved SSH/link ones): connecting, status, "needs you"
+  src/alerts.rs       notifications: what is new on every connected computer, told through
+                      system_notes.rs (the system's notification center) or as a toast;
+                      presence.rs says whether the user is at this app
   src/repo.rs         reads repos and files by path on the hub's computer (direct when local)
   src/update.rs       in-app updates (Settings → Updates)
   src/ui/             views: workspace (shell), chat, sidebar, home, settings, changes, diff,
@@ -66,7 +69,7 @@ apps/web            the web app: crates/mothr-pocket in a browser (WebAssembly, 
                     is the browser's side of mothr-pocket's Platform
 crates/
   mothr-ui          the shared GPUI components: design tokens and theme (tokens.rs, theme.rs), kit, menus,
-                    transcript, message, composer, question, options, changes, diff, pr, usage, artifact,
+                    transcript, message, composer, question, options, changes, diff, pr, usage, news, artifact,
                     files (what a chat made), share (public links), slides, terminal grid, icons and fonts. A view reaches its hub through host.rs's
                     `Host` (desktop: ui/host.rs; pocket: host.rs). Used by all three apps
   mothr-pocket      the phone's and the browser's screens (chats, chat, new chat, projects, usage, settings,
@@ -74,11 +77,14 @@ crates/
                     `Platform` trait. `examples/preview.rs` runs it in a desktop window
   mothr-core        domain model: agents (AgentKind, capabilities), sessions (Entry,
                     SessionEvent, SessionCommand, SessionState::apply), AppCommand/HubEvent/
-                    HubApi (hub.rs), settings (config.rs), skills, workspaces, terminals
+                    HubApi (hub.rs), settings (config.rs), skills, workspaces, terminals; what a chat wants from
+                    the user (attention.rs), and what devices tell about it (notify.rs)
   mothr-agents      detection (detect.rs), further logins of an agent (accounts.rs), drivers (claude.rs: stream-json; acp.rs: ACP
                     JSON-RPC), past chats (history.rs), ask_mcp.rs, policy.rs, edits.rs
   mothr-hub         orchestrator implementing HubApi: sessions, persistence, queue, edit &
-                    resend, subagents, usage polling, skills
+                    resend, subagents, usage polling, skills; alerts.rs: news that isn't a chat's
+                    (workflow runs, pull requests, GitHub inbox, limits), kept in <data>/alerts.json;
+                    desk.rs: whether the user is at a desktop app
   mothr-hubd        the background hub process: Hub + remote server + the desktop's own endpoint
                     (admin.rs routes, repo.rs: git/watch/file routes), single instance (lock.rs),
                     idle exit (idle.rs); no GPUI. Runs standalone on a server too: cli.rs
@@ -100,7 +106,7 @@ crates/
   mothr-terminal    terminals beside chats: user's login shell on a pty, screens for remote
   mothr-webview     helper binary `mothr-webview` (wry + tao, `--features window`): one page in
                     a window with a persistent profile; ships next to `mothr` in every build
-  mothr-remote      axum server (server.rs) + the embedded web app (web.rs, built by apps/web),
+  mothr-remote      Web Push to browsers (push.rs, assets/sw.js), axum server (server.rs) + the embedded web app (web.rs, built by apps/web),
                     auth, tunnels (Tailscale, Dev Tunnels), QR; LocalServer = the hub's loopback
                     endpoint for the desktop; door.rs (joining without a link: /api/hello,
                     /api/join, tailnet same-owner trust) and nearby.rs (mDNS + tailnet discovery);
@@ -166,6 +172,16 @@ scripts/            set-version.sh (sets the version), changes.sh (next version 
   message again. Events reach a partly loaded chat through
   `SessionState::apply_partial`. If `apply`, a chat list or notifications
   start to depend on more entries, `outline`, `Unloaded` and `apply_partial` must cover them.
+- **Each device decides what it notifies about.** What can be told is one list everywhere:
+  `HubApi::news` / `Store::news` (requests and ends of chats from `SessionState::attention`, plus
+  the hub's `Alert`s). A device filters it by its own `NotifyPrefs` and tells what `Fresh` says is
+  new (`mothr-core/src/notify.rs`): the desktop in `alerts.rs`, the phone in `background.rs`, a
+  browser through its subscription in the hub (`push.rs`). Only what waits for the user is on by
+  default (`NotifyKind::usual`); anything else new starts off. The hub reads the user's GitHub
+  notifications only while a device wants them (`WatchGithubInbox`).
+  While the user is at a desktop app (`AppCommand::Desk`, a lease it renews; `HubApi::desk`),
+  phones and browsers tell nothing: `Fresh::look` takes the `Desk`. An alert is read once for
+  every device (`SeeAlerts`), and shows on its chat's row and in the list (`mothr-ui` news.rs).
 - **Drivers only translate.** Agent-protocol specifics stay in `mothr-agents`; the hub and UI
   speak only `SessionCommand` / `SessionEvent` / `AppCommand` / `HubEvent`.
 - **The hub is reached only through `HubApi`.** The remote server goes through it; the server
@@ -266,6 +282,7 @@ Most features cross layers. Before you call something done, walk its row:
 | New or renamed permission mode of an agent | `agent.rs` (`AgentKind::modes`, and a `PermissionMode` variant only for a policy no existing one covers, with `closest_in`); `policy.rs::wire` for ACP agents (`claude.rs::claude_mode` for Claude Code); `mode_icon` in `mothr-ui/src/options.rs`; a test in `agent.rs` |
 | New artifact kind or export format | `ArtifactKind` / `ArtifactFormat` in `mothr-core/src/artifact.rs`; `mothr-artifacts` (`export`, tests that open the output); the shared `mothr-ui/src/artifact.rs` card, the desktop's panel (`ui/artifact.rs`) and `mothr-pocket/src/artifact.rs` |
 | New thing the desktop reads or does by path on the hub's computer (a repo, a folder, a file) | a route in `mothr-hubd/src/repo.rs` (or a `Call` in `mothr-git/src/rpc.rs`), a method on `apps/desktop/src/repo.rs` that keeps the direct path for a local hub, and the view calls that; disable "Open in file manager" style actions when `!hub.is_local()` |
+| New kind of notification | `NotifyKind` in `mothr-core/src/notify.rs` (label, detail, group, `usual`: off unless the user is waited for); who says it: `SessionState::attention` for a chat's, `mothr-hub/src/alerts.rs` for the rest; the settings pages, the palette and every device list the kinds by themselves |
 | New setting | `config.rs` `Settings` with a serde default; the section it belongs to in `ui/settings/` (a new section: `Section` in `ui/settings.rs`); a `config.rs` test if it has logic |
 | New agent or agent capability | `agent.rs` (`AgentKind`, `ALL`, names, `modes`, `supports_*`); `detect.rs` (binary candidates, `Transport`); logo in `crates/mothr-ui/assets/logos` + `assets.rs` + `NOTICE.md`; `crates/mothr-remote/examples/demo.rs` |
 | Design token / color | `mothr-ui/src/tokens.rs` (+ `theme.rs::tune` for component colors); `DESIGN.md`; `mothr-design/system.json`. The phone uses the same tokens (`mothr-ui`) and so does the web app; only its loading page (`mothr-remote/assets/app.html`) repeats a few of them |

@@ -7,6 +7,7 @@
 
 use futures::channel::oneshot;
 use gpui_kit::{App, Global};
+use mothr_core::NotifyStyle;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
@@ -28,6 +29,11 @@ impl Kind {
     pub fn is_phone(self) -> bool {
         matches!(self, Self::Android | Self::Ios)
     }
+
+    /// A notification can ring like a call here. The preview shows the phone's screens.
+    pub fn can_ring(self) -> bool {
+        matches!(self, Self::Android | Self::Preview)
+    }
 }
 
 /// A file on its way in or out.
@@ -46,6 +52,27 @@ pub enum Haptic {
     Success,
     /// Something was refused.
     Warning,
+}
+
+/// Whether the device shows the app's notifications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Notifications {
+    On,
+    /// Not asked for, or turned off.
+    Off,
+    /// The user refused them, and only the browser's own settings can change that.
+    Blocked,
+    /// Not possible here, and why.
+    Unavailable(&'static str),
+}
+
+/// What the system may keep from a ring (Android).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Permit {
+    /// Showing over the lock screen.
+    FullScreen,
+    /// Staying connected while the phone saves battery.
+    Battery,
 }
 
 /// A newer release of the app that this device can install by itself.
@@ -100,15 +127,31 @@ pub trait Platform: 'static {
 
     /// Whether the system's Back has somewhere to go in the app. Said on every change.
     fn can_go_back(&self, _: bool) {}
+    /// Whether the user has the app in front of them, and so reads what a chat on screen says.
+    fn watched(&self) -> bool {
+        true
+    }
     /// How many chats wait for the user, for a badge.
     fn waiting(&self, _chats: usize) {}
 
-    /// Whether the system lets the app show notifications.
-    fn notifications_allowed(&self) -> bool {
-        false
+    fn notifications(&self) -> Notifications {
+        Notifications::Unavailable("This window shows no notifications.")
     }
-    /// Ask for that. The answer comes back as [`DeviceEvent::Resumed`].
+    /// Turn them on, asking the user where the system wants that. How it went is in
+    /// [`Platform::notifications`] once [`DeviceEvent::Resumed`] or [`DeviceEvent::Notifications`]
+    /// comes.
     fn ask_notifications(&self) {}
+    /// Turn them off again, where the app can (a browser).
+    fn stop_notifications(&self) {}
+    /// Show one now, to see and hear what it is like.
+    fn try_notification(&self, _: NotifyStyle) {}
+    /// What the user still has to allow for a ring to come through.
+    fn missing_permits(&self) -> Vec<Permit> {
+        vec![]
+    }
+    fn ask_permit(&self, _: Permit) {}
+    /// The system's page where the ringtone is chosen.
+    fn choose_ringtone(&self, _on_silent: bool) {}
     /// Computers to stay connected to, or none, after the app leaves the screen.
     fn stay_connected(&self, _: bool) {}
 
@@ -149,8 +192,14 @@ pub enum DeviceEvent {
     OpenChat { computer: String, chat: String },
     /// The app is on screen again.
     Resumed,
+    /// [`Platform::watched`] says yes again.
+    Watched,
     /// The app left the screen.
     Paused,
+    /// [`Platform::notifications`] says something else than before.
+    Notifications,
+    /// Something the user asked the device for didn't work.
+    Failed(String),
     /// The user turned larger text on or off for the device (1.0 = normal).
     FontScale(f32),
 }

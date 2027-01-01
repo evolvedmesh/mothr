@@ -49,6 +49,8 @@ impl Workspace {
         WorkspacesPage::commands(this, out, cx);
         SkillsPage::commands(&skills, this, out, cx);
         crate::ui::commands::github::commands(&store, project.as_deref(), out, cx);
+        let me = this.downgrade();
+        crate::ui::commands::news::commands(&store, chat_id, move |id, window, cx| _ = me.update(cx, |w, cx| w.go_to_chat(id, false, window, cx)), out, cx);
         SettingsView::commands(this, out, window, cx);
         Self::updates(this, out, cx);
     }

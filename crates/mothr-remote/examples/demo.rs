@@ -935,7 +935,11 @@ async fn main() -> anyhow::Result<()> {
         tunnel: TunnelKind::None,
         ..Default::default()
     };
-    let server = RemoteServer::start(hub.clone(), settings).await?;
+    // Browsers can turn on notifications; only a throwaway profile remembers them.
+    let server = match std::env::var_os("MOTHR_HOME") {
+        Some(_) => RemoteServer::start_with_push(hub.clone(), settings, data_dir().join("push.json")).await?,
+        None => RemoteServer::start(hub.clone(), settings).await?,
+    };
     println!(
         "Mothr remote demo: {}",
         server.pairing_url().unwrap_or_default()

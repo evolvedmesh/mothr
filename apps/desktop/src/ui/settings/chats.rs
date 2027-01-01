@@ -98,7 +98,6 @@ impl SettingsView {
         );
         let thinking = self.toggle("show-thinking", "Show agent reasoning", "The collapsed “Thought” lines in a chat", s.show_thinking, |s, v| s.show_thinking = v, cx);
 
-        let notify = self.toggle("notify-needs", "Notify when a chat needs me", "A question to answer or a tool to approve", s.notify_needs_input, |s, v| s.notify_needs_input = v, cx);
         let mut warn = segment_track(&pal);
         for t in [0.7f32, 0.8, 0.9] {
             warn = warn.child(
@@ -110,7 +109,7 @@ impl SettingsView {
 
         groups()
             .child(group("Transcript", "", rows([detail, thinking], cx), cx))
-            .child(group("Alerts", "", rows([notify, warn], cx), cx))
+            .child(group("Limits", "", rows([warn], cx), cx))
             .into_any_element()
     }
 }

@@ -17,6 +17,7 @@ mothr-pocket.workspace = true
 mothr-update.workspace = true
 gpui-pre-mobile = { path = "../../vendor/gpui-mobile" }
 anyhow.workspace = true
+chrono.workspace = true
 futures.workspace = true
 log = "0.4"
 parking_lot.workspace = true

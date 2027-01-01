@@ -1,7 +1,7 @@
 //! What the screens are laid out with on top of `mothr-ui`: bars, rows and groups sized for a
 //! finger.
 
-use gpui_kit::component::{Sizable as _, WindowExt as _, button::Button, h_flex, input::{AnyInputState, Input, InputState}, v_flex};
+use gpui_kit::component::{Sizable as _, WindowExt as _, button::Button, h_flex, input::{AnyInputState, Input, InputState}, switch::Switch, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use mothr_ui::kit::{Tappable as _, icon};
@@ -124,6 +124,18 @@ pub fn link_row(id: impl Into<ElementId>, icon_name: Option<&'static str>, title
         .active(move |d| d.bg(hover))
         .on_click(on_click)
         .child(icon("chevron-right").flex_none().size(sz(16.)).text_color(pal.text_faint))
+}
+
+/// A row with a switch; the whole row takes the tap.
+pub fn toggle(id: &'static str, icon_name: impl Into<Option<&'static str>>, title: &'static str, sub: &'static str, on: bool, pal: &Palette, set: impl Fn(bool, &mut Window, &mut App) + 'static) -> AnyElement {
+    row(id, icon_name.into(), title, Some(sub.into()), pal)
+        .cursor_pointer()
+        .on_click(move |_, window, cx| {
+            set(!on, window, cx);
+            window.refresh();
+        })
+        .child(Switch::new(SharedString::from(format!("{id}-switch"))).checked(on))
+        .into_any_element()
 }
 
 /// A quiet pill that opens something about a chat or changes how a new one starts.

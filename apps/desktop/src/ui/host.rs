@@ -111,6 +111,18 @@ impl Host for StoreHost {
         &self.0.read(cx).github
     }
 
+    fn attention(&self, cx: &App) -> Vec<Attention> {
+        self.0.read(cx).attention()
+    }
+
+    fn alerts<'a>(&self, cx: &'a App) -> &'a [Alert] {
+        &self.0.read(cx).alerts
+    }
+
+    fn notify_prefs(&self, cx: &App) -> NotifyPrefs {
+        self.0.read(cx).desktop.settings().notifications
+    }
+
     fn usage<'a>(&self, cx: &'a App) -> Vec<&'a ProviderUsage> {
         self.0.read(cx).usage.values().collect()
     }

@@ -5,6 +5,7 @@ pub mod changes;
 pub mod files;
 pub mod github;
 pub mod lightbox;
+pub mod news;
 pub mod options;
 pub mod pr;
 pub mod prompt_editor;

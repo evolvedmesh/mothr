@@ -3,6 +3,8 @@
 // A GUI app on Windows: no console window behind it. Debug builds keep the console for logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod alerts;
+mod presence;
 mod computers;
 mod hub_link;
 mod remote;
@@ -10,6 +12,7 @@ mod repo;
 mod screen;
 mod store;
 mod terminal_link;
+mod system_notes;
 mod ui;
 mod update;
 mod webview;
@@ -83,6 +86,8 @@ fn main() {
     gpui_kit::application()
         .with_assets(mothr_ui::assets::Assets)
         .run(move |cx| {
+            // Windows shows no notifications of an app without one.
+            cx.set_app_identity("dev.mothr.Mothr", "Mothr");
             gpui_kit::init(cx);
             cx.bind_keys([
                 KeyBinding::new(k!("n"), NewChat, None),

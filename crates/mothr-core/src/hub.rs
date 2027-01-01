@@ -271,6 +271,19 @@ pub enum AppCommand {
     GithubGrantAccess,
     /// Stop waiting for a sign-in.
     GithubCancelAuth,
+    /// A client shows what's new in the user's GitHub notifications, so the hub looks there from
+    /// now on (until it stops). Sent on every connection of such a client.
+    WatchGithubInbox,
+    /// The user read these alerts ([`crate::Alert::id`]). Comes back as [`HubEvent::AlertsSeen`].
+    SeeAlerts { ids: Vec<String> },
+    /// A desktop app (`app` tells it from others) says whether the user is there. They are for the
+    /// next `for_secs`, unless it says so again; 0: they left, and it was last used `idle_secs` ago.
+    Desk {
+        app: String,
+        for_secs: u32,
+        #[serde(default)]
+        idle_secs: u32,
+    },
     /// Keep an unsent new chat (create it, or replace the one with this id). An empty draft is
     /// deleted instead. Comes back to every view as [`HubEvent::Draft`].
     SaveDraft { draft: crate::Draft },
@@ -378,6 +391,12 @@ pub enum HubEvent {
     Settings { settings: Box<crate::Settings> },
     /// Files got or lost a public link, one was opened, or the links went on or off the internet.
     Shares { shares: crate::Shares },
+    /// Something happened outside the chats that a device may notify about.
+    Alert { alert: crate::Alert },
+    /// The user read these, on some device.
+    AlertsSeen { ids: Vec<String> },
+    /// The user came to a desktop app, or left it.
+    Desk { desk: crate::Desk },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -426,6 +445,11 @@ pub struct HubSnapshot {
     /// The files with a public link.
     #[serde(default)]
     pub shares: crate::Shares,
+    /// The latest alerts, oldest first, for a device that was away.
+    #[serde(default, deserialize_with = "crate::notify::lenient_alerts")]
+    pub alerts: Vec<crate::Alert>,
+    #[serde(default)]
+    pub desk: crate::Desk,
 }
 
 /// Everything queued on `rx` now, or `None` if it fell behind and lost events.
@@ -437,6 +461,15 @@ pub fn take_queued(rx: &mut broadcast::Receiver<HubEvent>) -> Option<Vec<HubEven
 pub trait HubApi: Send + Sync + 'static {
     fn snapshot(&self) -> HubSnapshot;
     fn session(&self, id: SessionId) -> Option<SessionState>;
+    /// Everything there is to notify about now: what the chats want, then the alerts.
+    fn news(&self) -> Vec<crate::News> {
+        let s = self.snapshot();
+        s.sessions.iter().flat_map(|s| s.attention()).map(|a| (&a).into()).chain(s.alerts.iter().filter(|a| !a.seen).map(Into::into)).collect()
+    }
+    /// Whether the user is at a desktop app of this hub.
+    fn desk(&self) -> crate::Desk {
+        Default::default()
+    }
     fn subscribe(&self) -> broadcast::Receiver<HubEvent>;
     /// Subscribe and snapshot atomically, so no event is both in the snapshot and replayed.
     fn snapshot_and_subscribe(&self) -> (HubSnapshot, broadcast::Receiver<HubEvent>) {

@@ -5,6 +5,7 @@ mod agents;
 mod appearance;
 mod chats;
 mod commands;
+mod notifications;
 mod remote;
 mod repos;
 mod system;
@@ -12,6 +13,7 @@ mod system;
 use super::kit::*;
 use super::theme::card;
 use super::tokens::{self, sz};
+use crate::alerts::Alerts;
 use crate::remote::{RemoteController, TunnelAvailability, detect_tunnels};
 use crate::store::Store;
 use crate::update::Updater;
@@ -39,6 +41,7 @@ pub enum Section {
     Agents,
     NewChats,
     Chats,
+    Notifications,
     Repos,
     Remote,
     Screen,
@@ -47,7 +50,7 @@ pub enum Section {
 impl Section {
     /// The section list, as it is grouped.
     const GROUPS: [(&'static str, &'static [Section]); 3] = [
-        ("App", &[Section::Computer, Section::Appearance, Section::Updates, Section::Hub]),
+        ("App", &[Section::Computer, Section::Appearance, Section::Notifications, Section::Updates, Section::Hub]),
         ("Agents and chats", &[Section::Agents, Section::NewChats, Section::Chats, Section::Repos]),
         ("Other devices", &[Section::Remote, Section::Screen]),
     ];
@@ -62,6 +65,7 @@ impl Section {
             Section::Agents => "agents",
             Section::NewChats => "new-chats",
             Section::Chats => "chats",
+            Section::Notifications => "notifications",
             Section::Repos => "repos",
             Section::Remote => "remote",
             Section::Screen => "screen",
@@ -81,6 +85,7 @@ impl Section {
             Section::Agents => "Agents",
             Section::NewChats => "New chats",
             Section::Chats => "Chats",
+            Section::Notifications => "Notifications",
             Section::Repos => "Repos",
             Section::Remote => "Remote",
             Section::Screen => "Screen sharing",
@@ -96,6 +101,7 @@ impl Section {
             Section::Agents => "bot",
             Section::NewChats => "square-pen",
             Section::Chats => "messages-square",
+            Section::Notifications => "bell",
             Section::Repos => "folder-git-2",
             Section::Remote => "radio-tower",
             Section::Screen => "screen-share",
@@ -111,7 +117,8 @@ impl Section {
             Section::Hub => "Your chats run in a small background process of their own, so they don’t depend on this window.",
             Section::Agents => "The coding agents Mothr found. It talks to each over its native protocol, with no terminal UI involved.",
             Section::NewChats => "What a new chat starts with. Change it per chat any time.",
-            Section::Chats => "What a chat shows, and when Mothr tells you about one.",
+            Section::Chats => "What a chat shows, and when Mothr warns about a limit.",
+            Section::Notifications => "Choose which notifications this computer shows while you work in other apps. Your phone and browser each have their own list, in their own settings.",
             Section::Repos => "Where Mothr looks for repos, and how chats use git in them.",
             Section::Remote => "Control every chat from your phone or another computer: answer questions, approve tools, start new chats.",
             Section::Screen => "How other computers’ screens look in the viewer. Turn sharing on for a computer on Remote in the sidebar.",
@@ -122,7 +129,7 @@ impl Section {
     fn available(self, local: bool) -> bool {
         match self {
             Section::Computer => !local,
-            Section::Appearance | Section::Updates | Section::Hub => local,
+            Section::Appearance | Section::Notifications | Section::Updates | Section::Hub => local,
             _ => true,
         }
     }
@@ -139,6 +146,7 @@ pub struct SettingsView {
     store: Entity<Store>,
     remote: RemoteController,
     updater: Entity<Updater>,
+    alerts: Entity<Alerts>,
     tunnels: TunnelAvailability,
     section: Section,
     show_token: bool,
@@ -154,7 +162,7 @@ pub struct SettingsView {
 impl EventEmitter<SectionChanged> for SettingsView {}
 
 impl SettingsView {
-    pub fn new(store: Entity<Store>, remote: RemoteController, updater: Entity<Updater>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<Store>, remote: RemoteController, updater: Entity<Updater>, alerts: Entity<Alerts>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let custom = store.read(cx).hub.settings().appearance.custom_accent.unwrap_or_default();
         let accent_input = cx.new(|cx| InputState::new(window, cx).placeholder("#8B7CF6").default_value(custom));
         let base = store.read(cx).hub.settings().base_branches.join(", ");
@@ -185,7 +193,7 @@ impl SettingsView {
         let local = hub.is_local();
         let tunnels = if local { detect_tunnels() } else { hub.get::<TunnelAvailability>("/api/hub/tunnels", &[]).unwrap_or_default() };
         let accounts = cx.new(|cx| super::accounts::Accounts::new(store.clone(), cx));
-        Self { accounts, store, remote, updater, tunnels, section: Section::first(local), show_token: false, scroll: ScrollHandle::new(), accent_input, base_input, _subs: subs }
+        Self { accounts, store, remote, updater, alerts, tunnels, section: Section::first(local), show_token: false, scroll: ScrollHandle::new(), accent_input, base_input, _subs: subs }
     }
 
     pub fn section(&self) -> Section {
@@ -295,6 +303,7 @@ impl Render for SettingsView {
             Section::Agents => self.render_agents(&s, cx),
             Section::NewChats => self.render_new_chats(&s, cx),
             Section::Chats => self.render_chats(&s, cx),
+            Section::Notifications => self.render_notifications(&s, cx),
             Section::Repos => self.render_repos(&s, cx),
             Section::Remote => self.render_remote(&s, cx),
             Section::Screen => self.render_screen(&s, cx),

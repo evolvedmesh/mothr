@@ -26,11 +26,11 @@ mod socket;
 #[cfg(not(target_family = "wasm"))]
 pub mod ssh;
 
-pub use attention::{Attention, AttentionKind, QuickReply};
 pub use changes::{Change, SessionChange};
 pub use client::{Client, ConnectionInfo, ConnectionState, Download, ask_to_join, hello, join_status};
 pub use http::Answer;
-pub use model::{ChatGroup, ChatGroupKind, PrDraftText, Store, Toast, desktop_path, headline, relative_time, stored_image};
+pub use model::{ChatGroup, ChatGroupKind, PrDraftText, Store, Toast, desktop_path, relative_time, stored_image};
+pub use mothr_core::{Alert, Attention, News, NotifyKind, QuickReply, headline};
 pub use pairing::Pairing;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

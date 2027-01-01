@@ -18,6 +18,7 @@ use super::split::{ChatSwitcher, DraggedChat, SwitcherEvent};
 use super::usage;
 use super::workspaces::{WorkspacesEvent, WorkspacesPage};
 use super::{theme, tokens};
+use crate::alerts::Alerts;
 use crate::computers::{ComputerId, Computers};
 use crate::hub_link::Linked;
 use crate::remote::RemoteController;
@@ -109,6 +110,7 @@ pub struct Seat {
     /// This computer's hub, which keeps the desktop's own settings.
     pub desktop: Arc<HubClient>,
     pub computers: Entity<Computers>,
+    pub alerts: Entity<Alerts>,
     pub me: ComputerId,
 }
 
@@ -116,6 +118,7 @@ pub struct Workspace {
     store: Entity<Store>,
     /// Every computer this desktop works with, and this one's place among them.
     computers: Entity<Computers>,
+    alerts: Entity<Alerts>,
     me: ComputerId,
     remote: RemoteController,
     updater: Entity<Updater>,
@@ -164,7 +167,7 @@ pub struct Workspace {
 impl Workspace {
     /// The window's content for one computer, connected as `linked`.
     pub fn new(linked: Linked, seat: Seat, remote: RemoteController, updater: Entity<Updater>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let Seat { desktop, computers, me } = seat;
+        let Seat { desktop, computers, alerts, me } = seat;
         let Linked { hub, snapshot, on_demand, feed } = linked;
         let name = computers.read(cx).get(&me).map(|c| c.name.clone()).unwrap_or_default();
         let store = cx.new(|cx| Store::new(hub, desktop, name, snapshot, on_demand, feed, cx));
@@ -197,6 +200,7 @@ impl Workspace {
             SidebarEvent::OpenWorkspaces => this.open_workspaces(window, cx),
             SidebarEvent::OpenSkills => this.open_skills(window, cx),
             SidebarEvent::OpenRemote => this.open_remote(window, cx),
+            SidebarEvent::NotificationSettings => this.open_settings(Some(Section::Notifications), window, cx),
         }));
         subs.push(cx.subscribe_in(&workspaces, window, |this, _, ev: &WorkspacesEvent, window, cx| match ev {
             WorkspacesEvent::OpenChat(id) => this.open_session(*id, window, cx),
@@ -316,10 +320,18 @@ impl Workspace {
             }
         }));
         let sidebar_open = store.read(cx).desktop.settings().sidebar_open;
-        subs.push(cx.observe(&computers, |_, _, cx| cx.notify()));
+        subs.push(cx.observe_in(&computers, window, |this, _, window, cx| {
+            this.read_on_screen(window, cx);
+            cx.notify();
+        }));
+        subs.push(cx.observe_in(&store, window, |this, _, window, cx| this.read_on_screen(window, cx)));
+        subs.push(cx.observe_window_activation(window, |this, window, cx| this.read_on_screen(window, cx)));
+        // The user is back.
+        subs.push(cx.observe_in(&alerts, window, |this, _, window, cx| this.read_on_screen(window, cx)));
         let mut this = Self {
             store,
             computers,
+            alerts,
             me,
             remote,
             updater,
@@ -358,6 +370,10 @@ impl Workspace {
         this.dev_hooks(window, cx);
         this.refresh_drafts(cx);
         this
+    }
+
+    pub fn alerts(&self) -> &Entity<Alerts> {
+        &self.alerts
     }
 
     pub fn store(&self) -> &Entity<Store> {
@@ -666,7 +682,8 @@ impl Workspace {
             let store = self.store.clone();
             let remote = self.remote.clone();
             let updater = self.updater.clone();
-            let view = cx.new(|cx| SettingsView::new(store, remote, updater, window, cx));
+            let alerts = self.alerts.clone();
+            let view = cx.new(|cx| SettingsView::new(store, remote, updater, alerts, window, cx));
             // Moving between its sections is history.
             cx.subscribe(&view, |this, _, _: &SectionChanged, cx| this.queue_history_sync(cx)).detach();
             self.settings_view = Some(view);
@@ -889,6 +906,18 @@ impl Workspace {
         match self.route {
             Route::Session(id) => std::iter::once(id).chain(self.split.iter().copied()).collect(),
             _ => vec![],
+        }
+    }
+
+    /// What ends in a chat the user is looking at is read, so no device tells them about it.
+    fn read_on_screen(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !window.is_window_active() || self.alerts.read(cx).away(cx) || self.computers.read(cx).active != self.me {
+            return;
+        }
+        let store = self.store.read(cx);
+        let unread = self.visible_chats().into_iter().filter(|id| store.session(*id).is_some_and(|s| s.meta.unread));
+        for id in unread {
+            let _ = store.hub.dispatch(AppCommand::MarkRead { id });
         }
     }
 
