@@ -83,7 +83,7 @@ impl Grab {
             return;
         }
         let done = match &mut self.way {
-            Way::None => return,
+            Way::None => false,
             #[cfg(target_os = "linux")]
             Way::Wayland(w) => w.set(on),
             #[cfg(target_os = "linux")]
