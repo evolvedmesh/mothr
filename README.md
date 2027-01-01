@@ -555,8 +555,29 @@ ready to install.
   be reached on the LAN, directly over your **Tailscale** tailnet (no extra setup beyond being
   signed in), or through **Dev Tunnels**. The app shows a QR code for pairing.
 - **Mothr mobile** (`apps/mobile`). A native remote built on the same Rust session model,
-  released for Android (the iOS app builds from source on a Mac). It stays connected in the background and sends a notification when an agent needs a
-  permission or an answer. Allow, Deny or an answer can be tapped right on the notification.
+  released for Android (the iOS app builds from source on a Mac). It stays connected in the
+  background, so your phone hears right away when an agent needs you.
+- **Notifications** on the desktop, the phone and in the browser. Each device has its own choice
+  (Settings → Notifications):
+  - On from the start: a chat asks a question or needs permission. Allow, Deny and short answers
+    are buttons on the notification, and it goes away once the request is answered anywhere.
+  - **Quiet while you are at the desktop app:** phones and browsers say nothing while you use
+    Mothr on your computer. Once you lock it, stay in another app or touch nothing for 2 minutes
+    (your choice), they tell you what still waits.
+  - **In the sidebar,** a chat with something new has a bell with a count; click it for its failed
+    runs and pull request news, each with a button to its page on GitHub. The bell at the top
+    lists everything. Read on one device is read on all.
+  - Off until you turn them on: a chat finished or stopped with an error, a workflow run failed or
+    passed, a chat's pull request was reviewed, commented on, merged or closed, your own GitHub
+    notifications, and a limit that is nearly used up or started over.
+  - **Ring like a call** (Android), through the phone's own call system: a request lights up the
+    lock screen and rings until you answer, decline, or 45 seconds pass. On for questions and permissions; each kind of
+    notification can be set to Off, Notify or Ring, and ringing can wait a while first or sound
+    even when the phone is on silent.
+  - The browser gets its notifications through its maker's push service, end-to-end encrypted,
+    with the page closed too. Browsers allow that only over https (such as Dev Tunnels)
+    or on `localhost`. On an iPhone or iPad, add Mothr to the home screen first.
+  - The desktop app notifies while it is running and you are in another app.
 - **Review agent changes.** Every file edit shows as a real line diff with syntax highlighting.
   The **Changes** panel (the diff button in a chat's header) lists the chat's changes in unified
   or split view:
@@ -805,6 +826,7 @@ The workflows' headers list the secrets they need; the `release` skill has the d
   app: stop it with Settings → Background hub → Restart hub, `kill $(sed -n 's/.*"pid": *\([0-9]*\).*/\1/p' <dir>/data/hub.json)`,
   or leave it to exit when idle. `MOTHR_HUB_IDLE_SECS=<n>` changes how long that takes,
   `MOTHR_HUB_LOG=stderr` runs `mothr-hubd` logging to the terminal.
+- `MOTHR_DEV_AWAY=1`: notify as if you were always in another app.
 - `MOTHR_DEV_COMPUTER=<name>`: put that saved computer on screen once it connects.
   `MOTHR_OPEN=computers|add-computer|chat|chatgraph` opens the switcher, the Add computer form,
   the newest chat, or the newest chat with its git graph.
@@ -821,6 +843,7 @@ The workflows' headers list the secrets they need; the `release` skill has the d
   encode_bench [picture.png]` times the GPU and software encoders at 1080p, 1440p and 4K, with
   their bitrate and PSNR (`CONVERSION=1`: the RGB-to-YUV conversion alone).
 - `MOTHR_DEV_QUIT_MS=<n>`: quit the app after `n` ms, as Ctrl+Q does (to try what quitting leaves running).
+- `MOTHR_DEV_NEWS=open`: start with the list of notifications open.
 - `MOTHR_DEV_ACTIONS=open`: start the GitHub Actions popovers open (for screenshots).
 - `MOTHR_DEV_GRAPH=select|cleanup|switch:<branch>`: the git graph selects a commit and its first
   file, shows what Clean up would offer, or switches branch as a double-click does, when it opens (`MOTHR_OPEN=graph`, or `project:<path>:@graph`).

@@ -104,6 +104,12 @@ pub trait Host: 'static {
     fn worktree_status(&self, id: SessionId, cx: &mut App) -> Task<WorktreeStatus>;
 
     fn github<'a>(&self, cx: &'a App) -> &'a GithubSnapshot;
+    /// What waits for the user in the chats, outermost chat first.
+    fn attention(&self, cx: &App) -> Vec<Attention>;
+    /// What the hub told about outside the chats, oldest first.
+    fn alerts<'a>(&self, cx: &'a App) -> &'a [Alert];
+    /// What the user wants to hear about on this device.
+    fn notify_prefs(&self, cx: &App) -> NotifyPrefs;
     fn usage<'a>(&self, cx: &'a App) -> Vec<&'a ProviderUsage>;
     fn accounts<'a>(&self, cx: &'a App) -> &'a [AgentAccount];
 

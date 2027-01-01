@@ -762,7 +762,7 @@ async fn a_computer_joins_once_its_owner_allows_it() {
     // Port 0 is "any free port" for start(); start_with_door binds exactly, so pick one first.
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let settings = RemoteSettings { port, ..settings };
-    let server = RemoteServer::start_with_door(FakeHub::new(), settings, door.clone(), |_| axum::Router::new()).await.unwrap();
+    let server = RemoteServer::start_with_door(FakeHub::new(), settings, door.clone(), None, |_| axum::Router::new()).await.unwrap();
     let base = format!("http://127.0.0.1:{}", server.local_addr().port());
     let http = client();
 
@@ -802,4 +802,43 @@ async fn a_server_without_a_door_says_nothing() {
     let res = http.post(format!("{base}api/join")).json(&JoinAsk::default()).send().await.unwrap();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
     server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn browsers_subscribe_to_pushes() {
+    let hub = FakeHub::new();
+    let token = generate_token();
+    let settings = RemoteSettings { enabled: true, bind: "127.0.0.1".into(), port: 0, token: token.clone(), ..Default::default() };
+    let file = std::env::temp_dir().join(format!("mothr-push-{}.json", uuid::Uuid::new_v4()));
+    let server = RemoteServer::start_with_push(hub.clone(), settings, file.clone()).await.unwrap();
+    let base = server.status().local_url.unwrap();
+    let http = client();
+    let api = format!("{base}api/push");
+
+    // The browser fetches these two without the page's cookie.
+    let worker = http.get(format!("{base}sw.js")).send().await.unwrap();
+    assert!(worker.headers()["content-type"].to_str().unwrap().starts_with("text/javascript"));
+    assert!(worker.text().await.unwrap().contains("notificationclick"));
+    let icon = http.get(format!("{base}icon.png")).send().await.unwrap();
+    assert_eq!((icon.status(), &icon.headers()["content-type"]), (StatusCode::OK, &"image/png".parse().unwrap()));
+
+    assert_eq!(http.get(&api).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    let key: Value = http.get(&api).bearer_auth(&token).send().await.unwrap().json().await.unwrap();
+    // An uncompressed P-256 point, as base64url.
+    assert_eq!(key["key"].as_str().unwrap().len(), 87);
+
+    let p256dh = "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4";
+    let on = |endpoint: &str| json!({ "subscription": { "endpoint": endpoint, "keys": { "p256dh": p256dh, "auth": "BTBZMqHH6r4Tts7J_aSIgg" } }, "prefs": { "github_inbox": "notify" } });
+    let plain = http.post(&api).bearer_auth(&token).json(&on("http://push.example/1")).send().await.unwrap();
+    assert_eq!(plain.status(), StatusCode::BAD_REQUEST);
+    assert!(hub.dispatched.lock().unwrap().is_empty());
+    let done = http.post(&api).bearer_auth(&token).json(&on("https://push.example/1")).send().await.unwrap();
+    assert_eq!(done.status(), StatusCode::OK);
+    assert_eq!(*hub.dispatched.lock().unwrap(), [AppCommand::WatchGithubInbox]);
+    assert!(std::fs::read_to_string(&file).unwrap().contains("https://push.example/1"));
+
+    let off = http.delete(&api).bearer_auth(&token).json(&json!({ "endpoint": "https://push.example/1" })).send().await.unwrap();
+    assert_eq!(off.status(), StatusCode::OK);
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("push.example"));
+    let _ = std::fs::remove_file(&file);
 }

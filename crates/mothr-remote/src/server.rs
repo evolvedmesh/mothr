@@ -24,6 +24,9 @@ const LOGIN_HTML: &str = include_str!("../assets/login.html");
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// Mothr's app icon (apps/desktop/macos/icon.svg, cropped to its tile): the favicon and the installed app's icon.
 const ICON_SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='18 18 72 72'><rect x='18' y='18' width='72' height='72' rx='16.2' fill='#0B0C0F'/><path d='M38,68 L38,40 L54,58 L70,40 L70,68' fill='none' stroke='#ECECF1' stroke-width='6.5' stroke-linecap='round' stroke-linejoin='round'/><circle cx='54' cy='72' r='3.5' fill='#8B7CF6'/></svg>";
+/// The same, for notifications and home screens, which take no SVG.
+const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+const SERVICE_WORKER: &str = include_str!("../assets/sw.js");
 /// The pairing page's.
 const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; frame-src 'self'; connect-src 'self' ws: wss:; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
@@ -40,6 +43,8 @@ pub struct AppState {
     pub admin: bool,
     /// Joining without a link (`/api/hello`, `/api/join`); `None` turns those away.
     pub door: Option<Arc<crate::door::Door>>,
+    /// Notifications to browsers (`/api/push`); `None` where there are none to send.
+    pub push: Option<Arc<crate::push::Push>>,
 }
 
 /// The routes: the API a phone or the web app uses, and `extra` ones (with the same
@@ -61,6 +66,8 @@ pub fn router(state: AppState, extra: Router<AppState>) -> Router {
         .route("/api/sessions/{id}/files.zip", get(chat_files_zip))
         .route("/api/sessions/{id}/design", get(design_page))
         .route("/api/command", post(command))
+        .route("/api/push", get(push_key).post(push_on).delete(push_off))
+        .route("/api/push/test", post(push_test))
         .route("/api/ws", get(ws_upgrade))
         .merge(extra)
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
@@ -69,6 +76,8 @@ pub fn router(state: AppState, extra: Router<AppState>) -> Router {
         .route("/web/{tag}/{name}", get(crate::web::file))
         .route("/manifest.webmanifest", get(manifest))
         .route("/icon.svg", get(icon))
+        .route("/icon.png", get(icon_png))
+        .route("/sw.js", get(service_worker))
         .route("/api/hello", get(hello))
         .route("/api/join", post(join))
         .route("/api/join/{ticket}", get(join_check))
@@ -214,7 +223,8 @@ async fn manifest(State(st): State<AppState>, headers: HeaderMap, uri: Uri) -> R
         "theme_color": "#0f1115",
         "icons": [
             { "src": icon, "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
-            { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+            { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" },
+            { "src": "/icon.png", "sizes": "192x192", "type": "image/png", "purpose": "any" }
         ]
     });
     (
@@ -236,6 +246,78 @@ async fn icon() -> Response {
         ICON_SVG,
     )
         .into_response()
+}
+
+async fn icon_png() -> Response {
+    ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "max-age=86400")], ICON_PNG).into_response()
+}
+
+/// What shows notifications while the web app isn't open. It holds no secret: a browser looks for a
+/// newer one on its own, without asking the page.
+async fn service_worker() -> Response {
+    let headers = [
+        (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+        (header::CACHE_CONTROL, "no-cache"),
+        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; connect-src 'self'"),
+    ];
+    (headers, SERVICE_WORKER).into_response()
+}
+
+/// This server has nowhere to keep who to push to.
+fn no_pushes() -> Response {
+    refuse(StatusCode::NOT_FOUND, "this hub sends no notifications to browsers")
+}
+
+fn refuse(status: StatusCode, why: impl std::fmt::Display) -> Response {
+    (status, Json(json!({ "ok": false, "error": why.to_string() }))).into_response()
+}
+
+fn push_done(done: anyhow::Result<()>) -> Response {
+    match done {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => refuse(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+/// The key a browser subscribes with.
+async fn push_key(State(st): State<AppState>) -> Response {
+    let Some(push) = &st.push else { return no_pushes() };
+    match push.public_key() {
+        Ok(key) => Json(json!({ "key": key })).into_response(),
+        Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+struct PushOn {
+    subscription: crate::push::Subscription,
+    #[serde(default)]
+    prefs: mothr_core::NotifyPrefs,
+}
+
+/// Send this browser what `prefs` say, from now on.
+async fn push_on(State(st): State<AppState>, Json(on): Json<PushOn>) -> Response {
+    let Some(push) = &st.push else { return no_pushes() };
+    let done = push.subscribe(on.subscription, on.prefs, &st.token);
+    if done.is_ok() && push.wants_inbox(&st.token) {
+        let _ = st.hub.dispatch(AppCommand::WatchGithubInbox);
+    }
+    push_done(done)
+}
+
+#[derive(Deserialize)]
+struct PushTo {
+    endpoint: String,
+}
+
+async fn push_off(State(st): State<AppState>, Json(to): Json<PushTo>) -> Response {
+    let Some(push) = &st.push else { return no_pushes() };
+    push_done(push.unsubscribe(&to.endpoint).map(drop))
+}
+
+async fn push_test(State(st): State<AppState>, Json(to): Json<PushTo>) -> Response {
+    let Some(push) = &st.push else { return no_pushes() };
+    push_done(push.test(&to.endpoint, &st.token).await)
 }
 
 async fn snapshot(State(st): State<AppState>) -> Json<HubSnapshot> {

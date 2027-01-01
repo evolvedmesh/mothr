@@ -7,7 +7,7 @@ use crate::motion::{IN, Moving, OUT, Pull};
 use crate::platform::{self, DeviceEvent, Insets};
 use crate::prefs;
 use crate::ui::*;
-use crate::{artifact, chats, computers, files, new_chat, pair, projects, settings, side, terminal};
+use crate::{artifact, chats, computers, files, new_chat, notifications, pair, projects, settings, side, terminal};
 use gpui_kit::component::{Root, Theme, WindowExt as _, button::ButtonVariants as _, h_flex, notification::Notification, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -16,6 +16,7 @@ use mothr_core::*;
 use mothr_ui::kit::*;
 use mothr_ui::lightbox::{Lightbox, LightboxEvent, ViewImage};
 use mothr_ui::tokens::{self, sz};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -62,6 +63,8 @@ pub enum Route {
     File(PathBuf, String),
     PastChats,
     Computers,
+    Notifications,
+    News,
     Pair,
     /// A message written full screen.
     Editor,
@@ -143,6 +146,8 @@ pub struct Shell {
     seq: usize,
     /// The chats whose transcripts were last asked for.
     open_chats: Vec<SessionId>,
+    /// The open chats the computer has told of.
+    listed: HashSet<SessionId>,
     _subs: Vec<Subscription>,
     _hub: Vec<Subscription>,
     _device: Task<()>,
@@ -282,6 +287,7 @@ impl Shell {
             insets: Insets::default(),
             seq: 0,
             open_chats: vec![],
+            listed: HashSet::new(),
             _subs: subs,
             _hub: vec![],
             _device: device,
@@ -302,15 +308,25 @@ impl Shell {
         self.sheet = None;
         self.lightbox = None;
         self.open_chats.clear();
+        self.listed.clear();
         self._hub.clear();
         self.tabs = self.computers.read(cx).current().map(|hub| {
             self._hub = vec![
                 cx.observe(&hub, |this, hub, cx| {
-                    // A chat deleted anywhere closes here.
+                    // A chat deleted anywhere closes here. One that isn't there yet, opened from a
+                    // notification before the computer answered, stays.
                     let store = &hub.read(cx).store;
                     if store.loaded {
                         let before = this.pages.len();
-                        this.pages.retain(|p| p.route.chat().is_none_or(|id| store.sessions.contains_key(&id)));
+                        let listed = &mut this.listed;
+                        this.pages.retain(|p| {
+                            let Some(id) = p.route.chat() else { return true };
+                            let here = store.sessions.contains_key(&id);
+                            if here {
+                                listed.insert(id);
+                            }
+                            here || !listed.contains(&id)
+                        });
                         if this.pages.len() != before {
                             this.pages_changed(cx);
                         }
@@ -372,6 +388,11 @@ impl Shell {
                 crate::updates::updates(cx).update(cx, |u, cx| u.resumed(cx));
                 cx.notify();
             }
+            DeviceEvent::Watched => {
+                if let Some(t) = &self.tabs {
+                    t.hub.update(cx, |_, cx| cx.notify());
+                }
+            }
             DeviceEvent::Paused => {
                 if let Some(t) = &self.tabs {
                     t.hub.update(cx, |_, cx| cx.notify());
@@ -379,6 +400,13 @@ impl Shell {
                 new_chat::save_all(cx);
                 self.computers.read(cx).pause(cx);
             }
+            DeviceEvent::Notifications => {
+                if let Some(t) = &self.tabs {
+                    t.chats.update(cx, |_, cx| cx.notify());
+                }
+                cx.notify();
+            }
+            DeviceEvent::Failed(why) => crate::hub::fail(why, window, cx),
             DeviceEvent::FontScale(scale) => {
                 cx.set_global(FontScale(scale));
                 apply_look(window, cx);
@@ -424,6 +452,7 @@ impl Shell {
         let view: AnyView = match (&route, self.hub().cloned()) {
             (Route::Pair, _) => cx.new(|cx| pair::PairPage::new(self.computers.clone(), window, cx)).into(),
             (Route::Computers, _) => cx.new(|cx| computers::ComputersPage::new(self.computers.clone(), cx)).into(),
+            (Route::Notifications, _) => cx.new(|_| notifications::NotificationsPage).into(),
             (_, None) => return,
             (Route::Chat(id), Some(hub)) => cx.new(|cx| ChatPage::new(*id, hub, window, cx)).into(),
             (Route::New(start), Some(hub)) => cx.new(|cx| new_chat::NewChatPage::new(start.clone(), hub, window, cx)).into(),
@@ -436,6 +465,7 @@ impl Shell {
             (Route::Project(path), Some(hub)) => cx.new(|cx| projects::ProjectPage::new(path.clone(), hub, window, cx)).into(),
             (Route::Folder(project, dir), Some(hub)) => cx.new(|cx| files::FolderPage::new(project.clone(), dir.clone(), hub, window, cx)).into(),
             (Route::File(project, path), Some(hub)) => cx.new(|cx| files::FilePage::new(project.clone(), path.clone(), hub, window, cx)).into(),
+            (Route::News, Some(hub)) => cx.new(|cx| notifications::NewsPage::new(hub, cx)).into(),
             (Route::PastChats, Some(hub)) => cx.new(|cx| side::PastPage::new(hub, window, cx)).into(),
             (Route::Editor, _) => return,
         };

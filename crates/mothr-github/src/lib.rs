@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
+pub mod inbox;
 pub mod pr;
 use std::time::{Duration, Instant};
 

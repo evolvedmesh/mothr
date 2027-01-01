@@ -29,6 +29,7 @@ pub mod kit;
 pub mod lightbox;
 pub mod menus;
 pub mod message;
+pub mod news;
 pub mod options;
 pub mod pr;
 pub mod prompt_editor;

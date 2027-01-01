@@ -2,6 +2,7 @@
 
 use super::kit::*;
 use mothr_ui::chats::{self, Backing, Subagents};
+use mothr_ui::news;
 use super::split::DraggedChat;
 use super::tokens;
 use super::workspaces as ws;
@@ -60,6 +61,8 @@ pub enum SidebarEvent {
     OpenWorkspaces,
     OpenSkills,
     OpenRemote,
+    /// What the user wants to be told about.
+    NotificationSettings,
 }
 
 /// An unsent new-chat box, listed until it is sent or discarded.
@@ -97,6 +100,36 @@ pub struct Sidebar {
     collapsed: std::collections::HashSet<String>,
     tabs: Tabs,
     _subs: Vec<Subscription>,
+}
+
+/// Where the lists of notifications lead.
+fn news_go(bar: WeakEntity<Sidebar>) -> news::Go {
+    let settings = bar.clone();
+    news::Go {
+        chat: std::rc::Rc::new(move |path, _, cx| {
+            if let Some(id) = path.last().copied() {
+                bar.update(cx, |_, cx| cx.emit(SidebarEvent::Open(id))).ok();
+            }
+        }),
+        settings: std::rc::Rc::new(move |_, cx| _ = settings.update(cx, |_, cx| cx.emit(SidebarEvent::NotificationSettings))),
+    }
+}
+
+/// The bell: everything that is new, on this computer. `boxed` beside New chat, bare in the rail.
+pub fn bell(store: &Entity<Store>, bar: WeakEntity<Sidebar>, boxed: bool, cx: &App) -> AnyElement {
+    let pal = tokens::p(cx);
+    let host = super::host::host(store);
+    let count = news::count(&host, None, cx);
+    let quiet = boxed && count.new == 0;
+    let bell = Button::new("sb-news")
+        .ghost()
+        .tooltip(news::tip(count))
+        .when(boxed, |b| b.size(sz(34.)).rounded(sz(tokens::radius::MD)).border_1().border_color(pal.border_strong))
+        .child(icon("bell").size(sz(15.)).text_color(if quiet { pal.text_muted } else { pal.text }));
+    let list = news::popover("sb-news-list", bell, Anchor::TopLeft, host, None, news_go(bar))
+        // Developer hook: screenshots can't click, so MOTHR_DEV_NEWS=open starts it open.
+        .default_open(std::env::var("MOTHR_DEV_NEWS").is_ok_and(|v| v == "open"));
+    div().relative().flex_none().child(list).children(news::badge(count, if boxed { -5. } else { -1. }, cx)).into_any_element()
 }
 
 impl Sidebar {
@@ -341,8 +374,13 @@ impl Sidebar {
         let accounts = self.store.read(cx).accounts_of(m);
         let (account, busy) = (m.account.clone(), m.status.is_busy());
         let active = self.selected() == Some(Key::Chat(id));
+        let host = super::host::host(&self.store);
+        let new = news::count(&host, Some(id), cx);
+        let list = (new.new > 0).then(|| news::popover(SharedString::from(format!("news-list-{id}")), news::pill(id, new, cx), Anchor::TopLeft, host, Some(id), news_go(cx.weak_entity())));
         let row = chats::row(m, Subagents { running, total, waiting }, Backing::List { active }, cx)
             .on_hover(watch(cx.entity_id()))
+            // The row takes no part in what happens in the list.
+            .children(list.map(|l| div().flex_none().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(l)))
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(SidebarEvent::Open(id))))
             // Drop it on the main area to open it beside the chat there.
             .on_drag(DraggedChat { id, title: m.title.clone().into(), agent: m.agent }, |d, _, _, cx| cx.new(|_| d.clone()))
@@ -490,6 +528,7 @@ impl Render for Sidebar {
         let pages = self.render_pages(cx);
         let backdrop = self.tabs.backdrop(tokens::appearance().sidebar_side == Side::Right, pal);
         let viewport = self.tabs.viewport();
+        let bell = bell(&self.store, cx.weak_entity(), true, cx);
         let list = div().child(list).with_animation(
             ElementId::Name(format!("ws-list-{list_key}").into()),
             Animation::new(std::time::Duration::from_millis(220)).with_easing(ease_out_quint()),
@@ -545,6 +584,7 @@ impl Render for Sidebar {
                                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewGeneral)))
                                     .child(icon("globe").size(sz(15.)).text_color(pal.text_muted)),
                             )
+                            .child(bell)
                     )
                     .child(pages)
                     .child(

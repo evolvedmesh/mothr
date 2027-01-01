@@ -25,6 +25,8 @@ reqwest.workspace = true
 parking_lot.workspace = true
 chrono.workspace = true
 mdns-sd = "0.13"
+# What rustls uses already: signing and encrypting pushes to browsers.
+ring = "0.17"
 
 [dev-dependencies]
 mothr-projects.workspace = true

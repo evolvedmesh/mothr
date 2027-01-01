@@ -46,6 +46,8 @@ pub struct Store {
     pub skills_installing: Vec<SkillSource>,
     /// `gh` state, the workflow runs of the repos Mothr watches, and a sign-in in progress.
     pub github: GithubSnapshot,
+    /// What happened outside the chats lately, oldest first.
+    pub alerts: Vec<Alert>,
     /// Unsent new chats, most recently edited first (kept by the hub, shared with remote views).
     pub drafts: Vec<Draft>,
     /// What the hub knows of each chat's checkout and pull request (for the chats it was asked about).
@@ -128,6 +130,7 @@ impl Store {
             skills: vec![],
             skills_installing: vec![],
             github: GithubSnapshot::default(),
+            alerts: vec![],
             drafts: vec![],
             pull_requests: BTreeMap::new(),
             shares: Shares::default(),
@@ -161,6 +164,7 @@ impl Store {
         self.skills = snap.skills;
         self.skills_installing = snap.skills_installing;
         self.github = snap.github;
+        self.alerts = snap.alerts;
         self.drafts = snap.drafts;
         self.pull_requests = snap.pull_requests.into_iter().map(|p| (p.chat, p)).collect();
         self.shares = snap.shares;
@@ -320,6 +324,14 @@ impl Store {
                 }
                 cx.emit(StoreEvent::Changed);
             }
+            HubEvent::Alert { alert } => {
+                keep_alert(&mut self.alerts, alert);
+            }
+            HubEvent::AlertsSeen { ids } => {
+                see_alerts(&mut self.alerts, &ids);
+            }
+            // That is for the other devices.
+            HubEvent::Desk { .. } => {}
             HubEvent::GithubAuth { flow } => self.github.auth = flow,
             HubEvent::PrStatus { status } => {
                 self.pull_requests.insert(status.chat, status);
@@ -344,6 +356,16 @@ impl Store {
             HubEvent::Terminal { .. } | HubEvent::TerminalClosed { .. } => return,
         }
         cx.notify();
+    }
+
+    /// What the chats want from the user.
+    pub fn attention(&self) -> Vec<Attention> {
+        self.sessions.iter().flat_map(|s| s.attention()).collect()
+    }
+
+    /// Everything there is to notify about ([`crate::alerts`]).
+    pub fn news(&self) -> Vec<News> {
+        self.attention().iter().map(News::from).chain(self.alerts.iter().filter(|a| !a.seen).map(News::from)).collect()
     }
 
     /// A page of a chat's transcript arrived.

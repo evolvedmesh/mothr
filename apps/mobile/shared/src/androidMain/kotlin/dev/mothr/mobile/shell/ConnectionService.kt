@@ -81,7 +81,7 @@ class ConnectionService : Service() {
                 .setPriority(NotificationCompat.PRIORITY_MIN)
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-                .setContentIntent(openApp(context, 0))
+                .setContentIntent(openApp(context))
                 .addAction(0, "Disconnect", disconnect)
                 .build()
         }

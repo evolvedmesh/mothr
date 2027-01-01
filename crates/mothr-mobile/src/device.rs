@@ -1,10 +1,11 @@
 //! `mothr_pocket`'s [`Platform`] on top of the Kotlin shell.
 
-use crate::bridge::{Buzz, Device, InstallOutcome, SharedFile, Updater, shell};
+use crate::bridge::{self, Buzz, Device, InstallOutcome, SharedFile, Updater, shell};
 use crate::{background, saved};
 use futures::channel::oneshot;
 use gpui_kit::{App, ClipboardItem};
-use mothr_pocket::platform::{File, Haptic, Kind, Platform, Reply, Update};
+use mothr_core::NotifyStyle;
+use mothr_pocket::platform::{File, Haptic, Kind, Notifications, Permit, Platform, Reply, Update};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI8, Ordering};
 
@@ -122,8 +123,8 @@ impl Platform for Shell {
         background::badge(chats);
     }
 
-    fn notifications_allowed(&self) -> bool {
-        device().notifications_allowed()
+    fn notifications(&self) -> Notifications {
+        if device().notifications_allowed() { Notifications::On } else { Notifications::Off }
     }
 
     fn ask_notifications(&self) {
@@ -131,6 +132,32 @@ impl Platform for Shell {
         if !device().notifications_allowed() {
             device().ask_notifications();
         }
+    }
+
+    fn try_notification(&self, style: NotifyStyle) {
+        std::thread::spawn(move || background::try_out(style));
+    }
+
+    fn missing_permits(&self) -> Vec<Permit> {
+        device()
+            .missing_permits()
+            .into_iter()
+            .map(|p| match p {
+                bridge::Permit::FullScreen => Permit::FullScreen,
+                bridge::Permit::Battery => Permit::Battery,
+            })
+            .collect()
+    }
+
+    fn ask_permit(&self, permit: Permit) {
+        device().ask_permit(match permit {
+            Permit::FullScreen => bridge::Permit::FullScreen,
+            Permit::Battery => bridge::Permit::Battery,
+        });
+    }
+
+    fn choose_ringtone(&self, on_silent: bool) {
+        device().choose_ringtone(on_silent);
     }
 
     fn stay_connected(&self, on: bool) {

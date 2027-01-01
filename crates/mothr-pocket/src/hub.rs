@@ -1,6 +1,6 @@
 //! One paired computer: its live connection and what it last said, for the screens to read.
 
-use crate::platform::platform;
+use crate::platform::{Notifications, platform};
 use crate::prefs::{self, Computer};
 use gpui_kit::component::{WindowExt as _, notification::Notification};
 use gpui_kit::*;
@@ -277,7 +277,7 @@ impl Computers {
             }
         };
         // Once: where it was refused, asking again opens the system's settings.
-        if self.list.len() == 1 && !platform(cx).notifications_allowed() {
+        if self.list.len() == 1 && platform(cx).notifications() == Notifications::Off {
             platform(cx).ask_notifications();
         }
         self.go(at, cx);

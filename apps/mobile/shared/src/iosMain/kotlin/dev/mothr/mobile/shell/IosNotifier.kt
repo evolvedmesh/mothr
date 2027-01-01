@@ -1,10 +1,12 @@
 package dev.mothr.mobile.shell
 
 import dev.mothr.bridge.Notice
+import dev.mothr.bridge.NoticeLook
 import dev.mothr.bridge.Notifier
 import dev.mothr.bridge.answer
 import dev.mothr.bridge.openChat
 import dev.mothr.bridge.resumed
+import dev.mothr.bridge.seen
 import platform.Foundation.NSURL
 import platform.UIKit.UIApplication
 import platform.UIKit.UIApplicationOpenSettingsURLString
@@ -14,9 +16,12 @@ import platform.UserNotifications.UNAuthorizationOptionSound
 import platform.UserNotifications.UNAuthorizationStatusAuthorized
 import platform.UserNotifications.UNAuthorizationStatusNotDetermined
 import platform.UserNotifications.UNMutableNotificationContent
+import platform.UserNotifications.UNNotificationInterruptionLevel
 import platform.UserNotifications.UNNotification
 import platform.UserNotifications.UNNotificationAction
+import platform.UserNotifications.UNNotificationActionOptionAuthenticationRequired
 import platform.UserNotifications.UNNotificationActionOptionDestructive
+import platform.UserNotifications.UNNotificationActionOptionForeground
 import platform.UserNotifications.UNNotificationActionOptionNone
 import platform.UserNotifications.UNNotificationCategory
 import platform.UserNotifications.UNNotificationCategoryOptionNone
@@ -32,7 +37,11 @@ import platform.UserNotifications.UNUserNotificationCenter
 import platform.UserNotifications.UNUserNotificationCenterDelegateProtocol
 import platform.darwin.NSObject
 
-/** Every request an agent is blocked on, with its quick replies as actions. */
+/**
+ * What Rust wants the user to hear about. A request an agent is blocked on has its quick replies
+ * as actions. iOS lets no app ring over the lock screen without being a phone app; one that would
+ * ring elsewhere is marked as time-sensitive.
+ */
 internal class IosNotifier : Notifier {
     private val center = UNUserNotificationCenter.currentNotificationCenter()
     private val taps = Taps()
@@ -62,8 +71,7 @@ internal class IosNotifier : Notifier {
             }
         } else {
             onMain {
-                NSURL.URLWithString(UIApplicationOpenSettingsURLString)
-                    ?.let { UIApplication.sharedApplication.openURL(it, emptyMap<Any?, Any>(), null) }
+                openPage(UIApplicationOpenSettingsURLString)
             }
         }
     }
@@ -75,21 +83,25 @@ internal class IosNotifier : Notifier {
         content.setTitle(notice.title)
         content.setSubtitle(notice.context)
         content.setBody(notice.body)
-        content.setSound(UNNotificationSound.defaultSound)
+        if (!notice.quiet) content.setSound(UNNotificationSound.defaultSound)
+        if (notice.ring != null) content.setInterruptionLevel(UNNotificationInterruptionLevel.UNNotificationInterruptionLevelTimeSensitive)
         content.setThreadIdentifier(notice.chat)
         content.setUserInfo(
             mapOf(
                 "key" to notice.key,
                 "computer" to notice.computer,
                 "chat" to notice.chat,
+                "url" to notice.url.orEmpty(),
                 "commands" to notice.replies.map { it.command },
             ),
         )
-        if (notice.replies.isNotEmpty()) {
+        val link = notice.link?.let { UNNotificationAction.actionWithIdentifier(LINK, it, UNNotificationActionOptionForeground) }
+        if (notice.replies.isNotEmpty() || link != null) {
             val actions = notice.replies.mapIndexed { i, reply ->
-                val options = if (reply.allow || !notice.permission) UNNotificationActionOptionNone else UNNotificationActionOptionDestructive
+                val options = UNNotificationActionOptionAuthenticationRequired or
+                    if (reply.allow || notice.look != NoticeLook.PERMISSION) UNNotificationActionOptionNone else UNNotificationActionOptionDestructive
                 UNNotificationAction.actionWithIdentifier("$REPLY$i", reply.label, options)
-            }
+            } + listOfNotNull(link)
             categories[notice.key] = UNNotificationCategory.categoryWithIdentifier(
                 notice.key, actions, emptyList<String>(), UNNotificationCategoryOptionNone,
             )
@@ -118,6 +130,12 @@ internal class IosNotifier : Notifier {
 }
 
 private const val REPLY = "reply."
+private const val LINK = "link"
+
+/** On the main thread. */
+private fun openPage(url: String) {
+    NSURL.URLWithString(url)?.let { UIApplication.sharedApplication.openURL(it, emptyMap<Any?, Any>(), null) }
+}
 
 private class Taps : NSObject(), UNUserNotificationCenterDelegateProtocol {
     override fun userNotificationCenter(
@@ -137,6 +155,7 @@ private class Taps : NSObject(), UNUserNotificationCenterDelegateProtocol {
         val action = didReceiveNotificationResponse.actionIdentifier
         val computer = info["computer"] as? String
         val chat = info["chat"] as? String
+        val url = (info["url"] as? String)?.takeIf { it.isNotEmpty() }
         val command = action.removePrefix(REPLY).toIntOrNull()?.let { (info["commands"] as? List<*>)?.getOrNull(it) as? String }
         when {
             computer == null || chat == null -> withCompletionHandler()
@@ -145,7 +164,10 @@ private class Taps : NSObject(), UNUserNotificationCenterDelegateProtocol {
                 onMain(withCompletionHandler)
             }
             else -> {
-                if (action == UNNotificationDefaultActionIdentifier) openChat(computer, chat)
+                if (action == LINK || action == UNNotificationDefaultActionIdentifier) {
+                    if (action != LINK && chat.isNotEmpty()) openChat(computer, chat) else url?.let(::openPage)
+                    background { seen(info["key"] as? String ?: "", computer) }
+                }
                 withCompletionHandler()
             }
         }

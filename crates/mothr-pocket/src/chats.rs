@@ -80,6 +80,7 @@ impl ChatsPage {
                             .when(elsewhere > 0, |d| d.child(div().flex_none().text_color(pal.warning).child(format!("{elsewhere} waiting elsewhere")))),
                     ),
             )
+            .child(crate::notifications::bell(&self.hub, cx))
             .child(icon_button("new-chat", "square-pen").bg(pal.text).text_color(pal.bg).on_click(|_, window, cx| shell::open_only(Route::New(Start::default()), window, cx)))
     }
 
@@ -175,6 +176,7 @@ impl ChatsPage {
         let hub = self.hub.clone();
         Some(
             chats::row(&m, subs, Backing::Own, cx)
+                .children(crate::notifications::pill(&self.hub, id, cx))
                 .on_click(move |_, window, cx| shell::open_only(Route::Chat(id), window, cx))
                 .context_menu(move |menu, _, cx| chat_menu(menu, &hub, id, cx))
                 .into_any_element(),
@@ -336,6 +338,7 @@ impl Render for ChatsPage {
             .size_full()
             .child(self.render_head(cx))
             .children(crate::updates::banner(cx))
+            .children(crate::notifications::offer(cx))
             .map(|d| {
                 if !empty {
                     return d.child(list);

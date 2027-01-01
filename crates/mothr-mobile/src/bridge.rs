@@ -24,6 +24,14 @@ pub enum Buzz {
     Warning,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Permit {
+    /// Showing over the lock screen.
+    FullScreen,
+    /// Staying connected while the phone saves battery.
+    Battery,
+}
+
 /// The device. Calls return at once unless they say they wait; those are made on threads of
 /// their own.
 #[uniffi::export(with_foreign)]
@@ -56,6 +64,12 @@ pub trait Device: Send + Sync {
     fn haptic(&self, kind: Buzz);
     fn notifications_allowed(&self) -> bool;
     fn ask_notifications(&self);
+    /// What the user still has to allow for a ring to come through (Android).
+    fn missing_permits(&self) -> Vec<Permit>;
+    /// The system's page or question for it.
+    fn ask_permit(&self, permit: Permit);
+    /// The system's page for the sound and vibration of a ring.
+    fn choose_ringtone(&self, on_silent: bool);
     /// Keep the process alive while the app is off the screen, or stop doing so.
     fn keep_alive(&self, on: bool);
     /// Whether the system's Back has somewhere to go in the app. When not, Android leaves the app
@@ -74,16 +88,44 @@ pub struct NoticeReply {
     pub command: String,
 }
 
-/// A request an agent is waiting on. The shell keeps `key`, `computer` and `chat` for [`answer`]
-/// and [`open_chat`].
+/// What a notification is about, for its icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum NoticeLook {
+    Permission,
+    Question,
+    Done,
+    Failed,
+    News,
+}
+
+/// Ringing like a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct Ring {
+    /// How long the notification may wait for an answer before it starts.
+    pub after_secs: u32,
+    /// As loud as an alarm, when the phone is silenced too.
+    pub on_silent: bool,
+}
+
+/// Something the user wants to hear about. The shell keeps `key`, `computer` and `chat` for
+/// [`answer`] and [`open_chat`].
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct Notice {
     /// Showing another notice with this key replaces the first.
     pub key: String,
     pub computer: String,
+    /// Empty when it is about none.
     pub chat: String,
-    /// A permission, or else a question.
-    pub permission: bool,
+    /// The web page about it. A tap opens it when there is no chat; otherwise a button does, which
+    /// says `link`.
+    pub url: Option<String>,
+    pub link: Option<String>,
+    pub look: NoticeLook,
+    /// An agent can't go on without an answer.
+    pub waiting: bool,
+    /// Without a sound: the user knows about it.
+    pub quiet: bool,
+    pub ring: Option<Ring>,
     pub title: String,
     pub body: String,
     /// "Workstation · mothr · Fix the build".
@@ -204,6 +246,13 @@ pub fn set_font_scale(scale: f32) {
 #[uniffi::export]
 pub fn answer(notice_key: String, computer: String, chat: String, command: String) {
     background::answer(&notice_key, &computer, &chat, &command);
+}
+
+/// The user went to see what a notification is about: it is read on every device. Waits for the
+/// computer, as [`answer`] does.
+#[uniffi::export]
+pub fn seen(notice_key: String, computer: String) {
+    background::seen(&notice_key, &computer);
 }
 
 /// "Disconnect" on the ongoing notification: stay away until the app is opened again.

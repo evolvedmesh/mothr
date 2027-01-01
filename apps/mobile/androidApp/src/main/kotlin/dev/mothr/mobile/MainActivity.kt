@@ -23,11 +23,14 @@ import dev.mothr.bridge.back
 import dev.mothr.bridge.openChat
 import dev.mothr.bridge.openLink
 import dev.mothr.bridge.resumed
+import dev.mothr.bridge.seen
 import dev.mothr.bridge.setFontScale
 import dev.mothr.bridge.setInsets
 import dev.mothr.mobile.shell.EXTRA_CHAT
 import dev.mothr.mobile.shell.EXTRA_COMPUTER
+import dev.mothr.mobile.shell.EXTRA_KEY
 import dev.mothr.mobile.shell.Screen
+import kotlin.concurrent.thread
 
 /**
  * The surface Mothr is drawn on, edge to edge. GPUI outlives this activity: a new one after the
@@ -110,7 +113,9 @@ class MainActivity : GpuiInputActivity(), Screen.BackListener {
         // Reopened from the recent apps: the intent is the one that first started it.
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         val chat = intent.getStringExtra(EXTRA_CHAT)
-        if (chat != null) openChat(intent.getStringExtra(EXTRA_COMPUTER).orEmpty(), chat)
+        val computer = intent.getStringExtra(EXTRA_COMPUTER).orEmpty()
+        if (chat != null) openChat(computer, chat)
+        intent.getStringExtra(EXTRA_KEY)?.let { key -> thread { seen(key, computer) } }
         val uri = intent.data?.takeIf { it.isHierarchical }
         uri?.getQueryParameter("link")?.let { openLink(it) }
     }
